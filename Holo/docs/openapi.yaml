@@ -1,0 +1,1135 @@
+openapi: 3.1.0
+info:
+  title: 阅间 插件 API（T02 + T04 + T06 已实现部分）
+  version: 1.0.0-alpha.1
+  description: |
+    本文件描述 **已落盘并通过隔离实例真实验收/冒烟** 的端点：T02 的 4 个端点、
+    T04 的 2 个同步作业端点、T06 的 10 个主人查询端点。计划中其余 O/C/P 端点
+    （发布、公开页、导入导出等）属于 T07—T10，**尚未实现**，此处不写占位定义，
+    避免把未实现的东西写成可用。
+
+    三组前缀（`DEVELOPMENT_PLAN.md` §5.1）：
+
+    | 组 | 前缀 | 鉴权层 | 本文件覆盖 |
+    | --- | --- | --- | --- |
+    | P（公开） | `/apis/api.yuejian.tuchuan.xyz/v1alpha1` | 仅公开白名单字段，未实现（T07） | 否 |
+    | O（主人） | `/apis/uc.api.yuejian.tuchuan.xyz/v1alpha1` | Halo RBAC + `OwnerGuard` | `GET /session`（T02）、T06 十个查询端点 |
+    | C（Console） | `/apis/console.api.yuejian.tuchuan.xyz/v1alpha1` | Halo RBAC（超管/主人角色）+ `OwnerGuard` | `GET /session`、`GET /status`、`PUT /settings` |
+
+    同步作业端点（T04）挂主人组：`POST /sync-runs`、`GET /sync-runs/{runId}`，
+    写端点额外要求 `X-Yuejian-CSRF` + Origin。
+
+    原始模型 CRUD 位于 `yuejian.tuchuan.xyz`（`/apis/yuejian.tuchuan.xyz/v1alpha1/...`），
+    **绝不聚合给 `anonymous`/`authenticated`**，只有 Halo 超级管理员可用；它属于 Halo 的通用
+    extension API，不是本插件自定义端点，故不在本文件中重复描述。
+
+    两套 CSRF 机制要区分：写 `/apis/**`（原始模型）需要 Halo 自己的 `X-XSRF-TOKEN`；
+    本插件的 O/C 写端点额外要求 `X-Yuejian-CSRF`（局部 WebSession token）。
+servers:
+  - url: http://127.0.0.1:18090
+    description: 本地隔离验收实例（loopback，仅 T02 真实验收使用）
+  - url: https://blog.example.com
+    description: 生产站点（尚未部署本插件，未验证）
+tags:
+  - name: 主人接口（O）
+  - name: 控制台接口（C）
+paths:
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/session:
+    get:
+      tags: [主人接口（O）]
+      summary: 主人会话（签发/复用 CSRF token）
+      description: |
+        登录用户必须是超级管理员**且**已绑定的主人（`YuejianState.spec.boundOwnerUsername`），
+        否则返回 403 `OWNER_REQUIRED`。首次成功调用会在当前 Halo `WebSession` 里生成 256 位随机
+        CSRF token 并在响应里返回（已有有效 token 则复用同一个）。
+
+        未登录时 Halo 在 `/apis/**` 上直接返回 **302** 到登录页（不是 401），因此
+        `LOGIN_REQUIRED`（401）只在会话过期等边界场景出现。
+      security:
+        - haloSesssion: []
+      responses:
+        '200':
+          description: 主人会话
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkOwnerSession'
+        '302':
+          description: 未登录，重定向到 `/login?authentication_required`
+        '403':
+          description: 已登录但不是主人 → `OWNER_REQUIRED`；Halo RBAC 拒绝时也可能是 Halo 自己的 403（非本插件错误体）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/console.api.yuejian.tuchuan.xyz/v1alpha1/session:
+    get:
+      tags: [控制台接口（C）]
+      summary: 控制台会话（初始化判定 + CSRF token）
+      description: |
+        已绑定主人时只有主人可取；未绑定（首次初始化）时只有**现有超级管理员**可取，
+        并在响应里给出 `canInitialize=true`。成功时会签发/复用同一会话的 CSRF token。
+      responses:
+        '200':
+          description: 控制台会话
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkConsoleSession'
+        '302':
+          description: 未登录
+        '403':
+          description: 已登录但既非主人也非可初始化的超管 → `OWNER_REQUIRED`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/console.api.yuejian.tuchuan.xyz/v1alpha1/status:
+    get:
+      tags: [控制台接口（C）]
+      summary: 控制台状态（不含任何 Key）
+      description: |
+        返回插件/数据版本、安全模式、是否已配置凭据、绑定主人、最近一次同步摘要等。
+        **不返回** Key、Secret 内容、数据库路径或私人笔记正文。
+        `safeMode=true` 表示公开源地址无法确定（`publicOrigin` 未配置且 Halo 外部地址不可用），
+        此时所有写端点返回 503 `SAFE_MODE`。
+      responses:
+        '200':
+          description: 状态
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkConsoleStatus'
+        '403':
+          description: 非主人 → `OWNER_REQUIRED`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/console.api.yuejian.tuchuan.xyz/v1alpha1/settings:
+    put:
+      tags: [控制台接口（C）]
+      summary: 写入插件配置（白名单六键 + 乐观锁）
+      description: |
+        请求体只接受白名单键：`publicOrigin`、`timeZone`、`secretName`、`syncEnabled`、
+        `syncIntervalHours`、`publicEnabled`，外加控制字段 `expectedRevision`。
+        其他任何键（例如伪造 `boundOwnerUsername`、`owner`）一律 400 `VALIDATION_FAILED`。
+
+        语义分三类：
+        * **键出现且为 null** → 清空该键；**键未出现** → 保留旧值。
+        * `expectedRevision` 必须是字符串（`metadata.version` 的十进制表示）：
+          - 配置内容存在且版本一致 → 写入并返回新 `revision`；
+          - 版本不一致 → 409 `VERSION_CONFLICT`（不覆盖）；
+          - 缺该属性 → 428 `VERSION_REQUIRED`；
+          - 配置对象存在但内容为空（Halo 按 `plugin.yaml#spec.configMapName` 预建）→
+            允许 `expectedRevision=null` 完成首次初始化；
+          - 已初始化后再传 `null` → 409（初始化重跑不覆盖）。
+        * 首次成功写入会绑定主人（`YuejianState.spec.boundOwnerUsername`）；已绑定后不允许换主人。
+
+        写保护顺序（先鉴权后读体）：CSRF token → Origin → `Content-Type` → 主人校验 → 请求体。
+        非 `application/json` 的写请求返回 400；`X-Yuejian-CSRF` 缺失或错误返回 403 `CSRF_REJECTED`；
+        Origin 必须精确等于配置的 `publicOrigin`（或隔离环境的 loopback 外部地址），
+        不接受从 `Host`/转发头推导，同站不同主机名同样拒绝。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettingsPatch'
+            examples:
+              firstInit:
+                summary: 首次初始化（清空内容后可用 null）
+                value: {expectedRevision: null, publicOrigin: "https://blog.example.com", timeZone: "Asia/Shanghai"}
+              update:
+                summary: 常规更新
+                value: {expectedRevision: "23", syncEnabled: false, syncIntervalHours: 6, publicEnabled: false}
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '200':
+          description: 写入成功
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkSettings'
+        '400':
+          description: 字段类型/取值非法、出现白名单外字段、请求体为空或不是合法 JSON、`Content-Type` 非 JSON
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: CSRF token 缺失/错误（`CSRF_REJECTED`）、Origin 不匹配、或非主人（`OWNER_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '409':
+          description: 版本冲突（`VERSION_CONFLICT`）或已初始化后又传 `expectedRevision=null`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '428':
+          description: 缺少 `expectedRevision`（`VERSION_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '503':
+          description: 安全模式（无法确定公开源地址）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/sync-runs:
+    post:
+      tags: [主人接口（O）]
+      summary: 提交同步作业（T04）
+      description: |
+        提交 LIBRARY（全库）或 BOOK（单条目）同步作业。同一 key（LIBRARY 或 BOOK+entryId）
+        已有未完成作业时返回 409 `SYNC_BUSY`；作业异步执行，回包 202 + runId。
+        请求体只接受白名单键：`kind`、`entryId`、`components`；未知字段 400。
+        `kind=BOOK` 必须同时给 `entryId` 与非空 `components`（SHELF/PROGRESS/NOTEBOOKS/STATS/DETAIL/ANNOTATIONS
+        子集）；`kind=LIBRARY` 不得携带 `components`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SyncRunRequest'
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '202':
+          description: 作业已受理
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkSyncRunCreated'
+        '400':
+          description: 未知字段 / kind 非法 / BOOK 缺 entryId 或 components
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: CSRF token 缺失/错误、Origin 不匹配、非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '409':
+          description: 同类作业进行中（`SYNC_BUSY`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+    get:
+      tags: [主人接口（O）]
+      summary: 查询同步作业状态（T04）
+      description: |
+        按 runId 查询作业状态。读端点仅要求主人身份（无需 CSRF）。
+        终态：SUCCEEDED / PARTIAL / FAILED / INTERRUPTED；
+        进行中：QUEUED / RUNNING。FAILED/PARTIAL/INTERRUPTED 时 `retryable=true`。
+      responses:
+        '200':
+          description: 作业状态
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkSyncRunView'
+        '403':
+          description: 非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 作业不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/shelf:
+    get:
+      tags: [主人接口（O）]
+      summary: 本地书架查询（T06）
+      description: |
+        查询本地书架条目（含书架外已建记录），服务端筛选/稳定排序/分页/总数。
+        `type` ∈ BOOK/ALBUM/MP；`status` ∈ READING/FINISHED/WANT_TO_READ/UNKNOWN 等合法值；
+        `q` 对 title/author 大小写不敏感；`sort` ∈ title（默认，title+entryId 双键稳定）/
+        recent（readUpdatedAt 逆序，null 最后）。总数等于可见查询集合大小。
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - {name: type, in: query, schema: {type: string, enum: [BOOK, ALBUM, MP]}}
+        - {name: status, in: query, schema: {type: string}}
+        - {name: q, in: query, schema: {type: string}}
+        - {name: sort, in: query, schema: {type: string, enum: [title, recent], default: title}}
+      responses:
+        '200':
+          description: 书架页
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkShelfPage'
+        '400':
+          description: page/size/type/status 非法
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: 非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/entries/{entryId}:
+    get:
+      tags: [主人接口（O）]
+      summary: 条目详情与能力/组件状态（T06）
+      description: |
+        返回本地条目信息、能力布尔（服务端计算：chapters/similar 仅 BOOK）与
+        组件新鲜度（detail/annotations/chapters）。组件无 `lastSeenRun` 时为
+        `UNFETCHED`（不伪造）；已同步为 `FRESH` + 快照 fetchedAt。chapters 组件
+        按章节缓存（TTL 24h）判定，缓存未命中不代表已同步。
+      parameters:
+        - {name: entryId, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 详情
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkEntryDetail'
+        '403':
+          description: 非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 条目不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/entries/{entryId}/chapters:
+    get:
+      tags: [主人接口（O）]
+      summary: 章节目录（按需缓存，T06）
+      description: |
+        仅 BOOK 提供；ALBUM/MP 返回 422 `CAPABILITY_UNAVAILABLE`。
+        命中缓存直接回（不触上游）；未命中且凭据可用时从上游拉取并写入缓存。
+        回包为微信读书章节目录（bookId/synckey/chapterUpdateTime/chapters[]）。
+      parameters:
+        - {name: entryId, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 章节目录
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          description: 非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 条目不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '422':
+          description: 非 BOOK 条目（`CAPABILITY_UNAVAILABLE`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '503':
+          description: 凭据未配置/上游鉴权失败等（`NOT_CONFIGURED`/`UPSTREAM_AUTH_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/entries/{entryId}/annotations:
+    get:
+      tags: [主人接口（O）]
+      summary: 源笔记查询（划线/想法，T06）
+      description: |
+        kind 缺省 HIGHLIGHT；THOUGHT 返回想法；BOOKMARK 只返回远端计数不返回内容
+        （传 kind=BOOKMARK 时 items 恒为空数组）。`state`：从未同步（无 lastSeenRun 且本地
+        0 条）为 UNFETCHED，否则 FRESH；`completeness`：本地条数 ≥ 远端计数为 COMPLETE，
+        否则 PARTIAL，远端计数缺失为 null。私有笔记正文只出现在主人接口，公开接口（T07）不输出。
+      parameters:
+        - {name: entryId, in: path, required: true, schema: {type: string}}
+        - {name: kind, in: query, schema: {type: string, enum: [HIGHLIGHT, THOUGHT, BOOKMARK], default: HIGHLIGHT}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: 笔记页
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkAnnotationPage'
+        '400':
+          description: page/size/kind 非法
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: 非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 条目不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/notebooks:
+    get:
+      tags: [主人接口（O）]
+      summary: 笔记本列表（含书架外，T06）
+      description: 按 title（回退 titleNormalized，同名按 entryId）稳定排序的分页笔记本列表，`q` 过滤 title/author。
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - {name: q, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: 笔记本页
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkNotebooksPage'
+        '400':
+          description: page/size 非法
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: 非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/stats:
+    get:
+      tags: [主人接口（O）]
+      summary: 当前周期统计（T06）
+      description: |
+        mode 必填 ∈ weekly/monthly/annually/overall（本地时区 Asia/Shanghai 周一起算）。
+        只查当前周期；该周期从未同步时 404，message 携带「UNFETCHED：统计周期 X 尚未同步」。
+        不接受任意起止日期参数。
+      parameters:
+        - {name: mode, in: query, required: true, schema: {type: string, enum: [weekly, monthly, annually, overall]}}
+      responses:
+        '200':
+          description: 统计数据
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkStats'
+        '400':
+          description: 缺 mode 或 mode 不支持
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: 非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 该周期尚未同步（UNFETCHED 语义在 message）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/search:
+    get:
+      tags: [主人接口（O）]
+      summary: 电子书搜索（上游发现，T06）
+      description: |
+        q 必填 1—100 字。scope 固定 10（电子书）。`nextPageToken` 为服务端签发的不透明
+        token（绑定主人/查询类型/关键词/上游游标，10 分钟过期）；篡改/跨查询/过期返回
+        400 `PAGE_TOKEN_INVALID`，从第一页重试。结果按 bookId 去重并保留上游顺序；
+        `complete=true` 表示已到上游终点（nextPageToken 为 null）。
+      parameters:
+        - {name: q, in: query, required: true, schema: {type: string, minLength: 1, maxLength: 100}}
+        - {name: nextPageToken, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: 发现页
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkDiscoveryPage'
+        '400':
+          description: 缺 q / q 超 100 字 / token 非法（`PAGE_TOKEN_INVALID`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: 非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '503':
+          description: 凭据未配置等上游错误（`NOT_CONFIGURED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/recommendations:
+    get:
+      tags: [主人接口（O）]
+      summary: 个性化推荐（上游发现，T06）
+      description: 主人个性化推荐；`nextPageToken` 翻页语义同 search。不向普通用户暴露（P 组不代理本端点）。
+      parameters:
+        - {name: nextPageToken, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: 发现页
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkDiscoveryPage'
+        '400':
+          description: token 非法（`PAGE_TOKEN_INVALID`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: 非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '503':
+          description: 凭据未配置等上游错误（`NOT_CONFIGURED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/similar/{entryId}:
+    get:
+      tags: [主人接口（O）]
+      summary: 相似图书（上游发现，T06）
+      description: |
+        仅 BOOK 条目；ALBUM/MP 返回 422 `CAPABILITY_UNAVAILABLE`。
+        首页不带 token；下一页 token 内含上游 sessionId 与最后游标（T03 契约）。
+      parameters:
+        - {name: entryId, in: path, required: true, schema: {type: string}}
+        - {name: nextPageToken, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: 发现页
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkDiscoveryPage'
+        '400':
+          description: token 非法（`PAGE_TOKEN_INVALID`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: 非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 条目不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '422':
+          description: 非 BOOK 条目（`CAPABILITY_UNAVAILABLE`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/catalog-entries:
+    post:
+      tags: [主人接口（O）]
+      summary: 建立本地条目（不写上游书架，T06）
+      description: |
+        请求体 `{bookId}`。调用上游书籍详情验证后创建本地条目（重复 bookId 返回既有条目）。
+        **绝不修改上游书架**；新条目不写 lastSeenRun（组件状态不伪造 FRESH）。
+        回包 201 + 简要详情（capabilities/components 仅含 detail）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bookId]
+              properties:
+                bookId: {type: string, minLength: 1}
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '201':
+          description: 条目已建立（新建或既有）
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkEntryDetail'
+        '400':
+          description: 请求体空 / bookId 缺失或空
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: CSRF token 缺失/错误、Origin 不匹配、非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '503':
+          description: 凭据未配置等上游错误（`NOT_CONFIGURED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+components:
+  securitySchemes:
+    haloSesssion:
+      type: apiKey
+      in: cookie
+      name: SESSION
+      description: Halo 登录会话 Cookie（`/apis/**` 上未登录会 302 到登录页）
+  headers:
+    NoStore:
+      description: 所有业务 JSON 与 `/reading` HTML 一律 `no-store`
+      schema:
+        type: string
+        const: no-store
+  parameters:
+    CsrfToken:
+      name: X-Yuejian-CSRF
+      in: header
+      required: true
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{64}$'
+      description: 由 O/C `session` 端点签发并存在当前 Halo WebSession 里的 64 位十六进制 token；恒定时间比较
+    Origin:
+      name: Origin
+      in: header
+      required: true
+      schema:
+        type: string
+      description: 必须精确匹配配置的 `publicOrigin`（隔离环境为 loopback 外部地址）
+  schemas:
+    Meta:
+      type: object
+      required: [requestId, fetchedAt, stale]
+      properties:
+        requestId:
+          type: string
+          description: 来自 `X-Request-Id`（需匹配 `[A-Za-z0-9._-]{1,64}`）否则为服务端生成的 UUID
+        fetchedAt:
+          type: string
+          description: ISO-8601 UTC 时间字符串
+        stale:
+          type: boolean
+          description: 数据是否为缓存/降级结果
+    Error:
+      type: object
+      required: [code, message, retryable, requestId]
+      properties:
+        code:
+          type: string
+          description: >-
+            统一错误码。上游错误到码的映射表见 docs/weread-contract.md「错误映射」一节；
+            UPSTREAM_BAD_RESPONSE 表示上游响应不可用（重试无用），UPSTREAM_FAILED 表示网络/5xx 类失败（可重试）。
+          enum:
+            - VALIDATION_FAILED
+            - PAGE_TOKEN_INVALID
+            - LOGIN_REQUIRED
+            - OWNER_REQUIRED
+            - CSRF_REJECTED
+            - NOT_FOUND
+            - VERSION_CONFLICT
+            - SYNC_BUSY
+            - SOURCE_CHANGED
+            - PUBLICATION_BLOCKED
+            - CONTENT_TOO_LARGE
+            - CAPABILITY_UNAVAILABLE
+            - DATA_LIMIT_EXCEEDED
+            - VERSION_REQUIRED
+            - RATE_LIMITED
+            - INTERNAL_ERROR
+            - UPSTREAM_BAD_RESPONSE
+            - UPSTREAM_FAILED
+            - NOT_CONFIGURED
+            - UPSTREAM_AUTH_REQUIRED
+            - SKILL_UPGRADE_REQUIRED
+            - MIGRATION_REQUIRED
+            - SAFE_MODE
+            - UPSTREAM_TIMEOUT
+        message:
+          type: string
+          description: 面向使用者的中文短消息；不含认证头、完整上游响应、Key、私人正文或数据库路径
+        retryable:
+          type: boolean
+        requestId:
+          type: string
+    Failure:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: '#/components/schemas/Error'
+    OkOwnerSession:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [username, boundOwner, csrfToken]
+          properties:
+            username: {type: string}
+            boundOwner: {type: boolean, description: 当前登录用户是否是已绑定的主人}
+            csrfToken: {type: string, pattern: '^[0-9a-f]{64}$'}
+            publicOrigin: {type: [string, 'null']}
+            timeZone: {type: [string, 'null']}
+            publicEnabled: {type: [boolean, 'null']}
+        meta:
+          $ref: '#/components/schemas/Meta'
+    OkConsoleSession:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [username, initialized, canInitialize, csrfToken, secretConfigured]
+          properties:
+            username: {type: string}
+            initialized: {type: boolean, description: 是否已完成首次初始化（配置有内容且已绑定主人）}
+            canInitialize: {type: boolean, description: 未绑定且当前用户是超管时为 true}
+            csrfToken: {type: string, pattern: '^[0-9a-f]{64}$'}
+            publicOrigin: {type: [string, 'null']}
+            timeZone: {type: [string, 'null']}
+            secretConfigured: {type: boolean, description: 经实际校验：引用的 Halo Secret 存在且固定字段 apiKey 非空（只返回布尔，不返回 Key）}
+            syncEnabled: {type: [boolean, 'null']}
+            syncIntervalHours: {type: [integer, 'null']}
+            publicEnabled: {type: [boolean, 'null']}
+            schemaVersion: {type: [integer, 'null']}
+            settingsRevision: {type: string, description: 配置 `metadata.version`；配置内容为空时为 "0"}
+            pluginVersion: {type: string}
+        meta:
+          $ref: '#/components/schemas/Meta'
+    OkConsoleStatus:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [pluginVersion, secretConfigured, safeMode]
+          properties:
+            pluginVersion: {type: string}
+            schemaVersion: {type: [integer, 'null']}
+            gatewayState:
+              type: [string, 'null']
+              enum: [UNCONFIGURED, READY, AUTH_REQUIRED, UPGRADE_REQUIRED, null]
+            migrationState:
+              type: [string, 'null']
+              enum: [NONE, REQUIRED, COMPLETED, FAILED, null]
+            boundOwnerUsername: {type: [string, 'null']}
+            publicOrigin: {type: [string, 'null']}
+            secretConfigured: {type: boolean, description: 经实际校验：引用的 Halo Secret 存在且固定字段 apiKey 非空（只返回布尔，不返回 Key）}
+            syncEnabled: {type: [boolean, 'null']}
+            publicEnabled: {type: [boolean, 'null']}
+            sourceVisibilityReady: {type: [boolean, 'null']}
+            settingsRevision: {type: string}
+            lastSyncRun:
+              type: [object, 'null']
+              properties:
+                name: {type: string}
+                kind: {type: [string, 'null']}
+                state: {type: [string, 'null']}
+                startedAt: {type: [string, 'null']}
+                finishedAt: {type: [string, 'null']}
+                message: {type: [string, 'null']}
+            safeMode: {type: boolean, description: true 时写端点返回 503 SAFE_MODE}
+        meta:
+          $ref: '#/components/schemas/Meta'
+    OkSettings:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [secretConfigured, revision]
+          properties:
+            publicOrigin: {type: [string, 'null']}
+            timeZone: {type: [string, 'null']}
+            secretConfigured: {type: boolean, description: 经实际校验：引用的 Halo Secret 存在且固定字段 apiKey 非空（只返回布尔，不返回 Key）}
+            syncEnabled: {type: [boolean, 'null']}
+            syncIntervalHours: {type: [integer, 'null']}
+            publicEnabled: {type: [boolean, 'null']}
+            revision: {type: string, description: 写入后的新 revision}
+        meta:
+          $ref: '#/components/schemas/Meta'
+    SettingsPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        expectedRevision:
+          type: [string, 'null']
+          description: 必填属性；`null` 仅用于配置内容为空的首次初始化
+        publicOrigin:
+          type: [string, 'null']
+          description: http/https Origin，例如 `https://blog.example.com`
+        timeZone:
+          type: [string, 'null']
+          description: 必须是 `ZoneId.of` 可解析的时区，默认 `Asia/Shanghai`
+        secretName:
+          type: [string, 'null']
+          description: Halo Secret 名，必须以 `yuejian-` 开头（T04 才真正读写）
+        syncEnabled:
+          type: [boolean, 'null']
+          description: 默认 false
+        syncIntervalHours:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 168
+          description: 默认 6
+        publicEnabled:
+          type: [boolean, 'null']
+          description: 默认 false
+
+    OkSyncRunCreated:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [runId, created]
+          properties:
+            runId: {type: string}
+            created: {type: boolean, description: false 表示复用了进行中的同类作业（不另建）}
+        meta:
+          $ref: '#/components/schemas/Meta'
+    OkSyncRunView:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [runId, kind, trigger, state, components, retryable]
+          properties:
+            runId: {type: string}
+            kind: {type: string, enum: [LIBRARY, BOOK]}
+            entryId: {type: [string, 'null']}
+            trigger: {type: string, enum: [MANUAL, SCHEDULED]}
+            state: {type: string, enum: [QUEUED, RUNNING, SUCCEEDED, PARTIAL, FAILED, INTERRUPTED]}
+            startedAt: {type: [string, 'null']}
+            finishedAt: {type: [string, 'null']}
+            message: {type: [string, 'null']}
+            components:
+              type: array
+              items:
+                type: object
+                required: [component, state]
+                properties:
+                  component: {type: string}
+                  state: {type: string, enum: [SUCCEEDED, FAILED, SKIPPED]}
+                  message: {type: [string, 'null']}
+            retryable: {type: boolean, description: 终态 FAILED/PARTIAL/INTERRUPTED 为 true}
+            retryHint: {type: [string, 'null']}
+        meta:
+          $ref: '#/components/schemas/Meta'
+    SyncRunRequest:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: {type: string, enum: [LIBRARY, BOOK]}
+        entryId: {type: string, description: kind=BOOK 时必填}
+        components:
+          type: array
+          items: {type: string, enum: [SHELF, PROGRESS, NOTEBOOKS, STATS, DETAIL, ANNOTATIONS]}
+          description: kind=BOOK 时必填非空；kind=LIBRARY 不得携带
+    OkShelfPage:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [items, page, size, total]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/ShelfItem'
+            page: {type: integer}
+            size: {type: integer}
+            total: {type: integer, description: 等于可见查询集合大小}
+            lastCompleteShelfCounts:
+              type: [object, 'null']
+              description: 最近一次完整书架同步的计数 {total,inShelf,secret,unknownPrivacy,book,album,mp}；从未完整同步为 null；旧数据缺失三类数保留 null，不能由当前缓存推断
+            lastSuccessfulShelfAt:
+              type: [string, 'null']
+              description: 最近一次完整书架同步成功时间；从未成功为 null
+        meta:
+          $ref: '#/components/schemas/Meta'
+    ShelfItem:
+      type: object
+      required: [entryId, sourceId, type, title]
+      properties:
+        entryId: {type: string, description: 稳定 ID e-<sha256>}
+        sourceId: {type: string}
+        type: {type: string, enum: [BOOK, ALBUM, MP]}
+        title: {type: string}
+        author: {type: [string, 'null']}
+        coverUrl: {type: [string, 'null']}
+        readingState: {type: [string, 'null']}
+        progressPercent: {type: [integer, 'null'], description: 缺失即未知，不做 0 兜底}
+        inShelf: {type: [boolean, 'null']}
+        sourceSecret: {type: [boolean, 'null'], description: 上游侧私密标记；never 同步为 null}
+        rating: {type: [integer, 'null'], description: 微信读书 newRating 0—100 百分制}
+    OkEntryDetail:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [entry, capabilities, components]
+          properties:
+            entry:
+              type: object
+              additionalProperties: true
+              description: 本地条目 spec（不含隐私字段语义变化；字段见原始模型）
+            capabilities:
+              type: object
+              required: [detail]
+              properties:
+                detail: {type: boolean}
+                chapters: {type: boolean, description: 仅 BOOK 为 true}
+                annotations: {type: boolean}
+                privateNote: {type: boolean}
+                similar: {type: boolean, description: 仅 BOOK 为 true}
+                publication: {type: boolean}
+            components:
+              type: object
+              additionalProperties:
+                type: object
+                required: [state]
+                properties:
+                  state: {type: string, enum: [FRESH, UNFETCHED, STALE, ERROR], description: 无 lastSeenRun 即 UNFETCHED；不伪造}
+                  fetchedAt: {type: string}
+                  completeness: {type: string}
+                  lastError: {type: string}
+        meta:
+          $ref: '#/components/schemas/Meta'
+    OkAnnotationPage:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [kind, state, items, page, size, total]
+          properties:
+            kind: {type: string, enum: [HIGHLIGHT, THOUGHT, BOOKMARK]}
+            state: {type: string, enum: [FRESH, UNFETCHED]}
+            completeness: {type: [string, 'null'], enum: [COMPLETE, PARTIAL, null]}
+            remoteTotal: {type: [integer, 'null'], description: 上游计数；缺失为 null 不做 0 兜底}
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/AnnotationItem'
+            page: {type: integer}
+            size: {type: integer}
+            total: {type: integer, description: 本地命中总数（BOOKMARK 时也为本地 0）}
+        meta:
+          $ref: '#/components/schemas/Meta'
+    AnnotationItem:
+      type: object
+      required: [annotationId, kind]
+      properties:
+        annotationId: {type: string, description: 稳定 ID}
+        kind: {type: string, enum: [HIGHLIGHT, THOUGHT]}
+        chapterUid: {type: string}
+        chapterTitle: {type: [string, 'null']}
+        range: {type: [string, 'null']}
+        text: {type: [string, 'null'], description: 划线原文/想法正文；主人接口专属}
+        abstractText: {type: [string, 'null']}
+        createdAt: {type: [string, 'null']}
+    OkNotebooksPage:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [items, page, size, total]
+          properties:
+            items:
+              type: array
+              items:
+                type: object
+                required: [entryId, bookId, title]
+                properties:
+                  entryId: {type: string}
+                  bookId: {type: string}
+                  title: {type: string}
+                  author: {type: [string, 'null']}
+                  coverUrl: {type: [string, 'null']}
+                  highlightCount: {type: [integer, 'null']}
+                  thoughtCount: {type: [integer, 'null']}
+                  bookmarkCount: {type: [integer, 'null']}
+                  inShelf: {type: [boolean, 'null']}
+            page: {type: integer}
+            size: {type: integer}
+            total: {type: integer}
+        meta:
+          $ref: '#/components/schemas/Meta'
+    OkStats:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [mode, periodKey]
+          properties:
+            mode: {type: string, enum: [weekly, monthly, annually, overall]}
+            periodKey: {type: string, description: weekly=ISO 周（%04d-W%02d）、monthly=%04d-%02d、annually=%04d、overall=overall-current}
+            periodStart: {type: [string, 'null']}
+            periodEnd: {type: [string, 'null']}
+            totalReadSeconds: {type: [integer, 'null'], description: 单位秒}
+            readDays: {type: [integer, 'null']}
+            dayAverageReadSeconds: {type: [integer, 'null']}
+            fetchedAt: {type: [string, 'null']}
+            buckets:
+              type: [array, 'null']
+              items:
+                type: object
+                properties:
+                  key: {type: string}
+                  readSeconds: {type: integer}
+                  readCount: {type: integer}
+            readSummary:
+              type: [array, 'null']
+              items:
+                type: object
+                properties:
+                  entryId: {type: string}
+                  title: {type: string}
+                  author: {type: [string, 'null']}
+                  coverUrl: {type: [string, 'null']}
+                  readSeconds: {type: integer}
+                  progressPercent: {type: [integer, 'null']}
+            categories:
+              type: [array, 'null']
+              items:
+                type: object
+                properties:
+                  category: {type: string}
+                  readSeconds: {type: integer}
+                  readCount: {type: integer}
+        meta:
+          $ref: '#/components/schemas/Meta'
+    OkDiscoveryPage:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [items, complete]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/DiscoveryItem'
+            nextPageToken:
+              type: [string, 'null']
+              description: 服务端不透明 token（10 分钟过期）；到上游终点为 null
+            complete: {type: boolean, description: true 表示已确认上游终点}
+        meta:
+          $ref: '#/components/schemas/Meta'
+    DiscoveryItem:
+      type: object
+      required: [bookId, title, inShelf]
+      properties:
+        bookId: {type: string}
+        title: {type: string}
+        author: {type: [string, 'null']}
+        coverUrl: {type: [string, 'null']}
+        ratingPercent: {type: [integer, 'null'], description: newRating 0—100 百分制；缺失为 null}
+        entryId: {type: [string, 'null'], description: 本地已建条目才有；未建为 null}
+        inShelf: {type: boolean, description: 本地书架标记；未建条目恒为 false}
