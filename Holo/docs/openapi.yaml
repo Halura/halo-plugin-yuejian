@@ -1,23 +1,41 @@
 openapi: 3.1.0
 info:
-  title: 阅间 插件 API（T02 + T04 + T06 已实现部分）
+  title: 阅间 插件 API（契约主干 · 7 类 / 31 条路由）
   version: 1.0.0-alpha.1
   description: |
-    本文件描述 **已落盘并通过隔离实例真实验收/冒烟** 的端点：T02 的 4 个端点、
-    T04 的 2 个同步作业端点、T06 的 10 个主人查询端点。计划中其余 O/C/P 端点
-    （发布、公开页、导入导出等）属于 T07—T10，**尚未实现**，此处不写占位定义，
-    避免把未实现的东西写成可用。
+    本文件是阅间插件的**唯一契约主干（冻结基线）**，覆盖 7 类端点共 **31 条真实路由**，
+    与 `src/main/java/xyz/tuchuan/yuejian/endpoint/*.java` 的 `endpoint()` 声明一一对应。
+    冻结范围、允许扩展项、切片扩展流程（M2）与契约变更申报流程见 `docs/contract-freeze.md`；
+    Branch 新增接口一律写 `docs/openapi/branch-XX.yaml` 切片、由 B10 统一合并，**禁止直接改本文件**。
 
-    三组前缀（`DEVELOPMENT_PLAN.md` §5.1）：
+    实现与验收状态分四态记录（契约按实现冻结，**不代表该组已通过验收**）：
+    T02（O/C `session` + C `status`/`settings`，4 条）、T04（同步作业 2 条）、T06（主人查询 10 条）
+    已有独立审查/冒烟证据；T05 私人笔记 5 条已实现，独立审查由 B05 收口；
+    T07（主人发布 5 条 + 公开组 5 条）代码已落盘、尚未验收（B03 收尾）。
+
+    三组前缀（`DEVELOPMENT_PLAN.md` §5.1，常量见 `YuejianConstants.java`）：
 
     | 组 | 前缀 | 鉴权层 | 本文件覆盖 |
     | --- | --- | --- | --- |
-    | P（公开） | `/apis/api.yuejian.tuchuan.xyz/v1alpha1` | 仅公开白名单字段，未实现（T07） | 否 |
-    | O（主人） | `/apis/uc.api.yuejian.tuchuan.xyz/v1alpha1` | Halo RBAC + `OwnerGuard` | `GET /session`（T02）、T06 十个查询端点 |
-    | C（Console） | `/apis/console.api.yuejian.tuchuan.xyz/v1alpha1` | Halo RBAC（超管/主人角色）+ `OwnerGuard` | `GET /session`、`GET /status`、`PUT /settings` |
+    | P（公开） | `/apis/api.yuejian.tuchuan.xyz/v1alpha1` | 匿名单向只读，唯一投影出口 `publication/PublicProjection` | 5 条 |
+    | O（主人） | `/apis/uc.api.yuejian.tuchuan.xyz/v1alpha1` | Halo RBAC + `OwnerGuard`（写端点另需 CSRF + Origin） | 23 条 |
+    | C（Console） | `/apis/console.api.yuejian.tuchuan.xyz/v1alpha1` | `requireConsoleAccess`（超管/主人角色） | 3 条 |
 
-    同步作业端点（T04）挂主人组：`POST /sync-runs`、`GET /sync-runs/{runId}`，
-    写端点额外要求 `X-Yuejian-CSRF` + Origin。
+    31 条 = 公开 5 + 主人 23（读 15 / 写 8）+ Console 3（读 2 / 写 1）。
+
+    9 条写路由一律**同时**要求 `X-Yuejian-CSRF` 与 Origin：`PUT C/settings`、`POST O/catalog-entries`、
+    `POST O/sync-runs`、`PUT O/private-notes/{entryId}`、`DELETE O/private-notes/{entryId}`、
+    `POST O/publication-previews`、`POST O/publications`、`PUT O/publications/{id}`、
+    `DELETE O/publications/{id}`。未登录访问 `/apis/**` 时 Halo 直接 **302** 到登录页（不是 401）。
+
+    **计划中·尚未实现（保留占位，避免无声删除）**：
+    `GET /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/sync-runs`（作业列表）——代码无此路由，
+    `SyncRunsEndpoint.endpoint()` 只声明 `POST /sync-runs` 与 `GET /sync-runs/{runId}`；
+    owner = B04（T04 收尾），时点 = B04 启动前给出「实现列表端点 / 删除占位」结论。
+    未确认前不得按可用端点调用。处理理由见 `docs/project/DECISIONS.md`。
+
+    **导出端点的响应不是 JSON 信封**：`GET O/private-notes/{entryId}/export` 成功时返回
+    `text/markdown;charset=utf-8` 正文（见该 path 的 responses）。
 
     原始模型 CRUD 位于 `yuejian.tuchuan.xyz`（`/apis/yuejian.tuchuan.xyz/v1alpha1/...`），
     **绝不聚合给 `anonymous`/`authenticated`**，只有 Halo 超级管理员可用；它属于 Halo 的通用
@@ -31,6 +49,7 @@ servers:
   - url: https://blog.example.com
     description: 生产站点（尚未部署本插件，未验证）
 tags:
+  - name: 公开接口（P）
   - name: 主人接口（O）
   - name: 控制台接口（C）
 paths:
@@ -203,8 +222,8 @@ paths:
         提交 LIBRARY（全库）或 BOOK（单条目）同步作业。同一 key（LIBRARY 或 BOOK+entryId）
         已有未完成作业时返回 409 `SYNC_BUSY`；作业异步执行，回包 202 + runId。
         请求体只接受白名单键：`kind`、`entryId`、`components`；未知字段 400。
-        `kind=BOOK` 必须同时给 `entryId` 与非空 `components`（SHELF/PROGRESS/NOTEBOOKS/STATS/DETAIL/ANNOTATIONS
-        子集）；`kind=LIBRARY` 不得携带 `components`。
+        `kind=BOOK` 必须同时给 `entryId` 与非空 `components`（只允许 DETAIL/PROGRESS/ANNOTATIONS）；
+        `kind=LIBRARY` 时请求里的 `entryId`/`components` 会被服务端忽略（不校验、也不报错，见 DECISIONS Q6）。
       requestBody:
         required: true
         content:
@@ -244,33 +263,16 @@ paths:
                 $ref: '#/components/schemas/Failure'
     get:
       tags: [主人接口（O）]
-      summary: 查询同步作业状态（T04）
+      summary: 同步作业列表（计划中·尚未实现，占位）
       description: |
-        按 runId 查询作业状态。读端点仅要求主人身份（无需 CSRF）。
-        终态：SUCCEEDED / PARTIAL / FAILED / INTERRUPTED；
-        进行中：QUEUED / RUNNING。FAILED/PARTIAL/INTERRUPTED 时 `retryable=true`。
+        **计划中·尚未实现**：代码中无 `GET /sync-runs` 路由（`SyncRunsEndpoint.endpoint()`
+        只声明 `POST /sync-runs` 与 `GET /sync-runs/{runId}`）。本占位仅为避免无声删除已发布的
+        路径；按 runId 查询作业状态请用 `GET /sync-runs/{runId}`。
+        owner = B04（T04 收尾）；时点 = B04 启动前给出「实现列表端点 / 删除本占位」结论。
+        未确认前不得按可用端点调用。处理理由见 `docs/project/DECISIONS.md`。
       responses:
-        '200':
-          description: 作业状态
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OkSyncRunView'
-        '403':
-          description: 非主人
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Failure'
         '404':
-          description: 作业不存在
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Failure'
+          description: 代码中无此路由，实际请求不会匹配到本插件端点（占位仅用于记录计划）
   /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/shelf:
     get:
       tags: [主人接口（O）]
@@ -665,6 +667,718 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Failure'
+  # ────────────────────────────────────────────────────────────────────────────
+  # B02 补全（原缺 16 条）：字段/方法/状态码均从实现推导，推导来源写在 description。
+  # ────────────────────────────────────────────────────────────────────────────
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/sync-runs/{runId}:
+    get:
+      tags: [主人接口（O）]
+      summary: 查询同步作业状态（T04）
+      description: |
+        按 runId 查询作业状态。读端点仅要求主人身份（无需 CSRF，与 Console GET /status 一致）。
+        终态：SUCCEEDED / PARTIAL / FAILED / INTERRUPTED；进行中：QUEUED / RUNNING。
+        FAILED/PARTIAL/INTERRUPTED 时 `retryable=true` 并给 `retryHint`；只返回组件状态、
+        简短错误与重试建议，**不含上游正文与任何凭据**。
+        推导来源：`endpoint/SyncRunsEndpoint.java:65,84-95,144-196`。
+      parameters:
+        - {name: runId, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 作业状态
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkSyncRunView'
+        '403':
+          description: 非主人（`OWNER_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 作业不存在（`NOT_FOUND`「同步作业不存在：<runId>」）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/private-notes:
+    get:
+      tags: [主人接口（O）]
+      summary: 私人笔记列表（不含正文，T05）
+      description: |
+        分页列出主人私人笔记摘要（`NoteSummary`，**不含正文**；正文只走 detail/export）。
+        `q` 只匹配笔记标题与书名，大小写不敏感；按 `updatedAt` 倒序（null 最后）。
+        条目数据残留时仍列出，书籍信息为 null。
+        推导来源：`endpoint/PrivateNoteEndpoint.java:60,70-83`、`note/PrivateNoteService.java:90-125`。
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - {name: q, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: 笔记摘要页
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPrivateNotePage'
+        '400':
+          description: page 非整数或 size 超出 1—100（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: 非主人（`OWNER_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/private-notes/{entryId}:
+    get:
+      tags: [主人接口（O）]
+      summary: 读取单篇私人笔记（T05）
+      description: |
+        未创建时**不是 404**：返回 `exists=false` 的空骨架（title/markdown 为空串，
+        revision/updatedAt 为 null），供前端直接进入编辑。
+        推导来源：`endpoint/PrivateNoteEndpoint.java:61,85-93`、`note/PrivateNoteService.java:44-49`。
+      parameters:
+        - {name: entryId, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 笔记详情或未创建的骨架
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPrivateNoteDetail'
+        '403':
+          description: 非主人（`OWNER_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 条目不存在（`NOT_FOUND`「条目不存在」）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '422':
+          description: 非 BOOK/ALBUM 条目（`CAPABILITY_UNAVAILABLE`「仅 BOOK/ALBUM 支持私人笔记」）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+    put:
+      tags: [主人接口（O）]
+      summary: 保存私人笔记（条件更新，T05）
+      description: |
+        写端点：写保护顺序为 CSRF token → Origin → `Content-Type` → 主人校验 → 请求体。
+        请求体键：`title`（可空/可空白，非空时 ≤120 Unicode 码点）、`markdown`（**键必填**，
+        UTF-8 字节数 ≤131072，清空正文请传空字符串）、`expectedRevision`（**键必填**）。
+        含 `owner`/`ownerUsername` 键 → 400「owner 只能由会话确定」（owner 只由会话注入）。
+        乐观锁：显式 `null` = 要求创建（已存在 409）；十进制字符串 = 条件更新（版本不符 409）；
+        **键缺失 = 428**。版本冲突**绝不自动重试**（DEC-012）。
+        原始 HTML 一律拒绝（`MarkdownSafety` fail-closed → 400）。
+        推导来源：`endpoint/PrivateNoteEndpoint.java:107-126,169-219`、
+        `note/PrivateNoteService.java:51-60`、`repository/NoteRepository.java:52-118`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrivateNotePatch'
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+        - {name: entryId, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 保存后的笔记详情
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPrivateNoteDetail'
+        '400':
+          description: >-
+            请求体为空、`markdown` 键缺失、字段类型不符、`title` 超 120 码点、
+            出现 `owner`/`ownerUsername` 键或正文含原始 HTML（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: CSRF/Origin 不通过（`CSRF_REJECTED`）、非主人或笔记不属于当前主人（`OWNER_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 条目不存在或笔记不存在（`NOT_FOUND`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '409':
+          description: 版本冲突（`VERSION_CONFLICT`：已存在却传 null，或 expectedRevision 不符）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '413':
+          description: 正文超过 128 KiB（`CONTENT_TOO_LARGE`，展示上限、不丢弃输入）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '422':
+          description: 非 BOOK/ALBUM 条目（`CAPABILITY_UNAVAILABLE`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '428':
+          description: 缺 `expectedRevision` 键（`VERSION_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+    delete:
+      tags: [主人接口（O）]
+      summary: 删除私人笔记（按版本，T05）
+      description: |
+        写端点：CSRF + Origin + 主人。`If-Match` **必填**，值必须是带引号的十进制版本
+        （`"<metadata.version>"`），否则 400；缺失 → 428。删除成功返回 **204**（无响应体）。
+        推导来源：`endpoint/PrivateNoteEndpoint.java:128-150`、`note/PrivateNoteService.java:67-73`。
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+        - {name: entryId, in: path, required: true, schema: {type: string}}
+        - name: If-Match
+          in: header
+          required: true
+          schema: {type: string, pattern: '^"[0-9]+"$'}
+          description: 带引号的十进制版本，例如 `"12"`；缺失 428，格式不符 400
+      responses:
+        '204':
+          description: 已删除（无响应体）
+        '400':
+          description: If-Match 参数不是带引号的十进制版本（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: CSRF/Origin 不通过、非主人或笔记不属于当前主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 条目不存在或笔记不存在（`NOT_FOUND`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '409':
+          description: 版本冲突（`VERSION_CONFLICT`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '422':
+          description: 非 BOOK/ALBUM 条目（`CAPABILITY_UNAVAILABLE`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '428':
+          description: 缺 `If-Match`（`VERSION_REQUIRED`「缺少 If-Match」）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/private-notes/{entryId}/export:
+    get:
+      tags: [主人接口（O）]
+      summary: 导出单篇笔记 Markdown（T05）
+      description: |
+        仅针对**已保存**的笔记（未创建的内存草稿由前端自行导出）。
+        成功返回 `text/markdown;charset=utf-8` **正文**（不是 JSON 信封），
+        带 `Content-Disposition: attachment; filename="export.md"; filename*=UTF-8''<percent-encoded>`
+        与 `Cache-Control: no-store`。未保存 → 404「笔记尚未保存」。
+        推导来源：`endpoint/PrivateNoteEndpoint.java:62,95-105`、`note/MarkdownExport.java:66-69`、
+        `note/PrivateNoteService.java:76-82`。
+      parameters:
+        - {name: entryId, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Markdown 正文（非 JSON）
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Content-Disposition:
+              schema: {type: string}
+              description: '`attachment; filename="export.md"; filename*=UTF-8''...`'
+          content:
+            text/markdown:
+              schema: {type: string}
+        '403':
+          description: 非主人（`OWNER_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 条目不存在，或笔记尚未保存（`NOT_FOUND`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '422':
+          description: 非 BOOK/ALBUM 条目（`CAPABILITY_UNAVAILABLE`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/publication-previews:
+    post:
+      tags: [主人接口（O）]
+      summary: 发布预览（不落盘，T07）
+      description: |
+        写端点：CSRF + Origin + 主人。请求体：`kind` ∈ BOOK/ANNOTATION/STATS、
+        `sourceRef`（非空字符串，≤253 字符）、`options`（对象；BOOK 只允许布尔键
+        `includeProgress`，ANNOTATION/STATS 必须为空对象）。
+        预览不落盘、**不产生** `publicationId`/`publishedAt`；返回逐字段快照与固定 warning
+        （公开副本可能已被访客下载，撤回无法追回；统计总量可能包含私密阅读活动）。
+        来源不存在 → 404；来源未通过公开核查 → 409 `PUBLICATION_BLOCKED`。
+        **本组（T07）代码已落盘但尚未验收，B03 收尾。**
+        推导来源：`endpoint/PublicationOwnerEndpoint.java:48,57-63,148-190`、
+        `publication/PublicationService.java:87-114`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublicationPreviewRequest'
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '200':
+          description: 预览（候选快照，未落盘）
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicationPreview'
+        '400':
+          description: 请求体为空、kind/sourceRef/options 非法（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: CSRF/Origin 不通过或非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 来源不存在（`NOT_FOUND`「来源不存在」）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '409':
+          description: 来源未通过公开核查（`PUBLICATION_BLOCKED`「来源未通过公开核查，请先核查或重新发布」）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/publications:
+    post:
+      tags: [主人接口（O）]
+      summary: 首次发布（T07）
+      description: |
+        写端点：CSRF + Origin + 主人。请求体：`kind`、`sourceRef`、`options`、
+        `expectedSourceHash`（来自预览的 64 位小写 sha256）、`expectedRevision`
+        （**键必填且必须显式传 `null`**：非 null → 400「首次发布 expectedRevision 必须为 null」，
+        键缺失 → 428）。
+        publicationId 由 `p-<sha256(kind:ref)>` 派生（DEC-007 稳定 ID）：已存在 → 409 `VERSION_CONFLICT`；
+        来源 hash 与当前不符 → 409 `SOURCE_CHANGED`；来源未过核查 → 409 `PUBLICATION_BLOCKED`。
+        成功 **201** + Receipt（revision 为十进制字符串）。
+        推导来源：`endpoint/PublicationOwnerEndpoint.java:49,65-76,192-212`、
+        `publication/PublicationService.java:116-126`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublicationCreateRequest'
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '201':
+          description: 发布成功
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicationReceipt'
+        '400':
+          description: 请求体为空、字段非法，或 `expectedRevision` 非 null（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: CSRF/Origin 不通过或非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 来源不存在（`NOT_FOUND`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '409':
+          description: 已存在发布记录（`VERSION_CONFLICT`）、来源已变更（`SOURCE_CHANGED`）或来源未过核查（`PUBLICATION_BLOCKED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '428':
+          description: 缺 `expectedRevision` 键（`VERSION_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+    get:
+      tags: [主人接口（O）]
+      summary: 发布记录列表（含已挂起/已撤回，T07）
+      description: |
+        读端点（仅主人）。`kind` 与 `status` **必填**：kind ∈ BOOK/ANNOTATION/STATS；
+        status ∈ PUBLISHED/SUSPENDED/WITHDRAWN。按 `publishedAt` 倒序（null 最后）、同日按 id 升序。
+        推导来源：`endpoint/PublicationOwnerEndpoint.java:50,108-146`、
+        `publication/PublicationService.java:170-187`。
+      parameters:
+        - {name: kind, in: query, required: true, schema: {type: string, enum: [BOOK, ANNOTATION, STATS]}}
+        - {name: status, in: query, required: true, schema: {type: string, enum: [PUBLISHED, SUSPENDED, WITHDRAWN]}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 100000, default: 1}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: 发布记录页
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicationOwnerPage'
+        '400':
+          description: kind/status 非法，或 page/size 不符合 `[1-9][0-9]*` 与各自上限（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: 非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/publications/{id}:
+    put:
+      tags: [主人接口（O）]
+      summary: 条件更新发布（T07）
+      description: |
+        写端点：CSRF + Origin + 主人。请求体同首次发布，但 `expectedRevision` 必须是
+        **十进制字符串**（为 null → 400「更新 expectedRevision 必须是十进制字符串」；键缺失 → 428）。
+        发布来源**不可变更**：`id` 必须等于 `p-<sha256(kind:sourceRef)>`，否则 400
+        「发布来源不可变更」；id 不存在 → 404「发布不存在」；版本不符 → 409 `VERSION_CONFLICT`。
+        成功把 status 复位 PUBLISHED 并清空 `suspendReason`，更新 `publishedAt`/`updatedAt`。
+        推导来源：`endpoint/PublicationOwnerEndpoint.java:50,78-91`、
+        `publication/PublicationService.java:128-154`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublicationUpdateRequest'
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 更新后的发布记录
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicationReceipt'
+        '400':
+          description: 请求体/字段非法、`expectedRevision` 为 null，或 id 与来源不匹配
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: CSRF/Origin 不通过或非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 发布不存在（`NOT_FOUND`「发布不存在」）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '409':
+          description: 版本冲突（`VERSION_CONFLICT`）、来源已变更（`SOURCE_CHANGED`）或来源未过核查（`PUBLICATION_BLOCKED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '428':
+          description: 缺 `expectedRevision` 键（`VERSION_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+    delete:
+      tags: [主人接口（O）]
+      summary: 撤回发布（T07）
+      description: |
+        写端点：CSRF + Origin + 主人。`If-Match` **必填**（带引号的十进制版本），缺失 → 428，
+        格式不符 → 400。撤回只置 `status=WITHDRAWN`（不删除记录），成功 **204** 无响应体。
+        撤回无法追回已下载的公开副本（预览 warning 已提示）。
+        推导来源：`endpoint/PublicationOwnerEndpoint.java:51,93-106`、
+        `publication/PublicationService.java:156-168`。
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - name: If-Match
+          in: header
+          required: true
+          schema: {type: string, pattern: '^"[0-9]+"$'}
+          description: 带引号的十进制版本，例如 `"3"`；缺失 428，格式不符 400
+      responses:
+        '204':
+          description: 已撤回（无响应体）
+        '400':
+          description: If-Match 参数不是带引号的十进制版本（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: CSRF/Origin 不通过或非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 发布不存在（`NOT_FOUND`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '409':
+          description: 版本冲突（`VERSION_CONFLICT`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '428':
+          description: 缺 `If-Match`（`VERSION_REQUIRED`「缺少 If-Match」）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/api.yuejian.tuchuan.xyz/v1alpha1/books:
+    get:
+      tags: [公开接口（P）]
+      summary: 公开书目列表（匿名，T07）
+      description: |
+        **零门禁匿名只读**。只输出 `PublicProjection.book` 的白名单字段（DEC-018）；
+        `publicEnabled=false` 时返回**空页**（total=0），**不是 403**。
+        `q` ≤100 字符（超出 400）；`type` ∈ BOOK/ALBUM（ALBUM 当前恒返回空页）；
+        `status` ∈ READING/FINISHED/NOT_STARTED/UNKNOWN；`sort` ∈ published（默认）/title/progress。
+        来源隐私核查或书架新鲜度失效的发布会被隐藏甚至置 SUSPENDED（访客只见缺席）。
+        **本组（T07）代码已落盘但尚未验收，B03 收尾。**
+        推导来源：`endpoint/PublicationPublicEndpoint.java:32,41-69`、
+        `publication/PublicationService.java:189-203,320-383`、`publication/PublicProjection.java:12-32`。
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - {name: q, in: query, schema: {type: string, maxLength: 100}}
+        - {name: type, in: query, schema: {type: string, enum: [BOOK, ALBUM]}}
+        - {name: status, in: query, schema: {type: string, enum: [READING, FINISHED, NOT_STARTED, UNKNOWN]}}
+        - {name: sort, in: query, schema: {type: string, enum: [published, title, progress], default: published}}
+      responses:
+        '200':
+          description: 公开书目页（`publicEnabled=false` 时为空页）
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicBooksPage'
+        '400':
+          description: q 超 100 字、type/status/sort 非法或 page/size 非法（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/api.yuejian.tuchuan.xyz/v1alpha1/books/{publicationId}:
+    get:
+      tags: [公开接口（P）]
+      summary: 公开书目详情（匿名，T07）
+      description: |
+        零门禁匿名只读。`publicationId` 必须匹配 `p-[a-f0-9]{64}`，且发布为 PUBLISHED、
+        `publicEnabled=true`、来源仍可见；否则一律 404「内容不存在」（不区分原因、不泄露存在性）。
+        推导来源：`endpoint/PublicationPublicEndpoint.java:33,71-74`、
+        `publication/PublicationService.java:205-214`。
+      parameters:
+        - {name: publicationId, in: path, required: true, schema: {type: string, pattern: '^p-[a-f0-9]{64}$'}}
+      responses:
+        '200':
+          description: 公开书目（白名单字段）
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicBook'
+        '404':
+          description: 内容不存在（`NOT_FOUND`「内容不存在」）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/api.yuejian.tuchuan.xyz/v1alpha1/books/{publicationId}/annotations:
+    get:
+      tags: [公开接口（P）]
+      summary: 某本书的公开笔记（匿名，T07）
+      description: |
+        零门禁匿名只读。先校验父发布可见（不可见 → 404，避免通过子路由推断未发布父发布是否有子项）；
+        `kind` 缺省 HIGHLIGHT，只允许 HIGHLIGHT/THOUGHT。只输出
+        `PublicProjection.annotation` 白名单字段（publicationId/bookPublicationId/bookTitle/kind/
+        text/abstract/chapterTitle/publishedAt）。
+        推导来源：`endpoint/PublicationPublicEndpoint.java:34,76-96`、
+        `publication/PublicationService.java:216-229`、`publication/PublicProjection.java:34-51`。
+      parameters:
+        - {name: publicationId, in: path, required: true, schema: {type: string}}
+        - {name: kind, in: query, schema: {type: string, enum: [HIGHLIGHT, THOUGHT], default: HIGHLIGHT}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: 公开笔记页
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicAnnotationsPage'
+        '400':
+          description: kind 非法或 page/size 非法（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 父发布不可见或不存在（`NOT_FOUND`「内容不存在」）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/api.yuejian.tuchuan.xyz/v1alpha1/annotations:
+    get:
+      tags: [公开接口（P）]
+      summary: 全部公开笔记（匿名，T07）
+      description: |
+        零门禁匿名只读，返回所有已发布且来源仍可见的笔记（按 publishedAt 倒序）。
+        `kind` 缺省 HIGHLIGHT，只允许 HIGHLIGHT/THOUGHT。
+        推导来源：`endpoint/PublicationPublicEndpoint.java:36,76-91`、
+        `publication/PublicationService.java:216-229`。
+      parameters:
+        - {name: kind, in: query, schema: {type: string, enum: [HIGHLIGHT, THOUGHT], default: HIGHLIGHT}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: 公开笔记页
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicAnnotationsPage'
+        '400':
+          description: kind 非法或 page/size 非法（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/api.yuejian.tuchuan.xyz/v1alpha1/summaries:
+    get:
+      tags: [公开接口（P）]
+      summary: 公开阅读统计（匿名，T07）
+      description: |
+        零门禁匿名只读，返回 KIND=STATS 且 status=PUBLISHED 的发布（按 publishedAt 倒序），
+        只输出 `PublicProjection.stats` 白名单字段（mode/periodStart/periodEnd/totalReadSeconds/
+        readDays/sourceFetchedAt/publishedAt）。
+        推导来源：`endpoint/PublicationPublicEndpoint.java:38,98-104`、
+        `publication/PublicationService.java:231-240`、`publication/PublicProjection.java:53-65`。
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: 公开统计页
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicSummariesPage'
+        '400':
+          description: page/size 非法（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
 components:
   securitySchemes:
     haloSesssion:
@@ -906,9 +1620,10 @@ components:
               type: array
               items:
                 type: object
-                required: [component, state]
+                required: [name, state]
                 properties:
-                  component: {type: string}
+                  name: {type: string}
+                  itemCount: {type: [integer, 'null']}
                   state: {type: string, enum: [SUCCEEDED, FAILED, SKIPPED]}
                   message: {type: [string, 'null']}
             retryable: {type: boolean, description: 终态 FAILED/PARTIAL/INTERRUPTED 为 true}
@@ -924,8 +1639,8 @@ components:
         entryId: {type: string, description: kind=BOOK 时必填}
         components:
           type: array
-          items: {type: string, enum: [SHELF, PROGRESS, NOTEBOOKS, STATS, DETAIL, ANNOTATIONS]}
-          description: kind=BOOK 时必填非空；kind=LIBRARY 不得携带
+          items: {type: string, enum: [DETAIL, PROGRESS, ANNOTATIONS]}
+          description: kind=BOOK 时必填非空，只允许 DETAIL/PROGRESS/ANNOTATIONS；kind=LIBRARY 时被服务端忽略（见 DECISIONS Q6）
     OkShelfPage:
       type: object
       required: [data, meta]
@@ -1133,3 +1848,252 @@ components:
         ratingPercent: {type: [integer, 'null'], description: newRating 0—100 百分制；缺失为 null}
         entryId: {type: [string, 'null'], description: 本地已建条目才有；未建为 null}
         inShelf: {type: boolean, description: 本地书架标记；未建条目恒为 false}
+    NoteSummary:
+      type: object
+      required: [entryId, revision]
+      properties:
+        entryId: {type: string}
+        revision: {type: string, description: 十进制版本字符串（null → "0"）}
+        title: {type: [string, 'null']}
+        bookId: {type: [string, 'null']}
+        bookTitle: {type: [string, 'null']}
+        author: {type: [string, 'null']}
+        updatedAt: {type: [string, 'null'], description: ISO-8601 UTC 时间字符串}
+    NoteDetail:
+      type: object
+      required: [entryId, exists, title, markdown]
+      properties:
+        entryId: {type: string}
+        exists: {type: boolean, description: false 表示尚未创建——返回空骨架而不是 404}
+        revision: {type: [string, 'null'], description: 未创建为 null}
+        title: {type: string, description: 未创建为空串；上限 120 Unicode 码点}
+        markdown: {type: string, description: 未创建为空串；正文只出现在主人接口，公开接口绝不输出}
+        updatedAt: {type: [string, 'null'], description: ISO-8601 UTC；未创建为 null}
+    OkPrivateNotePage:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [items, page, size, total]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/NoteSummary'
+            page: {type: integer}
+            size: {type: integer}
+            total: {type: integer}
+        meta:
+          $ref: '#/components/schemas/Meta'
+    OkPrivateNoteDetail:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: '#/components/schemas/NoteDetail'
+        meta:
+          $ref: '#/components/schemas/Meta'
+    PrivateNotePatch:
+      type: object
+      required: [markdown, expectedRevision]
+      properties:
+        title: {type: [string, 'null'], description: 可空/可空白；非空时 ≤120 Unicode 码点}
+        markdown: {type: string, description: 键必填；清空正文请传空字符串；UTF-8 字节数 ≤131072}
+        expectedRevision: {type: [string, 'null'], description: 键必填；null=要求创建（已存在 409），十进制字符串=条件更新（不符 409）}
+    PublicationOptions:
+      type: object
+      description: 投影选项。BOOK 只允许布尔键 includeProgress；ANNOTATION/STATS 必须为空对象。
+      properties:
+        includeProgress: {type: boolean}
+    PublicationPreviewRequest:
+      type: object
+      required: [kind, sourceRef]
+      properties:
+        kind: {type: string, enum: [BOOK, ANNOTATION, STATS]}
+        sourceRef: {type: string, minLength: 1, maxLength: 253}
+        options: {$ref: '#/components/schemas/PublicationOptions'}
+    PublicationCreateRequest:
+      type: object
+      required: [kind, sourceRef, expectedSourceHash, expectedRevision]
+      properties:
+        kind: {type: string, enum: [BOOK, ANNOTATION, STATS]}
+        sourceRef: {type: string, minLength: 1, maxLength: 253}
+        options: {$ref: '#/components/schemas/PublicationOptions'}
+        expectedSourceHash: {type: string, pattern: '^[a-f0-9]{64}$', description: 来自预览的 64 位小写 sha256}
+        expectedRevision: {type: ['null'], description: 键必填且必须显式传 null（首次发布语义）}
+    PublicationUpdateRequest:
+      type: object
+      required: [kind, sourceRef, expectedSourceHash, expectedRevision]
+      properties:
+        kind: {type: string, enum: [BOOK, ANNOTATION, STATS]}
+        sourceRef: {type: string, minLength: 1, maxLength: 253}
+        options: {$ref: '#/components/schemas/PublicationOptions'}
+        expectedSourceHash: {type: string, pattern: '^[a-f0-9]{64}$'}
+        expectedRevision: {type: string, description: 必须是十进制字符串（metadata.version）；为 null → 400}
+    PublicationPreview:
+      type: object
+      required: [kind, sourceRef, sourceHash, snapshot, warning]
+      properties:
+        kind: {type: string, enum: [BOOK, ANNOTATION, STATS]}
+        sourceRef: {type: string}
+        sourceHash: {type: string, description: 64 位小写 sha256，发布时须回填}
+        parentBookPublicationId: {type: [string, 'null'], description: 仅 ANNOTATION 有值}
+        sourceFetchedAt: {type: [string, 'null']}
+        snapshot:
+          type: object
+          additionalProperties: true
+          description: 逐字段投影快照；已移除 publicationId/publishedAt（预览是候选、不是发布）
+        warning: {type: string}
+    OkPublicationPreview:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: '#/components/schemas/PublicationPreview'
+        meta:
+          $ref: '#/components/schemas/Meta'
+    PublicationReceipt:
+      type: object
+      required: [publicationId, revision, status, publishedAt, updatedAt]
+      properties:
+        publicationId: {type: string, description: 稳定 ID p-<sha256>}
+        revision: {type: string, description: 十进制版本字符串}
+        status: {type: string, enum: [PUBLISHED, SUSPENDED, WITHDRAWN]}
+        publishedAt: {type: string}
+        updatedAt: {type: string}
+    OkPublicationReceipt:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: '#/components/schemas/PublicationReceipt'
+        meta:
+          $ref: '#/components/schemas/Meta'
+    PublicationOwnerItem:
+      type: object
+      required: [publicationId, revision, kind, status, sourceRef]
+      properties:
+        publicationId: {type: string}
+        revision: {type: string}
+        kind: {type: string, enum: [BOOK, ANNOTATION, STATS]}
+        status: {type: string, enum: [PUBLISHED, SUSPENDED, WITHDRAWN]}
+        sourceRef: {type: string}
+        suspendReason: {type: [string, 'null'], description: 服务端挂起原因，未挂起为 null}
+        publishedAt: {type: [string, 'null']}
+    OkPublicationOwnerPage:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [items, page, size, total]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/PublicationOwnerItem'
+            page: {type: integer}
+            size: {type: integer}
+            total: {type: integer}
+        meta:
+          $ref: '#/components/schemas/Meta'
+    PublicBook:
+      type: object
+      required: [publicationId, sourceType, title]
+      properties:
+        publicationId: {type: string}
+        sourceType: {type: string, const: BOOK}
+        title: {type: string}
+        author: {type: [string, 'null']}
+        coverUrl: {type: [string, 'null']}
+        category: {type: [string, 'null']}
+        intro: {type: [string, 'null']}
+        publisher: {type: [string, 'null']}
+        publishedAt: {type: string}
+        sourceFetchedAt: {type: string}
+        readingState: {type: [string, 'null'], description: 仅主人勾选 includeProgress 后才有}
+        progressPercent: {type: [integer, 'null'], description: 仅主人勾选 includeProgress 后才有}
+    OkPublicBooksPage:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [items, page, size, total]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/PublicBook'
+            page: {type: integer}
+            size: {type: integer}
+            total: {type: integer}
+        meta:
+          $ref: '#/components/schemas/Meta'
+    OkPublicBook:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: '#/components/schemas/PublicBook'
+        meta:
+          $ref: '#/components/schemas/Meta'
+    PublicAnnotation:
+      type: object
+      required: [publicationId, bookPublicationId, kind, text]
+      properties:
+        publicationId: {type: string}
+        bookPublicationId: {type: string}
+        bookTitle: {type: [string, 'null']}
+        kind: {type: string, enum: [HIGHLIGHT, THOUGHT]}
+        text: {type: string, description: 划线原文/想法正文；公开笔记的全部正文只到这里}
+        abstract: {type: [string, 'null']}
+        chapterTitle: {type: [string, 'null']}
+        publishedAt: {type: string}
+    OkPublicAnnotationsPage:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [items, page, size, total]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/PublicAnnotation'
+            page: {type: integer}
+            size: {type: integer}
+            total: {type: integer}
+        meta:
+          $ref: '#/components/schemas/Meta'
+    PublicStats:
+      type: object
+      required: [publicationId, mode]
+      properties:
+        publicationId: {type: string}
+        mode: {type: string, enum: [weekly, monthly, annually, overall]}
+        periodStart: {type: [string, 'null']}
+        periodEnd: {type: [string, 'null']}
+        totalReadSeconds: {type: [integer, 'null']}
+        readDays: {type: [integer, 'null']}
+        sourceFetchedAt: {type: string}
+        publishedAt: {type: string}
+    OkPublicSummariesPage:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [items, page, size, total]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/PublicStats'
+            page: {type: integer}
+            size: {type: integer}
+            total: {type: integer}
+        meta:
+          $ref: '#/components/schemas/Meta'

@@ -199,6 +199,15 @@
 - **决策**：启用 `dependencyLocking { lockAllConfigurations() }`，`gradle.lockfile` 254 条；新增依赖必须同步更新锁文件。
 - **原因**：构建可复现是本地验收可信的前提。
 
+### DEC-028：幽灵路由 `GET /sync-runs` 的处理（B02 裁定：保留并标注「计划中·尚未实现」）
+
+- **状态**：已确定（B02 裁定，2026-10-10）
+- **背景**：`docs/openapi.yaml` 原先在 `/apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/sync-runs` 下声明了 `get`（summary「查询同步作业状态（T04）」），但实现无此路由。实测：`grep -n "\.POST\|\.GET" src/main/java/xyz/tuchuan/yuejian/endpoint/SyncRunsEndpoint.java` 只返回 `:64 .POST("/sync-runs", this::create)` 与 `:65 .GET("/sync-runs/{runId}", this::get)`；handler 分别在 `:69`（create）与 `:84`（get）。
+- **决策**：在「(a) 删除该 operation」与「(b) 保留但标注计划中·未实现」之间选 **(b)**：保留该 operation，summary 与 description 明确「计划中·尚未实现（占位）」，responses 仅写占位说明，并注明按 runId 查询应用 `GET /sync-runs/{runId}`。
+- **原因**：避免**无声删除**已发布的公开契约路径；同时用明确标注阻止调用方把它当可用端点。
+- **影响**：`docs/openapi.yaml` 计数为 `paths=27 ops=32`（= 31 条真实路由 + 1 条占位）；**核对 31 条真实路由时必须排除这条 get**。
+- **实施归属 / owner / 时点**：owner = **B04**（T04 收尾）；时点 = **B04 启动前**给出「补实现 or 删除」的最终结论并回写本文件。
+
 ---
 
 ## D. 已废弃 / 明确否决的方案
@@ -234,6 +243,8 @@
 
 ## E. 待确认事项（不得由整理过程擅自裁定）
 
+> **B02 已逐条裁定，见 §F**（2026-10-10）。下表**保留原始提问**以便追溯（不抹除、不改写）；其中 Q1、Q2（= DEC-019）、Q7 涉及产品语义或跨 Branch 边界，已给出带证据的**建议裁定**并显式标注「待确认」与确认 owner/时点。
+
 | # | 待确认项 | 现状 |
 |---|---|---|
 | Q1 | `OkShelfPage` 的 `lastCompleteShelfCounts`/`lastSuccessfulShelfAt` 是**补齐实现**还是**收敛 schema** | t24 独立审查留的不阻塞偏差；两者都合法，需产品判断 |
@@ -243,3 +254,84 @@
 | Q5 | `ShelfMergeService.BASE_FIELDS` 含 `fetchedAt` 会刷新进度 24h 新鲜度 | t21 低严重观察，未处置 |
 | Q6 | `SyncRunsEndpoint` 对 `LIBRARY` 忽略 `entryId`/`components` | t21 低严重观察，未处置 |
 | Q7 | 前端契约是否以当前 `openapi.yaml`（1135 行）为唯一冻结基线 | T08/T09 未开工 |
+
+---
+
+## F. B02 裁定记录（Q1–Q7，2026-10-10）
+
+> 裁定 Branch：`feat/b02-contract-freeze`（基线 `72523cd8c1445c5630ebb7e247a30e6d341cfc40`）。
+> 配套文件：`docs/contract-freeze.md`（冻结口径）、`docs/openapi.yaml`（唯一契约主干）、`docs/project/handoffs/branch-02.md`（命令与原始输出）。
+> 口径：交代**结论 / 依据（file:line 或命令）/ 影响范围 / 实施归属与 owner / 时点**；Q1、Q2、Q7 为产品语义或跨 Branch 边界，只给建议裁定并显式标「待确认」。
+
+### F1（Q1）`OkShelfPage.lastCompleteShelfCounts`/`lastSuccessfulShelfAt`：**保留 schema**（实现已真实填充）
+
+- **结论**：保留这两个字段声明，**不收敛 schema**、本任务**不删除**任何字段。t24 观察里「实现仅返回 {items,page,size,total}」与当前代码不符（属旧版本印象或不含代码复核的观察）。
+- **待确认（产品层面）**：技术事实（实现已填充）已用代码确认；但「对外契约是否**应该**暴露这两个字段」属产品判断，B02 **不擅自终裁**。建议维持保留。**待确认内容**：保留 or 收敛。**owner** = 队长（或由队长指派的产品确认人）；**时点** = **B04 启动前**（见 §F7 同批确认）。已列入 handoff「待确认与产品语义事项」清单。
+- **依据**：
+  - `src/main/java/xyz/tuchuan/yuejian/query/ShelfQueryService.java:53-57`：`list(...)` 在 `states.fetch()` 内以 `state.getSpec().getLastCompleteShelfCounts()`、`state.getSpec().getLastSuccessfulShelfAt()` 构造 `ShelfPage`；记录定义在同文件 `:147-148`。
+  - `src/main/java/xyz/tuchuan/yuejian/endpoint/QueryEndpoint.java:112-113`：两值原样进入 `ShelfView`（记录在 `:272-273`）。
+  - `docs/openapi.yaml:1659,1662`：主干已声明这两个可空字段及「从未完整同步为 null」语义。
+  - 值来源：`src/main/java/xyz/tuchuan/yuejian/model/YuejianState.java:65,68`；只有整份书架合并成功才写入（`src/main/java/xyz/tuchuan/yuejian/sync/LibrarySyncService.java:126-134` 的 `persistShelfSuccess`）。
+- **影响范围**：T02 已实现能力，前端/契约消费方可直接使用；**无代码改动、无 schema 改动**。
+- **实施归属 / owner / 时点**：若产品决定「保留」（建议项）→ **无实施动作**（B02 已冻结）；若决定「收敛 schema/删除字段」→ **实施归 B04**（同时按 §G 提 Contract Change Proposal）。确认 owner = 队长（或指派的产品确认人），时点 = B04 启动前。
+
+### F2（Q2 = DEC-019）发布状态机归属：**建议归 T07 收尾（B03）**，待确认
+
+- **状态**：**待确认**（跨 Branch 边界，B02 不擅自终裁）。
+- **建议裁定**：归 **T07 收尾（B03）**。
+- **依据**：状态机常量与转移**已在 T07 代码中落盘**——`src/main/java/xyz/tuchuan/yuejian/model/YuejianPublication.java:31-32` 定义 `WITHDRAWN`/`SUSPENDED`；`src/main/java/xyz/tuchuan/yuejian/publication/PublicationService.java:164`（撤回→WITHDRAWN）、`:426`（暂停→SUSPENDED）、`:416-417`（父发布不可见判定）、`:476`（`PUBLICATION_BLOCKED` + `support/ApiErrorCode.java:20` 四级码）。`data-model.md` 所记 `WAIT_*` 状态**在代码中不存在**（命令 `grep -rn "WAIT_" src/main/java` 无命中），因此「由 T08 实现状态机」与现状不符。
+- **影响范围**：T07 验收范围与 B03 任务书；本文件中 DEC-019 的「状态」需由确认人改写为 `已确定` 并补裁定日期。
+- **待确认 owner / 时点**：owner = **队长（或由队长指派的架构确认人）**；时点 = **B03（T07 收尾）启动前**。
+
+### F3（Q3）`progress.md` 记账格式与章节顺序：**本 Branch 不重排**，口径归 B10
+
+- **结论**：不重排、不修改 `docs/progress.md`（M3 约束）；Q3 所列三项**均已由 B01 处置或记录**，本 Branch 只登记结论。
+- **依据**：`docs/progress.md:5-18`「章节顺序说明（本 Branch B01 补录）」如实记录三处顺序偏差：① T19/T20 物理位置在 T03 段与 T04 段之间，且两份项目文档定义冲突（`PROJECT_STATE.md` M15/§3.6-6 记为「错乱」，`BRANCH_PLAN.md:82` 却要求「移到 T03 与 T04 之间」），B01 明确「不做契约裁定、只如实记录」；② T07 章节已补录（`docs/progress.md:479`，状态=代码已落盘未验收）；③ T05 章节位于文件末尾（`docs/progress.md:540`），正文未改动、不重排。t17 章节亦已补录（`docs/progress.md:161`）。
+- **影响范围**：仅文档可读性，无代码影响。
+- **实施归属 / owner / 时点**：若需一次性重排，由 **B10 汇总回写**时执行；owner = B10；时点 = 集中整合会话。记账格式沿用以 `docs/progress.md:5` 定义的四态口径（`PASS/FAIL/BLOCKED/NOT_RUN`，作者自检与独立审查分开记账，模拟结果永不替代真实结果）。
+
+### F4（Q4）`PageTokenService.hmacKey`：**删除**（属死代码，非「接入」）
+
+- **结论**：删除该私有方法，不接入。
+- **依据**：命令 `grep -rn "hmacKey" src/ docs/` 在 `src/` 中**只命中定义行** `src/main/java/xyz/tuchuan/yuejian/query/PageTokenService.java:193`（`private static byte[] hmacKey(String secret)`）；该类真正使用的是实例方法 `hmac(String)`，在 `:186` 通过 `mac.init(new SecretKeySpec(key, HMAC_ALGO))` **直接引用字段 `key`**（`:178` 定义），与 `hmacKey` 无调用关系；`docs/project/CLEANUP_PLAN.md:79-85` 给出同样判断与影响面，`:252` 列出需回归的用例面。
+- **影响范围**：分页令牌签发/校验路径的**死代码清理**（不改行为）；回归需覆盖分页相关单测与 `scripts/halo-test-t06-smoke.sh`（含分页）。
+- **实施归属 / owner / 时点**：owner = **B04**；时点 = B04 内完成并附回归证据（B02 不执行 Gradle、不改 Java）。
+
+### F5（Q5）`ShelfMergeService.BASE_FIELDS` 含 `fetchedAt`：**建议移除该字段**（由 B04 实施；影响不止「低严重」）
+
+- **结论**：建议把 `fetchedAt` 从 `BASE_FIELDS` 移出（`fetchedAt` 应由真正抓取数据的组件自己更新）。B02 不改 Java，只登记裁定与归属。
+- **依据**：
+  - `src/main/java/xyz/tuchuan/yuejian/sync/ShelfMergeService.java:44`：`BASE_FIELDS` 含 `"fetchedAt"`；`basePatch(...)` 在 `:137-149` 无条件 `patch.setFetchedAt(now)`（`:140`）；`merge(...)` 在 `:69-70` 以该 patch + 字段集写库。
+  - `src/main/java/xyz/tuchuan/yuejian/sync/ProgressRefreshService.java:42-55`：`needsRefresh(spec, now)` 以 `spec.getFetchedAt()` 与 `now.minus(STALE_AFTER)` 判断，`STALE_AFTER = Duration.ofHours(24)`（`:28`）。
+  - `src/main/java/xyz/tuchuan/yuejian/sync/LibrarySyncService.java:84-88`：`run(...)` 的顺序是**先同步并合并书架、再执行 `rest(...)`**（`:143-155` 内含 PROGRESS→NOTEBOOKS→STATS）。
+- **影响范围（比 t21 记的「低严重观察」更实际）**：整库同步时，书架阶段刚把每条 `fetchedAt` 写成 `now`，紧接着 PROGRESS 阶段就会判定「全部新鲜」而**跳过进度刷新**，产出「没有需要刷新的书籍进度（24 小时新鲜度规则）」（`LibrarySyncService.java:168` 文案）。即 `PROGRESS` 组件在整库同步路径上可能长期不更新，仅单书同步（`BookSyncService`）能刷新——属**功能性偏差**，建议按非低优先级处置。
+- **实施归属 / owner / 时点**：owner = **B04**；时点 = B04 内修复，并补「整库同步会刷新已过期进度」的回归证据。
+
+### F6（Q6）`LIBRARY` 忽略 `entryId`/`components`：**文档已写清现状**，代码侧建议补校验（由 B04 实施）
+
+- **结论**：契约层如实写清「`kind=LIBRARY` 时 `entryId`/`components` 被服务端忽略」（`docs/openapi.yaml` 的 `POST O/sync-runs` 已注明）；代码侧建议改为**显式告警或 400 校验**以消除误用，B02 不实施。
+- **依据**：`src/main/java/xyz/tuchuan/yuejian/sync/SyncRunService.java:115-137` 的 `validate(Request)`：仅 `kind=BOOK` 分支校验 `entryId`（「单书同步必须提供 entryId」）与 `components`（「单书同步必须提供非空 components（DETAIL/PROGRESS/ANNOTATIONS）」「单书同步不支持组件：X（只允许 DETAIL/PROGRESS/ANNOTATIONS）」）；`kind=LIBRARY` 分支不读取这两个字段。白名单常量：`src/main/java/xyz/tuchuan/yuejian/sync/SyncComponent.java:34`（`LIBRARY_ORDER`）、`:37`（`BOOK_ALLOWED = Set.of(DETAIL, PROGRESS, ANNOTATIONS)`）、`:47`/`:52`（`isKnown`/`isBookAllowed`）。
+- **影响范围**：客户端把 `LIBRARY` 与 `entryId`/`components` 一起提交时被**静默忽略**，易误读为「已按组件过滤」；契约文档已消除歧义，代码侧待 B04 定「告警 or 400」。
+- **实施归属 / owner / 时点**：owner = **B04**；时点 = B04 内给出结论（若选择「仅文档说明 + 服务端 warning 日志」收口，须附证据）。
+
+### F7（Q7）前端契约唯一冻结基线：**建议以 `docs/openapi.yaml` 为唯一基线**，待确认
+
+- **状态**：**待确认**（跨 Branch 边界：T08/T09 未开工）。
+- **建议裁定**：**是**——以 B02 冻结的 `docs/openapi.yaml` 主干为前端唯一契约基线；前端不得自行假设字段，新增/变更一律走 M2 切片（`docs/openapi/branch-XX.yaml`）并由 B10 合并。
+- **依据**：B02 已将主干补全至 31 条真实路由（覆盖检查 `expected=31 missing=0`，`$ref` 检查 `refs=45 unresolved=0`，命令与输出见 `docs/project/handoffs/branch-02.md`）；当前 `ui/src` 对 `/apis/**` **零消费**（`grep -rn "apis/" ui/src` 无命中），T08/T09 尚未开工，此刻冻结成本最低。
+- **影响范围**：T08/T09 前端实现方式与契约变更流程；若前端确需不同视图（聚合字段等），必须按 §G 的 Contract Change Proposal 改主干。
+- **待确认 owner / 时点**：owner = **队长（或由队长指派的前端任务负责人）**；时点 = **T08 开工前**。
+
+---
+
+## G. B02 契约变更申报（Contract Change Proposal）
+
+> 申报 Branch：`feat/b02-contract-freeze`。目的：让「主干相对 T02 冻结版发生的变化」可审计。全部变更**只动文档与契约**，不动 Java 代码。
+
+- **CCP-B02-01｜幽灵路由 `GET /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/sync-runs`**：裁定「保留并标注计划中·尚未实现」，见 **DEC-028**；owner = B04，时点 = B04 启动前给出「补实现 or 删除」终裁。**不删除**已发布路径，但不得计入 31 条真实路由。
+- **CCP-B02-02｜`OkSyncRunView.components.items` 字段名修正**：原声明 required `[component, state]`，实测 DTO 为 `ComponentView(String name, String state, Integer itemCount, String message)`，故改为 required `[name, state]` 并新增可空 `itemCount`。依据：`src/main/java/xyz/tuchuan/yuejian/endpoint/SyncRunsEndpoint.java:150-156`（`SyncRunView` 内嵌 `ComponentView(String name, String state, Integer itemCount, String message)`，由 `of(...)` 从 `YuejianSyncRun.Component` 逐字段映射；容器记录 `SyncRunView` 在 `:145-148`）；`grep -rn "component" ui/src` 仅命中 Vue 组件注册（`ui/src/env.d.ts:6-7`、`ui/src/index.ts:12`），**前端零消费该字段，无兼容性影响**。
+- **CCP-B02-03｜`SyncRunRequest.components` 枚举收敛**：由 6 值收敛为 `[DETAIL, PROGRESS, ANNOTATIONS]`，与 `src/main/java/xyz/tuchuan/yuejian/sync/SyncComponent.java:37` 的 `BOOK_ALLOWED` 一致；`LIBRARY_ORDER` 组件（`SHELF/NOTEBOOKS/STATS`）仅整架批次可用，单书提交会被 400 拒绝（`SyncRunService.java:115-137`）。
+- **CCP-B02-04｜文件头过时说明修正**：删除「发布、公开页、导入导出等属于 T07—T10，尚未实现，此处不写占位定义」，改为四态真实状态 + 冻结基线与 M2 切片流程说明（原先的表述与实现不符）。
+- **CCP-B02-05｜无删除既有 path**：原 15 条 path 全部保留，主干只有「新增 12 条 path / 16 条 operation」与上述字段/文案修正。
+- **CCP-B02-06｜文件头分组计数纠错**：原写「主人 23（读 16 / 写 7）」，与路由清单不符（O 组实为读 15 / 写 8；31 = 5 + 23 + 3，读 22 / 写 9），已改为「读 15 / 写 8」。属纯计数纠错，非破坏性。
+- **以上六条均已落地**在 `docs/openapi.yaml`，并已通过解析、31/31 覆盖与 `$ref` 全解析检查（真实命令、退出码与输出见 `docs/project/handoffs/branch-02.md`）。
