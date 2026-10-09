@@ -1,0 +1,42 @@
+apiVersion: v1alpha1
+kind: Setting
+metadata:
+  # 与 YuejianConstants.SETTING_NAME / plugin.yaml spec.settingName 保持一致
+  name: plugin-yuejian-settings
+spec:
+  forms:
+    - group: basic
+      label: 基本设置
+      formSchema:
+        - $formkit: text
+          name: publicOrigin
+          label: 公开站点地址
+          placeholder: https://blog.example.com
+          help: "写操作的 Origin 校验基准。留空时回退到 Halo 的 external-url；两者都拿不到时进入安全模式（拒绝所有写操作）。"
+        - $formkit: text
+          name: timeZone
+          label: 展示时区
+          value: Asia/Shanghai
+          help: "仅影响展示与统计周期切分。数据一律以 UTC 存储。"
+        - $formkit: text
+          name: secretName
+          label: 凭据 Secret 名称
+          placeholder: yuejian-weread
+          help: "微信读书凭据所在 Secret 的名称，必须以 yuejian- 开头。本页不显示凭据内容。"
+        - $formkit: switch
+          name: syncEnabled
+          label: 启用自动同步
+          value: false
+          help: "默认关闭。开启后按下方间隔自动从微信读书拉取书架与笔记。"
+        - $formkit: number
+          name: syncIntervalHours
+          label: 同步间隔（小时）
+          value: 6
+          min: 1
+          max: 168
+          validation: "required|min:1|max:168"
+        - $formkit: switch
+          name: publicEnabled
+          label: 启用公开访问
+          value: false
+          help: "默认关闭。阅读档案默认私密，只有逐项主动公开的条目才会对外可见。"

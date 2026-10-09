@@ -1,0 +1,17 @@
+apiVersion: plugin.halo.run/v1alpha1
+kind: Plugin
+metadata:
+  name: plugin-yuejian
+spec:
+  # T02 阶段：七模型 Scheme、单主人绑定、局部 CSRF/Origin 防线、C/O 基础端点。
+  # 仍不含任何凭据与微信读书接入（属 T03+）。
+  enabled: true
+  requires: ">=2.26.1"
+  author:
+    name: tuchuan
+  displayName: "阅间"
+  description: "微信读书个人阅读档案：默认私密、逐项主动公开。"
+  license:
+    - name: "GPL-3.0"
+  settingName: "plugin-yuejian-settings"
+  configMapName: "plugin-yuejian-config"

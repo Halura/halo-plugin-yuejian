@@ -1,0 +1,131 @@
+{
+  "errcode": 0,
+  "baseTime": 1700000000,
+  "readTimes": {
+    "1700086400": 1800,
+    "1700000000": 3600,
+    "1700172800": 0
+  },
+  "dailyReadTimes": {
+    "1700000000": 3600
+  },
+  "readDays": 12,
+  "totalReadTime": 3600,
+  "dayAverageReadTime": 120,
+  "compare": 0.2,
+  "readLongest": [
+    {
+      "book": {
+        "bookId": "b-0001",
+        "title": "脱敏样例书一",
+        "author": "样例作者甲",
+        "cover": "https://example.invalid/cover1.jpg"
+      },
+      "readTime": 3600,
+      "recordReadingTime": 3600,
+      "tags": [
+        "笔记最多"
+      ]
+    },
+    {
+      "albumInfo": {
+        "albumId": "a-0001",
+        "name": "脱敏样例专辑",
+        "authorName": "样例主播",
+        "cover": "https://example.invalid/album.jpg"
+      },
+      "readTime": 1800,
+      "recordReadingTime": 1500,
+      "tags": []
+    }
+  ],
+  "readStat": [
+    {
+      "stat": "总阅读天数",
+      "counts": "45天",
+      "scheme": 1
+    },
+    {
+      "stat": "读完书目",
+      "counts": "12本",
+      "scheme": 2
+    }
+  ],
+  "preferCategory": [
+    {
+      "categoryId": 1,
+      "categoryTitle": "文学",
+      "parentCategoryId": 0,
+      "parentCategoryTitle": "",
+      "val": 0.42,
+      "readingTime": 7200,
+      "readingCount": 3,
+      "categoryType": 1
+    }
+  ],
+  "preferCategoryWord": "偏好文学",
+  "preferTime": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    120,
+    300,
+    60,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "preferTimeWord": "偏好凌晨",
+  "preferAuthor": [
+    {
+      "authorId": "au-1",
+      "name": "样例作者甲",
+      "count": 2,
+      "readTime": "5小时30分钟",
+      "user": 0
+    }
+  ],
+  "authorCount": 1,
+  "preferPublisher": [
+    {
+      "name": "样例出版社",
+      "count": 2
+    }
+  ],
+  "preferCp": [
+    {
+      "count": 2,
+      "copyrightInfo": "样例版权方"
+    }
+  ],
+  "readRate": 0.6,
+  "wrReadTime": 2000,
+  "wrListenTime": 1600,
+  "registTime": 1500000000,
+  "recordReadingTime": 3600,
+  "readRecordsWord": "示例文案",
+  "readDistributionWord": "示例分布",
+  "readTimeGears": [
+    60,
+    1800,
+    3600,
+    10800,
+    18000
+  ],
+  "styleType": 1
+}

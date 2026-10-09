@@ -1,0 +1,14 @@
+apiVersion: plugin.halo.run/v1alpha1
+kind: ReverseProxy
+metadata:
+  # 与 plugin.yaml 的 metadata.name 保持一致的前缀，便于在 Console 里辨认归属
+  name: plugin-yuejian-reading-assets
+rules:
+  # 阅读页静态资源入口（与 Console 的 ui/ 入口分开）：
+  #   JAR 内路径 static/reading/**
+  #   对外路径   /plugins/plugin-yuejian/assets/reading/**
+  # 不配置 filename 时按通配符透传请求路径剩余部分，参见 Halo
+  # ReverseProxyRouterFunctionFactory#transformToFilePath。
+  - path: /reading/**
+    file:
+      directory: static/reading

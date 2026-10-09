@@ -1,0 +1,60 @@
+package xyz.tuchuan.yuejian.query;
+
+import org.springframework.stereotype.Component;
+
+import java.time.Clock;
+import java.time.ZoneId;
+import java.util.Comparator;
+import java.util.Locale;
+import java.util.Objects;
+import reactor.core.publisher.Mono;
+import xyz.tuchuan.yuejian.model.YuejianReadingStats;
+import xyz.tuchuan.yuejian.repository.StatsRepository;
+import xyz.tuchuan.yuejian.support.YuejianApiException;
+import xyz.tuchuan.yuejian.sync.StatsPeriod;
+
+/**
+ * 四周期阅读统计（§5.3 GET O/stats）。
+ *
+ * <p>首版只查「当前周期」：mode ∈ weekly/monthly/annually/overall，按 Asia/Shanghai
+ * 计算当前 periodKey，命中本地已同步记录即返回（缓存），否则 NOT_FOUND（UNFETCHED）。
+ * 不接受任意起止日期；本服务零出站——统计只由同步作业落库（T04 口径）。
+ */
+@Component
+public class StatsQueryService {
+
+    private final StatsRepository stats;
+    private final Clock clock;
+
+    public StatsQueryService(StatsRepository stats, Clock clock) {
+        this.stats = stats;
+        this.clock = clock;
+    }
+
+    /** @param mode weekly / monthly / annually / overall（大小写不敏感） */
+    public Mono<YuejianReadingStats> current(String mode) {
+        String normalized = mode == null || mode.isBlank()
+            ? null : mode.trim().toLowerCase(Locale.ROOT);
+        if (normalized == null || !StatsPeriod.isSupported(normalized)) {
+            throw YuejianApiException.validationFailed(
+                "不支持的统计周期：" + mode + "（只允许 weekly/monthly/annually/overall）");
+        }
+        StatsPeriod period = StatsPeriod.of(normalized, clock.instant(),
+            ZoneId.of("Asia/Shanghai"));
+        return stats.listByMode(normalized)
+            .filter(stat -> Objects.equals(periodKeyOf(stat), period.periodKey()))
+            .sort(Comparator.comparing(stat -> fetchedAtOf(stat),
+                Comparator.nullsLast(Comparator.reverseOrder())))
+            .next()
+            .switchIfEmpty(Mono.error(YuejianApiException.notFound(
+                "UNFETCHED：统计周期 " + period.periodKey() + " 尚未同步")));
+    }
+
+    private static String periodKeyOf(YuejianReadingStats stat) {
+        return stat.getSpec().getPeriodKey();
+    }
+
+    private static java.time.Instant fetchedAtOf(YuejianReadingStats stat) {
+        return stat.getSpec().getFetchedAt();
+    }
+}

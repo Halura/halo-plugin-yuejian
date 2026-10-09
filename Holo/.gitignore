@@ -1,0 +1,7 @@
+# 新工程内层忽略规则（外层 REPO_ROOT/.gitignore 仍有全局规则）
+.local/
+build/
+node_modules/
+dist/
+dist-reading/
+*.log

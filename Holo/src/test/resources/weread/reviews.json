@@ -1,0 +1,35 @@
+{
+  "errcode": 0,
+  "totalCount": 2,
+  "hasMore": 1,
+  "synckey": "1700003000",
+  "reviews": [
+    {
+      "review": {
+        "reviewId": "rv-0001",
+        "content": "这是脱敏想法正文一。",
+        "abstract": "脱敏原文片段一。",
+        "range": "2959-3007",
+        "chapterUid": 1001,
+        "chapterIdx": 1,
+        "createTime": 1700001300,
+        "star": 0,
+        "chapterName": "第一章 样例",
+        "isFinish": 0
+      }
+    },
+    {
+      "review": {
+        "reviewId": "rv-0002",
+        "content": "这是脱敏想法正文二（没有可定位原文）。",
+        "range": "",
+        "chapterUid": 1002,
+        "chapterIdx": 2,
+        "createTime": 1700001400,
+        "star": -1,
+        "chapterName": "第一节 样例",
+        "isFinish": 1
+      }
+    }
+  ]
+}

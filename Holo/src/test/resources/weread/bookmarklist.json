@@ -1,0 +1,49 @@
+{
+  "errcode": 0,
+  "bookId": "b-0001",
+  "book": {
+    "bookId": "b-0001",
+    "title": "脱敏样例书一",
+    "author": "样例作者甲",
+    "cover": "https://example.invalid/cover1.jpg"
+  },
+  "chapters": [
+    {
+      "chapterUid": 1001,
+      "chapterIdx": 1,
+      "title": "第一章 样例"
+    }
+  ],
+  "updated": [
+    {
+      "bookmarkId": "bm-0001",
+      "bookId": "b-0001",
+      "chapterUid": 1001,
+      "markText": "这是一条脱敏划线示例。",
+      "createTime": 1700001100,
+      "type": 1,
+      "range": "2959-3007",
+      "colorStyle": 1
+    },
+    {
+      "bookmarkId": "bm-0001",
+      "bookId": "b-0001",
+      "chapterUid": 1001,
+      "markText": "这是一条脱敏划线示例。",
+      "createTime": 1700001100,
+      "type": 1,
+      "range": "2959-3007",
+      "colorStyle": 1
+    },
+    {
+      "bookmarkId": "bm-0002",
+      "bookId": "b-0001",
+      "chapterUid": 9999,
+      "markText": "另一条脱敏划线，章节不在目录里。",
+      "createTime": 1700001200,
+      "type": 0,
+      "range": "10-20",
+      "colorStyle": 2
+    }
+  ]
+}

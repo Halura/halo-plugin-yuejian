@@ -1,0 +1,32 @@
+{
+  "errcode": 0,
+  "bookId": "b-0001",
+  "synckey": 1700000000,
+  "chapterUpdateTime": 1700000600,
+  "chapters": [
+    {
+      "chapterUid": 1001,
+      "chapterIdx": 1,
+      "title": "第一章 样例",
+      "wordCount": 3000,
+      "level": 1,
+      "updateTime": 1700000700,
+      "price": 0,
+      "paid": 0,
+      "isMPChapter": 0,
+      "anchors": []
+    },
+    {
+      "chapterUid": 1002,
+      "chapterIdx": 2,
+      "title": "第一节 样例",
+      "wordCount": 1500,
+      "level": 2,
+      "updateTime": 1700000800,
+      "price": 100,
+      "paid": 1,
+      "isMPChapter": 0,
+      "anchors": []
+    }
+  ]
+}

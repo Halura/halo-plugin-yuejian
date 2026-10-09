@@ -1,0 +1,90 @@
+// 阅间（plugin-yuejian）插件构建脚本
+// 骨架来源：halo-dev/create-halo-plugin v1.6.0 官方模板
+//   （template/build.gradle.template, commit d713a6c14b5060e8f76a76a4579a7b6ac5896efb）
+// 与模板的差异见 Holo/docs/versions.md「与官方模板的差异」一节，均有明确理由。
+plugins {
+    id 'java'
+    id "run.halo.plugin.devtools" version "0.8.0"
+}
+
+group = 'xyz.tuchuan'
+version = '1.0.0-alpha.1'
+
+repositories {
+    mavenCentral()
+}
+
+// 依赖锁定：版本矩阵见 docs/versions.md，锁文件为工程根 gradle.lockfile
+dependencyLocking {
+    lockAllConfigurations()
+}
+
+dependencies {
+    // 稳定平台 BOM（Maven Central metadata: latest/release = 2.26.0，无 2.26.1，见 docs/versions.md）
+    implementation platform('run.halo.tools.platform:plugin:2.26.0')
+    compileOnly 'run.halo.app:api'
+    // 私人 Markdown：固定成熟解析器与第二层 HTML 白名单净化器（无图片标签）。
+    implementation 'org.commonmark:commonmark:0.27.1'
+    implementation 'org.commonmark:commonmark-ext-gfm-tables:0.27.1'
+    implementation 'org.jsoup:jsoup:1.23.1'
+
+    testImplementation 'run.halo.app:api'
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+test {
+    useJUnitPlatform()
+}
+
+// 把两套前端产物放进 JAR：
+//   ui/build/dist          -> build/resources/main/ui          （Console UI，ESM，含 ui-plugin.json）
+//   ui/build/dist-reading  -> build/resources/main/static/reading（前台阅读栏目静态资源）
+// 前端构建由 pnpm 执行（见 docs/runbook.md 的命令顺序），Gradle 只负责复制打包。
+tasks.register('processUiResources', Copy) {
+    description = '复制 ui 两套构建产物到 JAR 资源目录'
+    group = 'build'
+    from(layout.projectDirectory.dir('ui/build/dist')) {
+        into 'ui'
+    }
+    from(layout.projectDirectory.dir('ui/build/dist-reading')) {
+        into 'static/reading'
+    }
+    into layout.buildDirectory.dir('resources/main')
+    shouldRunAfter tasks.named('processResources')
+}
+
+// 防呆：前端没构建过时直接失败，避免打出一个「能装但没界面」的插件包。
+processUiResources.doFirst {
+    def missing = ['ui/build/dist', 'ui/build/dist-reading'].findAll {
+        !layout.projectDirectory.dir(it).asFile.isDirectory()
+    }
+    if (!missing.isEmpty()) {
+        throw new GradleException(
+            "缺少前端构建产物：${missing.join('、')}。请先按 docs/runbook.md 执行：" +
+            "pnpm --dir ui run build && pnpm --dir ui run build:reading")
+    }
+    if (!layout.projectDirectory.file('ui/build/dist/ui-plugin.json').asFile.isFile()) {
+        throw new GradleException('ui/build/dist 里没有 ui-plugin.json，Console 前端产物不完整，请重跑 pnpm --dir ui run build')
+    }
+}
+
+tasks.named('classes') {
+    dependsOn tasks.named('processUiResources')
+}
+
+// DevTools 只用于本地调试；本项目不采用其 haloServer/watch（可能依赖 Docker）。
+halo {
+    version = '2.26'
+}

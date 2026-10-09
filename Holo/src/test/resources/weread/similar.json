@@ -1,0 +1,46 @@
+{
+  "errcode": 0,
+  "booksimilar": {
+    "sessionId": "sess-0001",
+    "books": [
+      {
+        "idx": 0,
+        "book": {
+          "bookInfo": {
+            "bookId": "b-0002",
+            "title": "脱敏样例书二",
+            "author": "样例作者乙",
+            "cover": "https://example.invalid/cover2.jpg",
+            "intro": "样例简介二",
+            "category": "样例分类",
+            "payType": 0,
+            "price": 0,
+            "deepLink": "weread://reading?type=1&bookId=b-0002"
+          },
+          "readingCount": 50,
+          "newRating": 70,
+          "newRatingCount": 10
+        }
+      },
+      {
+        "idx": 8,
+        "book": {
+          "bookInfo": {
+            "bookId": "b-0003",
+            "title": "脱敏样例书三",
+            "author": "样例作者丙",
+            "cover": "https://example.invalid/cover3.jpg",
+            "intro": "样例简介三",
+            "category": "样例分类",
+            "payType": 1,
+            "price": 990,
+            "deepLink": "weread://reading?type=1&bookId=b-0003"
+          },
+          "readingCount": 20,
+          "newRating": 60,
+          "newRatingCount": 5
+        }
+      }
+    ]
+  }
+}

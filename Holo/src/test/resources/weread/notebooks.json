@@ -1,0 +1,36 @@
+{
+  "errcode": 0,
+  "totalBookCount": 2,
+  "totalNoteCount": 9,
+  "hasMore": 1,
+  "books": [
+    {
+      "bookId": "b-0001",
+      "book": {
+        "title": "脱敏样例书一",
+        "author": "样例作者甲",
+        "cover": "https://example.invalid/cover1.jpg"
+      },
+      "reviewCount": 2,
+      "noteCount": 3,
+      "bookmarkCount": 1,
+      "readingProgress": 100,
+      "markedStatus": 1,
+      "sort": 1700001000
+    },
+    {
+      "bookId": "b-0002",
+      "book": {
+        "title": "脱敏样例书二",
+        "author": "样例作者乙",
+        "cover": "https://example.invalid/cover2.jpg"
+      },
+      "reviewCount": 0,
+      "noteCount": 1,
+      "bookmarkCount": 2,
+      "readingProgress": 1,
+      "markedStatus": 0,
+      "sort": "1700002000"
+    }
+  ]
+}

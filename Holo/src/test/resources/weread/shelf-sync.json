@@ -1,0 +1,66 @@
+{
+  "bookCount": 2,
+  "books": [
+    {
+      "bookId": "b-0001",
+      "title": "脱敏样例书一",
+      "author": "样例作者甲",
+      "cover": "https://example.invalid/cover1.jpg",
+      "category": "样例分类",
+      "readUpdateTime": 1700000000,
+      "finishReading": 1,
+      "updateTime": 1700000100,
+      "isTop": 0,
+      "secret": 0,
+      "deepLink": "weread://reading?type=1&bookId=b-0001"
+    },
+    {
+      "bookId": "b-0002",
+      "title": "脱敏样例书二",
+      "author": "样例作者乙",
+      "cover": "https://example.invalid/cover2.jpg",
+      "category": "样例分类",
+      "readUpdateTime": 1700000200,
+      "finishReading": 0,
+      "updateTime": 1700000300,
+      "isTop": 1,
+      "secret": 1,
+      "deepLink": "weread://reading?type=1&bookId=b-0002"
+    }
+  ],
+  "albums": [
+    {
+      "albumInfo": {
+        "albumId": "a-0001",
+        "name": "脱敏样例专辑",
+        "authorName": "样例主播",
+        "cover": "https://example.invalid/album.jpg",
+        "trackCount": 42,
+        "finish": 1,
+        "finishStatus": 0,
+        "payType": 1,
+        "intro": "样例简介",
+        "updateTime": 1700000400
+      },
+      "albumInfoExtra": {
+        "secret": 0,
+        "lecturePaid": 1,
+        "lectureReadUpdateTime": 1700000500,
+        "isTop": 0
+      }
+    }
+  ],
+  "mp": {
+    "name": "文章收藏",
+    "count": 3
+  },
+  "archive": [
+    {
+      "name": "样例分组",
+      "bookIds": [
+        "b-0001",
+        "b-0002"
+      ]
+    }
+  ]
+}

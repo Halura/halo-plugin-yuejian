@@ -1,0 +1,20 @@
+/* 前台阅读栏目样式：必须限定在 .yuejian-root 内，禁止全站级 reset。
+   颜色变量继承 Jyf 主题，同时给出作用域内后备值。 */
+.yuejian-root {
+  --yuejian-text: var(--text-color, #1f2328);
+  --yuejian-text-secondary: var(--text-secondary, #6b7280);
+  --yuejian-link: var(--link-color, #2563eb);
+  --yuejian-border: var(--border-color, #e5e7eb);
+
+  color: var(--yuejian-text);
+}
+
+.yuejian-root .yuejian-reading__title {
+  margin: 0 0 0.5rem;
+  font-size: 1.25rem;
+}
+
+.yuejian-root .yuejian-reading__hint {
+  margin: 0;
+  color: var(--yuejian-text-secondary);
+}
