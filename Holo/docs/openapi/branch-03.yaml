@@ -1,0 +1,491 @@
+# branch-03.yaml — 阅间契约切片（M2）
+# Branch:        feat/b03-t07-publication（B03，T07 公开发布与撤回收尾）
+# 基线 commit:    2c02d82435c2ee22a5e35edfc600f63d5135e7f0
+#                （主干 docs/openapi.yaml 由 B02 在 4a335fc 冻结，本切片只引用其 components）
+# 变更理由:      docs/project/BRANCH_PLAN.md「Branch B03」§工作范围 4：为 T07 的 10 条路由
+#                （主人发布 5 条 + 公开 5 条）产出契约切片，并与**当前实现**逐条核对。
+#                核对结论：10 条中 7 条需修正/补全（C1—C5），3 条与实现一致、不需要改动。
+#                contract-freeze.md:240 明确把「O/publications 相关端点的 kind/status/分页参数调整」
+#                指向本切片，C1 正是该授权项。
+# 依赖:          无其它切片。本切片引用的 parameters / headers / schemas 全部来自主干（B02 冻结）：
+#                parameters/CsrfToken、parameters/Origin、headers/NoStore、schemas/Failure、
+#                schemas/Meta、schemas/OkPublicationPreview、schemas/OkPublicationReceipt、
+#                schemas/OkPublicationOwnerPage、schemas/OkPublicBooksPage、schemas/OkPublicAnnotationsPage。
+# 合并责任:      B10。本文件在合并前不生效；B03 不假设主干已采纳本切片。
+#
+# ---------------------------------------------------------------------------
+# 0. 记录方式（为什么不是 10 条全量复制）
+#
+# docs/openapi/README.md §2「主干已有的 path 不要在新切片里整段复制；只写需要新增或变更的部分」，
+# 且 §5 合并检查要求「与主干无 同 path + 同 method 冲突（有冲突时按 CCP 流程裁决，不是静默覆盖）」
+# ——把与主干**逐字相同**的 operation 复制进 paths 只会制造禁止的冲突，不会带来任何信息。
+# 因此：全部 10 条路由在下面 §1 的清单里逐条记录核对结论（含未改动的 3 条及其证据），
+# paths 只放真正有差异的 7 条 operation。
+#
+# ⚠ 合并语义（两条，B10 必须照做）：
+#   1) 本切片的 paths 是 **operation 级增量**：必须按 path → method 合并，不得用切片里的 path 对象
+#      整段替换主干。例：O/publications/{id} 主干是 put+delete，本切片只覆盖 put，
+#      整段替换会丢掉 delete；O/publications 主干是 post+get，本切片两条都在（同 path 下主干无其它 method）。
+#   2) 这 7 条 operation 与主干**同 path + 同 method** 是必然的——它们的性质是「修改」而不是「新增」，
+#      README §4.2「变更处用头注释说明『原 vs 新』」正是为这种切片设计的。本切片每条都在 description
+#      里写了「原（主干 file:line）→ 新」，并在 §2/§4 给出实现证据，**不是静默覆盖**。
+#
+# ---------------------------------------------------------------------------
+# 1. T07 十条路由逐条核对清单（实现来源 = 当前分支 HEAD 的 src/main/java）
+#
+# | # | 方法   | 组 | 路径（省略前缀）                        | 主干位置        | 结论            | 本切片 |
+# |---|--------|----|-----------------------------------------|-----------------|-----------------|--------|
+# | 1 | POST   | O  | /publication-previews                   | 955-1011        | C3 修正         | 有     |
+# | 2 | POST   | O  | /publications                           | 1013-1074       | C3 修正         | 有     |
+# | 3 | GET    | O  | /publications                           | 1075-1109       | C1 修正         | 有     |
+# | 4 | PUT    | O  | /publications/{id}                      | 1110-1171       | C3 修正         | 有     |
+# | 5 | DELETE | O  | /publications/{id}                      | 1172-1222       | 一致，不改动     | 无     |
+# | 6 | GET    | P  | /books                                  | 1223-1258       | C4 补全         | 有     |
+# | 7 | GET    | P  | /books/{publicationId}                  | 1259-1285       | 一致，不改动     | 无     |
+# | 8 | GET    | P  | /books/{publicationId}/annotations      | 1286-1323       | C2 + C5 修正    | 有     |
+# | 9 | GET    | P  | /annotations                            | 1324-1352       | C2 修正         | 有     |
+# |10 | GET    | P  | /summaries                              | 1353-1381       | 一致，不改动     | 无     |
+#
+# 未改动的 3 条（第 5、7、10 条）逐条核对证据：
+#   - DELETE O/publications/{id}（撤回）：主干 requirements 与实现一致——If-Match 必填、缺失 428、
+#     格式必须 ^"[0-9]+"$、成功 204 且不删记录。
+#     来源：endpoint/PublicationOwnerEndpoint.java:93-106、publication/PublicationService.java:156-168。
+#   - GET P/books/{publicationId}：主干 pattern `^p-[a-f0-9]{64}$` 与「一律 404 不泄露存在性」与实现一致。
+#     来源：endpoint/PublicationPublicEndpoint.java:71-74、publication/PublicationService.java:205-214。
+#   - GET P/summaries：主干字段/排序/空页语义与实现一致（本 Branch 的验收脚本已实测 total=0 与白名单字段）。
+#     来源：endpoint/PublicationPublicEndpoint.java:98-104、publication/PublicationService.java:231-240、
+#     publication/PublicProjection.java:53-65。
+#
+# ---------------------------------------------------------------------------
+# 2. 修正项详表（原 vs 新；每项都给实现证据，可在 HEAD 上逐行核对）
+#
+# 证据等级（项目四态口径）：
+#   C1 实测（隔离实例 127.0.0.1:18090，2026-10-11）：
+#      `GET O/publications`（不带任何参数）→ 200 `{"data":{"items":[],"page":1,"size":20,"total":0}}`；
+#      `GET O/publications?status=WITHDRAWN` → 200；`GET O/publications?status=BOGUS` → 400 VALIDATION_FAILED
+#      「status 不合法」。即 kind/status 确实可省略，而枚举校验仍然生效。
+#   C3 实测（同实例，同日）：`POST O/publication-previews` 带合法 kind/sourceRef 但**不带 options**
+#      → 400 `VALIDATION_FAILED`「options 必须是对象」；同一请求补上 `"options":{}`
+#      → 404 `NOT_FOUND`「来源不存在」（说明校验通过后才去查来源）。
+#   C2 / C4 / C5 = 代码推导（读实现给出结论）；C2 无法在本实例上实测，因为要让
+#      `GET P/annotations` 返回非空需要先成功发布一条 ANNOTATION，而它要求已发布可见的父书，
+#      隔离实例的书架同步门禁是关闭的（这正是 T07 验收脚本里 BOOK/ANNOTATION 只断言 409 的原因）。
+#
+# C1 GET O/publications：kind / status 由「必填」改为「可选、缺省不过滤」
+#    原：docs/openapi.yaml:1084-1085 声明 kind、status 均 required: true。
+#    新：两者均可省略；省略即该维度不过滤（都省略 → 返回全部发布记录）。
+#    证据：endpoint/PublicationOwnerEndpoint.java:111-118 用 `queryParam(...).orElse(null)`，
+#          只在提供时才做枚举校验；publication/PublicationService.java:171-182 对 null 维度不过滤。
+#          实测见上（本项目 B03 隔离实例）。
+#    计划侧一致性：DEVELOPMENT_PLAN.md:441 只写「page/size/kind/status」为可用参数，未要求必填。
+#
+# C2 GET P/annotations 与 GET P/books/{publicationId}/annotations：kind 删除 default: HIGHLIGHT
+#    原：docs/openapi.yaml:1299 与 1334 都写 `default: HIGHLIGHT`，描述文字写「kind 缺省 HIGHLIGHT」。
+#    新：kind 可选；**省略时不按 kind 过滤**，HIGHLIGHT 与 THOUGHT 都会返回（提供非法值仍 400）。
+#    证据：endpoint/PublicationPublicEndpoint.java:86-89（只用 orElse(null) 取参）+
+#          publication/PublicationService.java:225（`kind == null || kind.equals(...)`）。
+#    为什么主干会写成 HIGHLIGHT：主人侧 `GET O/entries/{entryId}/annotations` 的实现确实是
+#          `orElse(KIND_HIGHLIGHT)`（endpoint/QueryEndpoint.java 的 entryAnnotations；
+#          query/AnnotationQueryService.java:49），主干把该默认值误带到了公开组两条路由上。
+#          ⚠ 该主人侧路由（主干 392-433 行）不在 T07 范围内，本切片不动它。
+#
+# C3 三个写端点的 options：补进 requestBody 的 required
+#    原：PublicationPreviewRequest 主干 1909-1915 的 required 只有 [kind, sourceRef]；
+#        PublicationCreateRequest 1916-1924、PublicationUpdateRequest 1925-1933 都缺 options。
+#    新：三者的 required 都包含 options；options 必须是 JSON 对象（可以只给空对象 {}，
+#        但键不能缺失——缺失按 400「options 必须是对象」返回）。
+#    证据：endpoint/PublicationOwnerEndpoint.java:61/73/87 都直接调用 `options(body)`，
+#          而 :170-174 对 `body.get("options")` 不是 Map 的一律抛 VALIDATION_FAILED。
+#          实测见上（本项目 B03 隔离实例：缺 options → 400，补 {} → 404）。
+#    kind 条件：BOOK 只允许 includeProgress（:176-185）；ANNOTATION/STATS 必须为空对象（:186-189）。
+#
+# C4 GET P/books：page 补 maximum: 100000
+#    原：docs/openapi.yaml:1237 只写 minimum: 1。
+#    新：page 上限 100000，超出 → 400（size 上限 100 主干已写对）。
+#    证据：endpoint/PublicationPublicEndpoint.java:61（`page(request, "page", 1, 100000)`）+
+#          endpoint/PublicationOwnerEndpoint.java:133-146（超出上限抛 VALIDATION_FAILED「page 超出上限」）。
+#
+# C5 GET P/books/{publicationId}/annotations：publicationId 补 pattern
+#    原：docs/openapi.yaml:1298 声明 `{type: string}`，无 pattern。
+#    新：补 `pattern: '^p-[a-f0-9]{64}$'`；不匹配的值同样落 404「内容不存在」。
+#    证据：endpoint/PublicationPublicEndpoint.java:80-82 → publication/PublicationService.java:219
+#          先经 `publicBook(parentId)`，而 :206-208 对不匹配该 pattern 的 id 直接 NOT_FOUND。
+#
+# ---------------------------------------------------------------------------
+# 3. 核对中发现、本切片**不**处理的事项（交 B10 / 后续 CCP，不在 B03 权限内改）
+#
+# D1 DEVELOPMENT_PLAN.md:413 的公开统计字段里列了 `finishedText?`，主干 PublicStats（主干 2071-2082）
+#    与实现 PublicProjection.stats（publication/PublicProjection.java:53-65）都没有该字段。
+#    按 B02「契约按实现冻结」（contract-freeze.md §1.4）本切片不擅自加字段；需产品侧先定论。
+# D2 PublicationOptions 无法表达「ANNOTATION/STATS 必须为空对象」的 kind 条件（见 C3）。
+#    加 oneOf 会同时改动主干同名 schema 的结构，收益不足；改由 description 记录。
+#
+# ---------------------------------------------------------------------------
+# 4. 合并裁决请求（给 B10 / 队长，只列事实，不做裁决）
+#
+# 本切片的 5 项修正里，C1 已有 B02 的事先授权（contract-freeze.md:240 把 O/publications 的
+# kind/status/分页参数调整指向本切片）；C2/C3 会收紧 B02 冻结的声明（公开组 kind 的默认值与
+# 三个写请求体的必填字段），属于对**冻结项**的修改。B03 不擅自认定冻结项可改，因此：
+#   - 若 B10 的合并门禁要求 CCP 记录：C2、C3 是候选（每项都带 原 vs 新 + 实现 file:line 证据）；
+#   - C4、C5 是补全（主干漏了实现本就存在的上限/形状约束），不是放宽或新增义务。
+# 无论裁决结果如何，都**不放宽**任何安全约束：C2 只影响「省略 kind 时返回哪几类公开笔记」，
+# C3 只把实现本就强制的 options 必填写进契约；公开字段白名单（DEC-018）与三组门禁均未改动。
+#
+# ===========================================================================
+paths:
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/publication-previews:
+    post:
+      tags: [主人接口（O）]
+      summary: 发布预览（不落盘，T07）
+      description: |
+        写端点：CSRF + Origin + 主人。请求体：`kind` ∈ BOOK/ANNOTATION/STATS、
+        `sourceRef`（非空字符串，≤253 字符）、`options`（**必填对象**，见 C3）。
+        预览不落盘、**不产生** `publicationId`/`publishedAt`；返回逐字段快照与固定 warning
+        （公开副本可能已被访客下载，撤回无法追回；统计总量可能包含私密阅读活动）。
+        来源不存在 → 404；来源未通过公开核查 → 409 `PUBLICATION_BLOCKED`。
+        推导来源：`endpoint/PublicationOwnerEndpoint.java:49,57-63,148-190`、
+        `publication/PublicationService.java:87-114`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublicationPreviewRequest'
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '200':
+          description: 预览（候选快照，未落盘）
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicationPreview'
+        '400':
+          description: 请求体为空或 kind/sourceRef/options 非法或缺失（`VALIDATION_FAILED`「options 必须是对象」）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: CSRF/Origin 不通过或非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 来源不存在（`NOT_FOUND`「来源不存在」）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '409':
+          description: 来源未通过公开核查（`PUBLICATION_BLOCKED`「来源未通过公开核查，请先核查或重新发布」）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/publications:
+    get:
+      tags: [主人接口（O）]
+      summary: 发布记录列表（含已挂起/已撤回，T07）
+      description: |
+        读端点（仅主人，不需要 CSRF/Origin）。**修正 C1（原 vs 新）**：主干 `docs/openapi.yaml:1084-1085`
+        把 `kind`/`status` 声明为必填，与实现不符——两者都是**可选**，省略即该维度不过滤
+        （两个都省略 → 返回全部发布记录；提供时仍按枚举严格校验，非法值 400）。
+        按 `publishedAt` 倒序（null 最后）、同日按 id 升序；分页信封 `data = {items,page,size,total}`。
+        推导来源：`endpoint/PublicationOwnerEndpoint.java:50,108-126`、
+        `publication/PublicationService.java:170-187`、`support/ApiEnvelope.java:28`。
+      parameters:
+        - {name: kind, in: query, required: false, schema: {type: string, enum: [BOOK, ANNOTATION, STATS]}}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [PUBLISHED, SUSPENDED, WITHDRAWN]}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 100000, default: 1}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: 发布记录页
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicationOwnerPage'
+        '400':
+          description: 提供了非法 kind/status，或 page/size 不符合 `[1-9][0-9]*` 与各自上限（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: 非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+    post:
+      tags: [主人接口（O）]
+      summary: 首次发布（T07）
+      description: |
+        写端点：CSRF + Origin + 主人。请求体：`kind`、`sourceRef`、`options`（**必填对象**，见 C3）、
+        `expectedSourceHash`（来自预览的 64 位小写 sha256）、`expectedRevision`
+        （**键必填且必须显式传 `null`**：非 null → 400「首次发布 expectedRevision 必须为 null」，
+        键缺失 → 428）。
+        publicationId 由 `p-<sha256(kind:sourceRef)>` 派生（稳定 ID，DEC-007）：已存在 → 409 `VERSION_CONFLICT`；
+        来源 hash 与当前不符 → 409 `SOURCE_CHANGED`；来源未过核查 → 409 `PUBLICATION_BLOCKED`。
+        成功 **201** + Receipt（revision 为十进制字符串）。
+        推导来源：`endpoint/PublicationOwnerEndpoint.java:51,65-76,192-212`、
+        `publication/PublicationService.java:116-126`、`support/StableIds.java:56-58`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublicationCreateRequest'
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '201':
+          description: 发布成功
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicationReceipt'
+        '400':
+          description: 请求体为空、字段非法（含 options 缺失），或 `expectedRevision` 非 null（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: CSRF/Origin 不通过或非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 来源不存在（`NOT_FOUND`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '409':
+          description: 已存在发布记录（`VERSION_CONFLICT`）、来源已变更（`SOURCE_CHANGED`）或来源未过核查（`PUBLICATION_BLOCKED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '428':
+          description: 缺 `expectedRevision` 键（`VERSION_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/publications/{id}:
+    put:
+      tags: [主人接口（O）]
+      summary: 条件更新发布（T07）
+      description: |
+        写端点：CSRF + Origin + 主人。请求体同首次发布（`options` **必填**，见 C3），
+        但 `expectedRevision` 必须是**十进制字符串**（为 null → 400「更新 expectedRevision 必须是十进制字符串」；
+        键缺失 → 428）。
+        发布来源**不可变更**：`id` 必须等于 `p-<sha256(kind:sourceRef)>`，否则 400
+        「发布来源不可变更」；id 不存在 → 404「发布不存在」；版本不符 → 409 `VERSION_CONFLICT`。
+        成功把 status 复位 PUBLISHED 并清空 `suspendReason`，更新 `publishedAt`/`updatedAt`。
+        推导来源：`endpoint/PublicationOwnerEndpoint.java:52,78-91`、
+        `publication/PublicationService.java:128-154`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublicationUpdateRequest'
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 更新后的发布记录
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicationReceipt'
+        '400':
+          description: 请求体/字段非法（含 options 缺失）、`expectedRevision` 为 null，或 id 与来源不匹配
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: CSRF/Origin 不通过或非主人
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 发布不存在（`NOT_FOUND`「发布不存在」）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '409':
+          description: 版本冲突（`VERSION_CONFLICT`）、来源已变更（`SOURCE_CHANGED`）或来源未过核查（`PUBLICATION_BLOCKED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '428':
+          description: 缺 `expectedRevision` 键（`VERSION_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/api.yuejian.tuchuan.xyz/v1alpha1/books:
+    get:
+      tags: [公开接口（P）]
+      summary: 公开书目列表（匿名，T07）
+      description: |
+        **零门禁匿名只读**。只输出 `PublicProjection.book` 的白名单字段（DEC-018）；
+        `publicEnabled=false` 时返回**空页**（total=0），**不是 403**。
+        `q` ≤100 字符（超出 400）；`type` ∈ BOOK/ALBUM（ALBUM 当前恒返回空页）；
+        `status` ∈ READING/FINISHED/NOT_STARTED/UNKNOWN；`sort` ∈ published（默认）/title/progress。
+        来源隐私核查或书架新鲜度失效的发布会被隐藏甚至置 SUSPENDED（访客只见缺席）。
+        **修正 C4（原 vs 新）**：主干 `docs/openapi.yaml:1237` 的 page 只写 `minimum: 1`，
+        实现还有上限 100000，超出即 400「page 超出上限」。
+        推导来源：`endpoint/PublicationPublicEndpoint.java:33,41-69`、
+        `publication/PublicationService.java:189-203,320-383`、`publication/PublicProjection.java:12-32`。
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 100000, default: 1}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - {name: q, in: query, schema: {type: string, maxLength: 100}}
+        - {name: type, in: query, schema: {type: string, enum: [BOOK, ALBUM]}}
+        - {name: status, in: query, schema: {type: string, enum: [READING, FINISHED, NOT_STARTED, UNKNOWN]}}
+        - {name: sort, in: query, schema: {type: string, enum: [published, title, progress], default: published}}
+      responses:
+        '200':
+          description: 公开书目页（`publicEnabled=false` 时为空页）
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicBooksPage'
+        '400':
+          description: q 超 100 字、type/status/sort 非法、page 超上限或 size 非法（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/api.yuejian.tuchuan.xyz/v1alpha1/books/{publicationId}/annotations:
+    get:
+      tags: [公开接口（P）]
+      summary: 某本书的公开笔记（匿名，T07）
+      description: |
+        零门禁匿名只读。先校验父发布可见（不可见 → 404，避免通过子路由推断未发布父发布是否有子项）；
+        **修正 C5（原 vs 新）**：`publicationId` 主干（`docs/openapi.yaml:1298`）没有 pattern，
+        实现要求 `^p-[a-f0-9]{64}$`，不匹配的值同样落 404。
+        **修正 C2（原 vs 新）**：`kind` 主干（:1299）写 `default: HIGHLIGHT`，
+        实现是**省略即不过滤**——缺省会把 HIGHLIGHT 与 THOUGHT 都返回；提供非法值仍 400。
+        只输出 `PublicProjection.annotation` 白名单字段
+        （publicationId/bookPublicationId/bookTitle/kind/text/abstract?/chapterTitle?/publishedAt）。
+        推导来源：`endpoint/PublicationPublicEndpoint.java:35,80-96`、
+        `publication/PublicationService.java:205-208,216-229`、`publication/PublicProjection.java:34-51`。
+      parameters:
+        - {name: publicationId, in: path, required: true, schema: {type: string, pattern: '^p-[a-f0-9]{64}$'}}
+        - {name: kind, in: query, required: false, schema: {type: string, enum: [HIGHLIGHT, THOUGHT]}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 100000, default: 1}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: 公开笔记页（`kind` 省略时不按类型过滤）
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicAnnotationsPage'
+        '400':
+          description: kind 非法或 page/size 非法（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          description: 父发布不可见、不存在或 publicationId 不符合稳定 ID 形状（`NOT_FOUND`「内容不存在」）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+  /apis/api.yuejian.tuchuan.xyz/v1alpha1/annotations:
+    get:
+      tags: [公开接口（P）]
+      summary: 全部公开笔记（匿名，T07）
+      description: |
+        零门禁匿名只读，返回所有已发布且来源仍可见的笔记。
+        **修正 C2（原 vs 新）**：主干 `docs/openapi.yaml:1334` 写 `kind` 缺省 HIGHLIGHT，
+        实现是**省略即不过滤**（HIGHLIGHT 与 THOUGHT 都返回）；只允许 HIGHLIGHT/THOUGHT，其它值 400。
+        只输出 `PublicProjection.annotation` 白名单字段。
+        推导来源：`endpoint/PublicationPublicEndpoint.java:36,76-91`、
+        `publication/PublicationService.java:216-229`、`publication/PublicProjection.java:34-51`。
+      parameters:
+        - {name: kind, in: query, required: false, schema: {type: string, enum: [HIGHLIGHT, THOUGHT]}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 100000, default: 1}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: 公开笔记页（`kind` 省略时不按类型过滤）
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkPublicAnnotationsPage'
+        '400':
+          description: kind 非法或 page/size 非法（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+components:
+  # 主干的 components.schemas 不修改；下面是三个**同名覆盖片段**（只有 required 增加 options，见 C3），
+  # 由 B10 决定覆盖方式（与 README §2「确需改组件时给出同名覆盖片段并在头注释写明」一致）。
+  schemas:
+    PublicationPreviewRequest:
+      type: object
+      required: [kind, sourceRef, options]
+      properties:
+        kind: {type: string, enum: [BOOK, ANNOTATION, STATS]}
+        sourceRef: {type: string, minLength: 1, maxLength: 253}
+        options: {$ref: '#/components/schemas/PublicationOptions'}
+    PublicationCreateRequest:
+      type: object
+      required: [kind, sourceRef, options, expectedSourceHash, expectedRevision]
+      properties:
+        kind: {type: string, enum: [BOOK, ANNOTATION, STATS]}
+        sourceRef: {type: string, minLength: 1, maxLength: 253}
+        options: {$ref: '#/components/schemas/PublicationOptions'}
+        expectedSourceHash: {type: string, pattern: '^[a-f0-9]{64}$', description: 来自预览的 64 位小写 sha256}
+        expectedRevision: {type: ['null'], description: 键必填且必须显式传 null（首次发布语义）}
+    PublicationUpdateRequest:
+      type: object
+      required: [kind, sourceRef, options, expectedSourceHash, expectedRevision]
+      properties:
+        kind: {type: string, enum: [BOOK, ANNOTATION, STATS]}
+        sourceRef: {type: string, minLength: 1, maxLength: 253}
+        options: {$ref: '#/components/schemas/PublicationOptions'}
+        expectedSourceHash: {type: string, pattern: '^[a-f0-9]{64}$'}
+        expectedRevision: {type: string, description: 必须是十进制字符串（metadata.version）；为 null → 400}
