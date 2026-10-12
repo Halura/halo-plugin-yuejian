@@ -1,24 +1,26 @@
 <!--/*
   Jyf 导航「阅读」入口 —— 最小补丁片段（Branch B06 / T08 提供）
 
-  用途：插入 Jyf 主题导航列表的同一层级（与「首页 / 科研 / 关于」各占一个 <li>）。
-  状态：**待应用**。本机未取得真实 Jyf 安装包与模板，插入文件与既有 class 名待 T00 确认
-        （DEVELOPMENT_PLAN.md §3.4 第 6 条），因此本文件是片段，不是已完成补丁。
+  用途：插入 Jyf 主题导航列表的同一层级（与「首页 / 科研 / 关于」并列）。
+  已与真实 Jyf 2.0.10 包核对：
+  - Jyf 的 header.html 中导航直接使用 `<a class="nav-link">`，无 `<ul>/<li>` 外层；
+  - 提供形式 A（Jyf header.html 真实结构直接插入）与形式 B（标准列表结构）。
 
-  为什么这样写：
-  Halo 2.26.1 向主题模板注入 finder 变量 pluginFinder（@Finder("pluginFinder")），
+  Halo 2.26.1 保护机制：
   pluginFinder.available('plugin-yuejian') 的语义 =「pf4j 插件已装载 且 状态 == STARTED」。
-  因此插件被禁用/卸载/启动失败时，整段 <li> 不输出，导航不留死链。
-  （实现依据：run.halo.app.theme.finders.impl.PluginFinderImpl#available 与
-   run.halo.app.theme.DefaultFinderRegistry；核对记录见 ../compatibility.md §2。）
-
-  应用时注意：
-  1. 按目标主题既有导航项的标签与 class 对齐（例如主题用 <li class="xxx"><a class="yyy">），
-     只补齐同样的 class，让样式自然继承；不要为入口新增全站 CSS。
-  2. 若 Jyf 的导航由主题前端 JS 从菜单设置渲染（本机 theme-earth 即此形态），本片段不适用，
-     必须先上报队长再决定替代方案；不得留下不受插件状态保护的静态链接。
-  3. th:href="@{/reading}" 是上下文相对路径，交由主题/Halo 链接表达式解析，勿写死域名。
+  因此插件被禁用/卸载/启动失败时，链接不输出，导航不留死链。
 */-->
+
+<!-- 形式 A：Jyf 2.0.10 真实结构（推荐：插入 templates/modules/header.html 的 .nav-center 内） -->
+<a th:if="${pluginFinder != null and pluginFinder.available('plugin-yuejian')}"
+   th:href="@{/reading}"
+   class="nav-link">
+  阅读
+</a>
+
+<!-- 形式 B：通用列表结构（备用，用于自定义列表菜单） -->
+<!--
 <li th:if="${pluginFinder != null and pluginFinder.available('plugin-yuejian')}">
-  <a th:href="@{/reading}" th:text="'阅读'">阅读</a>
+  <a th:href="@{/reading}" class="nav-link" th:text="'阅读'">阅读</a>
 </li>
+-->

@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<!--/*
+  Jyf 布局契约适配补丁 —— 最小 templates/layout.html（Branch B06 / T08 分支 B 产物）
+
+  定位：放入 Jyf 主题根目录 templates/layout.html。
+  背景：Jyf 2.0.10 自带 templates/modules/layout.html (fragment: html(title, content)) 与
+        templates/gateway_fragments/layout.html (fragment: layout(title, head, body))，
+        但缺少 Halo 2.26.1 插件页面布局契约模板 templates/layout.html (fragment: html(head, content))。
+        此文件补齐该最小契约，组合 Jyf 原有 modules/header、modules/footer 与样式体系，
+        使插件页面（如 /reading）无需复制主题结构即可完全继承 Jyf 的页头、页脚、深浅色与布局。
+*/-->
+<html th:lang="${#locale.toLanguageTag}" th:fragment="html (head, content)"
+      th:attr="data-theme=${theme.config.style.color_scheme ?: 'light'},
+               data-color-scheme=${theme.config.style.color_scheme ?: 'light'}"
+      xmlns:th="https://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+
+  <meta name="theme-color"
+        th:content="${(theme.config.style.color_scheme ?: 'light') == 'dark' ? '#292a2d' : (theme.config.style.background_color ?: '#FAFAFA')}"
+        media="(prefers-color-scheme: light)">
+  <meta name="theme-color"
+        content="#292a2d"
+        media="(prefers-color-scheme: dark)">
+
+  <!-- Jyf 主题样式 -->
+  <link rel="stylesheet" th:href="@{/assets/style.css?v={version}(version=${theme.spec.version})}">
+
+  <!-- 自定义颜色与变量 -->
+  <style th:inline="text">
+    :root {
+      --link-color: [[${theme.config.style.primary_color ?: '#50E3C2'}]] !important;
+      --link-hover: [[${theme.config.style.primary_color ?: '#50E3C2'}]] !important;
+      --text-color: [[${theme.config.style.text_color ?: '#34495e'}]];
+      --bg-color: [[${theme.config.style.background_color ?: '#ffffff'}]];
+      --firefly-color-light: [[${theme.config.style.firefly_color_light ?: '#50E3C2'}]];
+      --firefly-color-dark: [[${theme.config.style.firefly_color_dark ?: '#50E3C2'}]];
+      --inline-code-color: [[${theme.config.style.inline_code_color ?: '#ff6b6b'}]];
+    }
+    
+    [data-theme="dark"] {
+      --bg-color: #292a2d !important;
+      --text-color: #a9a9b3 !important;
+      --text-secondary: #87888f !important;
+      --border-color: #3b3d42 !important;
+      --code-bg: #2d2d2d !important;
+    }
+  </style>
+
+  <!-- 主题深浅色初始化脚本 -->
+  <script th:inline="javascript">
+    window.themeConfig = {
+      colorScheme: /*[[${theme.config.style.color_scheme ?: 'light'}]]*/ 'light'
+    };
+
+    (function() {
+      const configTheme = window.themeConfig?.colorScheme || 'light';
+      const savedMode = localStorage.getItem('themeMode');
+      const themeMode = savedMode || configTheme;
+      let currentTheme;
+
+      if (themeMode === 'auto') {
+        currentTheme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      } else {
+        currentTheme = themeMode;
+      }
+
+      document.documentElement.setAttribute('data-theme', currentTheme);
+      document.documentElement.setAttribute('data-color-scheme', currentTheme);
+
+      document.addEventListener('DOMContentLoaded', function() {
+        const themeToggle = document.querySelector('.theme-toggle');
+        if (themeToggle) {
+          themeToggle.setAttribute('data-theme-mode', themeMode);
+        }
+      });
+    })();
+  </script>
+
+  <!-- 插件传入的 head 片段（包含 title、插件作用域样式与阅读前端入口脚本） -->
+  <th:block th:if="${head != null}">
+    <th:block th:replace="${head}" />
+  </th:block>
+</head>
+<body data-color-scheme="auto" th:attr="data-cursor-style=${theme.config.cursor != null and theme.config.cursor.cursor_enabled != null and theme.config.cursor.cursor_enabled ? (theme.config.cursor.cursor_style ?: 'default') : 'default'}">
+  <div>
+    <!-- Jyf 原有页头（含导航栏与搜索/主题切换按钮） -->
+    <th:block th:replace="~{modules/header}" />
+    <main class="container">
+      <!-- 插件传入的页面主内容片段（包含 .yuejian-root 页面壳与挂载点） -->
+      <th:block th:replace="${content}" />
+    </main>
+    <!-- Jyf 原有页脚 -->
+    <th:block th:replace="~{modules/footer}" />
+  </div>
+
+  <!-- 返回顶部按钮 -->
+  <button class="jyf-fhdb" aria-label="返回顶部">
+    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="18 15 12 9 6 15"></polyline>
+    </svg>
+  </button>
+
+  <script th:src="@{/assets/main.js?v={version}(version=${theme.spec.version})}"></script>
+</body>
+</html>
