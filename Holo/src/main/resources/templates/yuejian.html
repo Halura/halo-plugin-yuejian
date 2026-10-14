@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<!--/* 阅间 · 阅读栏目页面模板（Branch B06 / T08 页面壳）。
+
+  定位：本文件是**插件**模板（JAR 内 classpath:/templates/yuejian.html；Halo 2.26.1 的
+  PluginClassloaderTemplateResolver 按 spring.thymeleaf.prefix 解析）。本文件不注册路由，
+  接线（ServerResponse.render("plugin:plugin-yuejian:yuejian")）属 B08。
+
+  设计约束（DEVELOPMENT_PLAN.md §3.3 / §3.4 / §6.1，BRANCH_PLAN.md B06）：
+  1. 复用主题布局：向 Halo 布局契约模板 layout 请求片段 html(head, content)。
+     主题（Jyf）若提供合规 templates/layout.html 则套用其页头页脚；否则由 Halo 2.26.1 的
+     PageLayoutTemplateResolver 回退到核心 BOOT-INF/classes/templates/layout.html。
+     本文件自身不复制任何站点页头/页脚，也不加载第二套全站 CSS。
+  2. 不使用内嵌网页（frame 元素），原型单文件不得贴进文章或页面。
+  3. 服务端不输出任何业务数据，也不区分主人/访客；身份能力切换在客户端探测后完成（B08）。
+     因此本文件不含 O/C 组端点字段，也不含内部配置或凭据概念。
+  4. 阅读前端资源只在阅读页加载一次；其他页面不加载该脚本。
+  5. 样式作用域限定在 .yuejian-root（见 ui/src/reading/reading.css），不做全站级 reset。
+
+  写法说明（已用 Halo 2.26.1 自带引擎离线核对，见 theme-adapter/jyf/compatibility.md）：
+  - 两个 th:fragment 放在 <th:block> 上，与 Halo 自带模板（如 templates/complete_profile.html）
+    的片段写法一致，避免把 <head>/<body> 元素本身作为片段重复插入布局。
+  - 本文件刻意不再自带 <head> 元素：`~{::head}` 这类按名字的选择器会同时命中 <head> 元素与
+    th:fragment="head"，导致布局 <head> 内出现嵌套 <head>（实测）。charset/viewport 由布局契约
+    模板提供，<title> 由下方 head 片段提供。
+*/-->
+<html
+  lang="zh-CN"
+  xmlns:th="https://www.thymeleaf.org"
+  th:replace="~{layout :: html(head = ~{::head}, content = ~{::content})}"
+>
+  <!-- 交给布局 <head> 的内容：标题、唯一一份插件样式、且只在阅读页加载一次的阅读前端。 -->
+  <th:block th:fragment="head">
+    <title th:text="${#strings.isEmpty(site.title)} ? '阅读' : |阅读 · ${site.title}|">阅读</title>
+
+    <!-- vite 的 lib 模式把 CSS 单独产出（JS 不自动注入），必须显式引入这一份。
+         该路径由 extensions/reading-assets.yaml 的 ReverseProxy 映射到 JAR 内 static/reading。 -->
+    <link
+      rel="stylesheet"
+      th:href="@{/plugins/plugin-yuejian/assets/reading/yuejian-reading.css}"
+    />
+
+    <!-- 阅读前端入口：type=module 天然延迟执行，无需 defer。 -->
+    <script
+      type="module"
+      th:src="@{/plugins/plugin-yuejian/assets/reading/yuejian-reading.js}"
+    ></script>
+  </th:block>
+
+  <!-- 交给布局 <body> 的内容：页面壳。标题区放在 Vue 挂载点之外，
+       使无脚本环境与首屏也能看到页面标题。 -->
+  <th:block th:fragment="content">
+    <main class="yuejian-root">
+      <header class="yuejian-page__header">
+        <h1 class="yuejian-page__title">阅读</h1>
+        <p class="yuejian-page__subtitle">读过的书，都有回响。</p>
+      </header>
+
+      <!-- 客户端挂载点：书架/详情/笔记/足迹/发现等由 reading 前端渲染（B08 接线）。
+           挂载时本占位节点会被替换。 -->
+      <div class="yuejian-page__app" data-yuejian-root>
+        <p class="yuejian-page__loading">正在加载阅读栏目…</p>
+      </div>
+
+      <noscript>
+        <p class="yuejian-page__fallback">阅读栏目需要启用 JavaScript 才能使用。</p>
+      </noscript>
+    </main>
+  </th:block>
+</html>
