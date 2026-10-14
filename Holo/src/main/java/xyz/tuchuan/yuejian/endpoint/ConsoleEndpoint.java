@@ -1,5 +1,6 @@
 package xyz.tuchuan.yuejian.endpoint;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
@@ -14,6 +15,7 @@ import run.halo.app.core.extension.endpoint.CustomEndpoint;
 import run.halo.app.extension.GroupVersion;
 import run.halo.app.plugin.PluginContext;
 import xyz.tuchuan.yuejian.YuejianConstants;
+import xyz.tuchuan.yuejian.backup.BackupService;
 import xyz.tuchuan.yuejian.config.PublicSettings;
 import xyz.tuchuan.yuejian.config.YuejianConfigService;
 import xyz.tuchuan.yuejian.model.YuejianState;
@@ -37,6 +39,13 @@ import xyz.tuchuan.yuejian.weread.WereadCredentials;
  *   <li>{@code GET /status}：插件/数据版本、safeMode、凭据是否存在、绑定主人、最后一次同步摘要，<strong>不返回任何 Key</strong>；</li>
  *   <li>{@code PUT /settings}：白名单 + expectedRevision 校验；<strong>首次成功写入时绑定主人</strong>。</li>
  * </ul>
+ *
+ * <p>T10-③新增（与上面三条同一套门禁；导出/恢复是写类操作，额外要求 CSRF）：
+ * <ul>
+ *   <li>{@code POST /backups/export}：导出七类模型 + 配置的版本化数据包，<strong>不含任何凭据</strong>；</li>
+ *   <li>{@code POST /backups/restore}：按数据包恢复，<strong>只补缺不覆盖</strong>，完成后强制回到私密（公开与自动同步关闭、可见门禁关闭）；</li>
+ *   <li>{@code GET /backups/status}：备份格式版本、实时逐模型记录数、本次进程内的最近导出/恢复摘要。</li>
+ * </ul>
  */
 @Component
 public class ConsoleEndpoint implements CustomEndpoint {
@@ -51,11 +60,12 @@ public class ConsoleEndpoint implements CustomEndpoint {
     private final OriginPolicy originPolicy;
     private final PluginContext pluginContext;
     private final WereadCredentials credentials;
+    private final BackupService backupService;
 
     public ConsoleEndpoint(OwnerGuard ownerGuard, CsrfGuard csrfGuard,
         YuejianConfigService configService, StateRepository stateRepository,
         SyncRunRepository syncRunRepository, OriginPolicy originPolicy,
-        PluginContext pluginContext, WereadCredentials credentials) {
+        PluginContext pluginContext, WereadCredentials credentials, BackupService backupService) {
         this.ownerGuard = ownerGuard;
         this.csrfGuard = csrfGuard;
         this.configService = configService;
@@ -64,6 +74,7 @@ public class ConsoleEndpoint implements CustomEndpoint {
         this.originPolicy = originPolicy;
         this.pluginContext = pluginContext;
         this.credentials = credentials;
+        this.backupService = backupService;
     }
 
     @Override
@@ -77,7 +88,47 @@ public class ConsoleEndpoint implements CustomEndpoint {
             .GET("/session", this::session)
             .GET("/status", this::status)
             .PUT("/settings", this::updateSettings)
+            .POST("/backups/export", this::exportBackup)
+            .POST("/backups/restore", this::restoreBackup)
+            .GET("/backups/status", this::backupStatus)
             .build();
+    }
+
+    /** 导出备份数据包（写类操作：过 CSRF 与 Console 门禁）。 */
+    private Mono<ServerResponse> exportBackup(ServerRequest request) {
+        var exchange = request.exchange();
+        return ApiResponses.wrap(exchange,
+            csrfGuard.verify(exchange)
+                .then(ownerGuard.requireConsoleAccess(exchange))
+                .flatMap(username -> backupService.export())
+                .flatMap(pkg -> ApiResponses.ok(exchange, pkg)));
+    }
+
+    /**
+     * 从备份数据包恢复（写类操作：过 CSRF 与 Console 门禁）。
+     *
+     * <p>先 {@code parse}（格式/版本/校验和/逐条结构）再 {@code restore}：
+     * 残缺或被改动的包在写库之前就被拒绝，不会写进去一半。
+     */
+    private Mono<ServerResponse> restoreBackup(ServerRequest request) {
+        var exchange = request.exchange();
+        return ApiResponses.wrap(exchange,
+            csrfGuard.verify(exchange)
+                .then(ownerGuard.requireConsoleAccess(exchange))
+                .flatMap(username -> request.bodyToMono(JsonNode.class)
+                    .switchIfEmpty(Mono.error(
+                        YuejianApiException.validationFailed("请求体不能为空")))
+                    .flatMap(body -> backupService.restore(backupService.parse(body))))
+                .flatMap(report -> ApiResponses.ok(exchange, report)));
+    }
+
+    /** 备份能力与实时记录数（只读：与 GET /status 一致，不要求 CSRF）。 */
+    private Mono<ServerResponse> backupStatus(ServerRequest request) {
+        var exchange = request.exchange();
+        return ApiResponses.wrap(exchange,
+            ownerGuard.requireConsoleAccess(exchange)
+                .flatMap(username -> backupService.status())
+                .flatMap(status -> ApiResponses.ok(exchange, status)));
     }
 
     private Mono<ServerResponse> session(ServerRequest request) {

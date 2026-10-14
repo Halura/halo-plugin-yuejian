@@ -1,0 +1,385 @@
+# branch-07.yaml — 阅间契约切片（M2）
+# Branch: feat/b07-t10-lifecycle（B07）
+# 基线 commit: 2c02d82435c2ee22a5e35edfc600f63d5135e7f0（B02 契约冻结后的分支基线；主干冻结口径见
+#             docs/contract-freeze.md，主干冻结基线 72523cd8c1445c5630ebb7e247a30e6d341cfc40）
+# 变更理由: T10-③ 备份导出与恢复。为 B07 新增三条 Console 组路由（导出 / 恢复 / 状态），
+#           主干原先没有备份相关路由（grep 确认：主干无 backup/restore/import 任何 path）。
+# 依赖: 无（本切片只新增 path，不修改主干已有 path 或组件；引用的 Failure/Meta/CsrfToken/Origin/NoStore
+#       全部来自主干，未在切片内重定义）
+# 合并责任: B10（本文件在合并前不生效）
+#
+# 与 DEVELOPMENT_PLAN.md 的口径差异（需 B10/用户在集成时确认）：
+#   §10.2 写的是「主人便携导出 `GET O/backups/current`（ZIP），首版没有该 ZIP 的自动导入接口，
+#   不开发自定义 ZIP 导入后台」。B07 按团队任务契约 t3 实现的是 **Console 组 JSON 数据包 +
+#   显式恢复**，形态与分组都不同。差异已登记在 docs/project/handoffs/branch-07.md §7/§9。
+#
+# 必填项核对：
+#   1) 每个 operation 都有 summary / description（含实现来源 file:line）与成功、失败 responses；
+#   2) 参数全部显式声明（header 两个 + body 一个）；
+#   3) 两个写端点（POST）都 $ref 了 parameters/CsrfToken + parameters/Origin，成功响应带 headers/NoStore；
+#   4) 新 schema 都在本文件 components/schemas 下，命名为 Ok*View / *Request / *Item 风格。
+
+paths:
+  /apis/console.api.yuejian.tuchuan.xyz/v1alpha1/backups/export:
+    post:
+      tags: [控制台接口（C）]
+      summary: 导出七类业务模型与配置的版本化备份数据包
+      description: |
+        按记录逐个读取并生成 JSON 数据包，**不包含任何凭据**：实现从不读取
+        `run.halo.app.extension.Secret`，包内也没有承载 API Key / Cookie / 授权头的字段；
+        配置段只有白名单六键，其中 `secretName` 是"引用哪个 Secret 的名字"，不是 Key 本身（符合 DEC-011）。
+
+        数据包结构（`schemaVersion = 1`）：`format` 固定为 `yuejian-backup`，含 `exportedAt`、
+        `pluginVersion`、`dataSchemaVersion`、`counts`、`checksum`，以及 `data.config` 与
+        七段模型数组（`entry`、`privateNote`、`annotation`、`readingStats`、`publication`、
+        `syncRun`、`state`）。每条记录只保留 `name` 与 `spec`，**不导出** `metadata.version` 等实例本地字段。
+
+        `checksum` 是 SHA-256（对 `data` 按固定映射器序列化后取值），用于识别残缺或被改动的包；
+        它是完整性/损坏检测，**不是**防篡改的安全控制。
+
+        本端点按记录读取，不宣称是跨所有对象同一时刻的数据库快照，也不替代 Halo 内置整站备份。
+
+        推导来源：endpoint/ConsoleEndpoint.java:104（exportBackup）、backup/BackupService.java:147（export）、
+        backup/BackupPackage.java:1（数据包 schema）
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '200':
+          description: 导出成功，响应体为数据包本体
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkBackupPackage'
+        '401':
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: CSRF 校验失败（`CSRF_REJECTED`）或非主人访问控制台（`OWNER_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '500':
+          description: 服务内部错误（导出失败不返回残缺包）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+
+  /apis/console.api.yuejian.tuchuan.xyz/v1alpha1/backups/restore:
+    post:
+      tags: [控制台接口（C）]
+      summary: 从备份数据包恢复（只补缺、不覆盖，完成后回到私密状态）
+      description: |
+        恢复语义有三条硬约束：
+
+        1. **不覆盖**：所有模型一律"只补缺"——记录已存在就原样保留本地、不写库。
+           私人笔记还会比对 `spec.updatedAt`，把 `LOCAL_NEWER_OR_SAME` / `BACKUP_NEWER` 作为
+           `reason` 报出来供人工判断，但**动作仍然是保留本地**（备份副本更新也不自动前向覆盖）。
+           唯一例外是状态单例 `YuejianState/main`：它永远存在，只补缺等于什么都没恢复，因此覆盖其 `spec`。
+
+        2. **不接受备份包里的 schemaVersion**：状态单例恢复后 `schemaVersion` 置空、`migrationState` 归零，
+           交由迁移状态机重新盖章，避免来路不明的版本号把迁移状态机带偏。
+
+        3. **恢复后回到私密**：配置强制写入 `syncEnabled=false` 与 `publicEnabled=false`、
+           来源可见门禁关闭、`sourceVisibilityReady=false`、`gatewayState` 重置为 `UNCONFIGURED`
+           （凭据不随包迁移，出站能力未经本实例验证，不沿用备份里的 `READY`）。
+           需人工核验后才允许在设置页重新打开。
+
+        写保护顺序与 `PUT C/settings` 一致：CSRF token → Origin → 主人校验 → 请求体。
+
+        请求体先做结构与版本校验（`format` / `schemaVersion` 不超版 / 存在 `data` 段 / 存在 `checksum` /
+        每条记录有非空 `name` 与对象 `spec` / 每段 spec 能映射成目标模型），**任何一项不过都在写库之前返回 400**，
+        不会留下半套数据。
+
+        推导来源：endpoint/ConsoleEndpoint.java:113（restoreBackup）、backup/BackupService.java:252（parse）、
+        backup/BackupService.java:330（restore）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BackupPackage'
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '200':
+          description: 恢复完成，返回逐模型补缺计数与笔记冲突明细
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkRestoreReport'
+        '400':
+          description: 请求体为空、不是合法 JSON、不是阅间备份包、格式版本超版、缺 `data`/`checksum`、校验和不匹配、记录缺 `name`、或 spec 与目标模型结构不符（`VALIDATION_FAILED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '401':
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: CSRF 校验失败（`CSRF_REJECTED`）或非主人访问控制台（`OWNER_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '500':
+          description: 服务内部错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+
+  /apis/console.api.yuejian.tuchuan.xyz/v1alpha1/backups/status:
+    get:
+      tags: [控制台接口（C）]
+      summary: 备份能力与实时记录数
+      description: |
+        返回备份格式版本、是否已排除凭据（恒为 `true`）、当前七类模型的实时记录数，
+        以及**本次进程生命周期内**最近一次导出/恢复的摘要。
+
+        `lastExport` / `lastRestore` 不落库、重启即清空；未执行过时为 `null`，
+        界面应显示"本次运行尚未执行"，不得编造时间。
+
+        只读端点，与 `GET C/status` 一致不要求 CSRF。
+        模型计数为 7 次只读列举，不写库、不返回任何记录内容。
+
+        推导来源：endpoint/ConsoleEndpoint.java:127（backupStatus）、
+        backup/BackupService.java:497（status）、backup/BackupStatus.java:1
+      parameters: []
+      responses:
+        '200':
+          description: 查询成功
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkBackupStatus'
+        '401':
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '403':
+          description: 非主人访问控制台（`OWNER_REQUIRED`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '500':
+          description: 服务内部错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+
+components:
+  schemas:
+    OkBackupPackage:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: '#/components/schemas/BackupPackage'
+        meta:
+          $ref: '#/components/schemas/Meta'
+
+    BackupPackage:
+      type: object
+      required: [format, schemaVersion, exportedAt, checksum, data]
+      properties:
+        format:
+          type: string
+          const: yuejian-backup
+        schemaVersion:
+          type: integer
+          minimum: 1
+          description: 数据包格式版本；导入时大于插件支持值则 400
+        exportedAt: {type: string, format: date-time}
+        pluginVersion: {type: [string, 'null']}
+        dataSchemaVersion:
+          type: [integer, 'null']
+          description: 导出时 YuejianState.spec.schemaVersion；导入时被丢弃并由迁移状态机重新盖章
+        counts:
+          type: object
+          additionalProperties: {type: integer}
+          description: 各模型段的记录数
+        checksum:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: data 段的 SHA-256（十六进制小写）；不匹配即 400
+        data:
+          $ref: '#/components/schemas/BackupData'
+
+    BackupData:
+      type: object
+      required: [entry, privateNote, annotation, readingStats, publication, syncRun, state]
+      properties:
+        config:
+          $ref: '#/components/schemas/BackupConfig'
+        entry: {$ref: '#/components/schemas/BackupRecords'}
+        privateNote: {$ref: '#/components/schemas/BackupRecords'}
+        annotation: {$ref: '#/components/schemas/BackupRecords'}
+        readingStats: {$ref: '#/components/schemas/BackupRecords'}
+        publication: {$ref: '#/components/schemas/BackupRecords'}
+        syncRun: {$ref: '#/components/schemas/BackupRecords'}
+        state: {$ref: '#/components/schemas/BackupRecords'}
+
+    BackupRecords:
+      type: array
+      items:
+        $ref: '#/components/schemas/BackupRecord'
+
+    BackupRecord:
+      type: object
+      required: [name, spec]
+      properties:
+        name:
+          type: string
+          description: 稳定 ID（metadata.name）；私人笔记即 entryId
+        spec:
+          type: object
+          description: 模型业务体；**不含** metadata.version 等实例本地字段
+          additionalProperties: true
+
+    BackupConfig:
+      type: object
+      description: 只允许白名单六键；不含任何凭据值
+      properties:
+        publicOrigin: {type: [string, 'null']}
+        timeZone: {type: [string, 'null']}
+        secretName:
+          type: [string, 'null']
+          description: Secret 的**名字**引用（如 yuejian-weread），不是 Key 本身
+        syncEnabled: {type: [boolean, 'null']}
+        syncIntervalHours: {type: [integer, 'null']}
+        publicEnabled: {type: [boolean, 'null']}
+
+    OkRestoreReport:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: '#/components/schemas/RestoreReport'
+        meta:
+          $ref: '#/components/schemas/Meta'
+
+    RestoreReport:
+      type: object
+      required: [restoredAt, models, publicDisabled, syncDisabled, visibilityGateClosed]
+      properties:
+        restoredAt: {type: string, format: date-time}
+        backupSchemaVersion: {type: [integer, 'null']}
+        models:
+          type: array
+          items:
+            $ref: '#/components/schemas/RestoreModelCount'
+        noteConflicts:
+          type: array
+          description: 本地已存在因此未覆盖的私人笔记（最多 50 条明细）
+          items:
+            $ref: '#/components/schemas/RestoreNoteConflict'
+        noteConflictsTruncated: {type: boolean}
+        publicDisabled:
+          type: boolean
+          const: true
+          description: 恢复后 publicEnabled 已强制为 false
+        syncDisabled:
+          type: boolean
+          const: true
+          description: 恢复后 syncEnabled 已强制为 false
+        visibilityGateClosed:
+          type: boolean
+          const: true
+          description: 恢复后来源可见门禁已关闭
+        stateRestored: {type: boolean}
+        schemaVersionAfter:
+          type: [integer, 'null']
+          description: 迁移状态机重新盖章后的 schemaVersion
+
+    RestoreModelCount:
+      type: object
+      required: [model, created, keptLocal]
+      properties:
+        model:
+          type: string
+          enum: [entry, privateNote, annotation, readingStats, publication, syncRun, state]
+        created: {type: integer, minimum: 0}
+        keptLocal: {type: integer, minimum: 0}
+
+    RestoreNoteConflict:
+      type: object
+      required: [entryId, decision, reason]
+      properties:
+        entryId: {type: string}
+        decision:
+          type: string
+          const: KEPT_LOCAL
+        reason:
+          type: string
+          enum: [LOCAL_NEWER_OR_SAME, BACKUP_NEWER, UNKNOWN]
+        localUpdatedAt: {type: [string, 'null']}
+        backupUpdatedAt: {type: [string, 'null']}
+
+    OkBackupStatus:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: '#/components/schemas/BackupStatus'
+        meta:
+          $ref: '#/components/schemas/Meta'
+
+    BackupStatus:
+      type: object
+      required: [format, backupSchemaVersion, secretsExcluded, modelCounts]
+      properties:
+        format:
+          type: string
+          const: yuejian-backup
+        backupSchemaVersion: {type: integer}
+        secretsExcluded:
+          type: boolean
+          const: true
+          description: 导出包是否已排除凭据；恒为 true
+        modelCounts:
+          type: object
+          additionalProperties: {type: integer}
+        lastExport:
+          oneOf:
+            - $ref: '#/components/schemas/BackupExportSummary'
+            - type: 'null'
+        lastRestore:
+          oneOf:
+            - $ref: '#/components/schemas/RestoreReport'
+            - type: 'null'
+
+    BackupExportSummary:
+      type: object
+      required: [exportedAt]
+      properties:
+        exportedAt: {type: string, format: date-time}
+        pluginVersion: {type: [string, 'null']}
+        dataSchemaVersion: {type: [integer, 'null']}
+        checksum: {type: [string, 'null']}
+        counts:
+          type: object
+          additionalProperties: {type: integer}
