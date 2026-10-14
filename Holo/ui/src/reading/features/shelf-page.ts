@@ -83,6 +83,21 @@ function publicRow(item: PublicBook): ShelfRow {
   };
 }
 
+/**
+ * 取条目的来源类型。
+ * 实测：`GET O/entries/{entryId}` 的 `data.entry` 是**完整资源对象**（字段在 `spec`），
+ * 而契约描述写的是「本地条目 spec」——两种形状都兼容，避免显示占位符「—」（T5-F4）。
+ */
+function sourceTypeOf(entry: Record<string, unknown>): string {
+  const spec = entry["spec"];
+  const nested =
+    spec && typeof spec === "object"
+      ? (spec as Record<string, unknown>)["sourceType"]
+      : undefined;
+  const value = nested ?? entry["sourceType"];
+  return typeof value === "string" && value.length > 0 ? value : "—";
+}
+
 function kv(label: string, value: string | null | undefined): VNodeChild {
   return h("p", { class: "yuejian-feature__kv" }, [
     h("span", { class: "yuejian-feature__k" }, label),
@@ -302,7 +317,7 @@ export const ShelfPage = defineComponent({
                 .map(([name]) => name)
                 .join("、");
               return h("div", {}, [
-                kv("类型", String(data.entry["sourceType"] ?? "—")),
+                kv("类型", sourceTypeOf(data.entry)),
                 kv("能力", flags || "—"),
                 kv(
                   "组件状态",
@@ -326,7 +341,16 @@ export const ShelfPage = defineComponent({
             "载入章节目录",
           ),
         );
-        body.push(h(NoteEditor, { entryId: row.key, owner, bookTitle: row.title, onSaved: () => void load() }));
+        // T5-F1 第一道防线：`key` 让切换书目时重建编辑器实例（第二道防线在 NoteEditor 内部的 watch）。
+        body.push(
+          h(NoteEditor, {
+            key: row.key,
+            entryId: row.key,
+            owner,
+            bookTitle: row.title,
+            onSaved: () => void load(),
+          }),
+        );
       } else {
         body.push(
           renderLoadState(publicDetail.state.value, {

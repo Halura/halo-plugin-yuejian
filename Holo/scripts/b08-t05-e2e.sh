@@ -121,9 +121,19 @@ put_note() { # put_note OUT BODY
   code PUT "${O_API}/private-notes/${ENTRY_ID}" "$1" -H 'Content-Type: application/json' \
     -H "X-Yuejian-CSRF: ${YCSRF}" -H "Origin: ${ORIGIN}" --data-binary "$2"
 }
-c="$(put_note "${OUT}/note-create.json" '{"title":"B08 验证笔记","markdown":"# 第一版\n\n写笔记验证。","expectedRevision":null}')"
-if [ "${c}" = "200" ]; then R1="$(jget "${OUT}/note-create.json" "d['data']['revision']")"; ok "写笔记（创建，expectedRevision=null）→ 200，revision=${R1}"
-else bad "写笔记创建" "HTTP ${c}"; R1=""; fi
+# 幂等：条目可能已有笔记（重复执行/上一轮交接留下）。已有则用当前版本做条件更新，
+# 没有才用 expectedRevision=null 走「创建」语义；两种都算通过，后续仍断言 409/428/400/导出。
+CUR="$(jget "${OUT}/note-before.json" "d['data']['revision'] if d['data'].get('exists') else 'null'" 2>/dev/null || echo null)"
+if [ -z "${CUR}" ] || [ "${CUR}" = "null" ]; then
+  NOTE_BODY='{"title":"B08 验证笔记","markdown":"# 第一版\n\n写笔记验证。","expectedRevision":null}'
+  NOTE_LABEL="创建，expectedRevision=null"
+else
+  NOTE_BODY="{\"title\":\"B08 验证笔记\",\"markdown\":\"# 第一版\\n\\n写笔记验证。\",\"expectedRevision\":\"${CUR}\"}"
+  NOTE_LABEL="条件更新（既有笔记 revision=${CUR}）"
+fi
+c="$(put_note "${OUT}/note-create.json" "${NOTE_BODY}")"
+if [ "${c}" = "200" ]; then R1="$(jget "${OUT}/note-create.json" "d['data']['revision']")"; ok "写笔记（${NOTE_LABEL}）→ 200，revision=${R1}"
+else bad "写笔记" "HTTP ${c} body=$(head -c 160 "${OUT}/note-create.json")"; R1=""; fi
 
 c="$(code GET "${O_API}/private-notes/${ENTRY_ID}" "${OUT}/note-after.json")"
 [ "$(jget "${OUT}/note-after.json" "d['data']['markdown']" 2>/dev/null | head -c 12)" = "# 第一版" ] \

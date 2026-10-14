@@ -7,8 +7,22 @@
 // - 导出：`GET O/private-notes/{entryId}/export` 返回 `text/markdown` 正文（不是 JSON 信封），
 //   文件名取 `Content-Disposition`（RFC 5987 `filename*` 优先）。
 // - 过时响应：同 entryId 的新装载/新保存会取消旧请求，旧响应回来时按序号丢弃。
+// - **T5-F1（切换 entryId 必须换数据）**：`entryId` 变化时取消在途请求、清空上一本的
+//   输入/冲突态并重新装载；调用方还应给 `<NoteEditor>` 传 `key`（两道防线，缺一不可）。
+// - **T5-F2（保存期间的新输入不被覆盖）**：提交前记录 snapshot；响应回来时若用户自提交后
+//   又改动过，**只更新版本号、不覆盖输入**，并如实提示「新改动尚未保存」。
+//   注意分工：`RequestSequencer` 拦的是「过期响应」，拦不住「同一个请求期间的输入变化」。
 
-import { defineComponent, h, ref, shallowRef, type PropType } from "vue";
+import {
+  defineComponent,
+  getCurrentInstance,
+  h,
+  onUnmounted,
+  ref,
+  shallowRef,
+  watch,
+  type PropType,
+} from "vue";
 
 import { StatePanel } from "../components/state-panel";
 import {
@@ -24,6 +38,8 @@ import { createLoader, renderLoadState } from "./loadable";
 /** 保存结果分类。`conflict` 必须交用户决定，其余为输入问题或可重试失败。 */
 export type SaveOutcome =
   | { kind: "saved" }
+  /** 保存成功，但用户在请求期间又改动了输入：版本号已更新，输入未被覆盖（T5-F2）。 */
+  | { kind: "saved-stale"; revision: string | null }
   | { kind: "conflict"; message: string }
   | { kind: "rejected"; message: string }
   | { kind: "failed"; message: string; retryable: boolean };
@@ -113,8 +129,6 @@ export const NoteEditor = defineComponent({
     const outcome = shallowRef<SaveOutcome | null>(null);
     const exportMessage = ref("");
 
-    const loadKey = () => `note:${props.entryId}`;
-
     const seed = (detail: NoteDetail) => {
       title.value = detail.title;
       markdown.value = detail.markdown;
@@ -124,12 +138,55 @@ export const NoteEditor = defineComponent({
       dirty.value = false;
     };
 
-    const reload = async () => {
+    /** 清空表单与全部瞬时状态（切换 entryId 时必须调用，避免把上一本的草稿带过来）。 */
+    const resetForm = () => {
+      title.value = "";
+      markdown.value = "";
+      revision.value = null;
+      exists.value = false;
+      updatedAt.value = null;
+      dirty.value = false;
       outcome.value = null;
-      await loader.load(loadKey(), async (token) => {
-        const { data } = await getPrivateNote(props.entryId, props.owner, token);
+      exportMessage.value = "";
+    };
+
+    /** 用户自 `snapshot` 之后是否又改动过输入（T5-F2 的判定依据）。 */
+    const editedSince = (snapshot: { title: string; markdown: string }): boolean =>
+      title.value !== snapshot.title || markdown.value !== snapshot.markdown;
+
+    /**
+     * 应用保存结果（T5-F2）：用户未再改动 → 用服务端内容刷新表单；
+     * 用户已改动 → **保留其输入**，只同步版本号并如实提示「新改动尚未保存」。
+     */
+    const applySaveResult = (
+      data: NoteDetail,
+      snapshot: { title: string; markdown: string },
+    ) => {
+      revision.value = data.revision ?? revision.value;
+      exists.value = data.exists;
+      updatedAt.value = data.updatedAt ?? null;
+      if (editedSince(snapshot)) {
+        dirty.value = true;
+        outcome.value = { kind: "saved-stale", revision: revision.value };
+        return;
+      }
+      title.value = data.title;
+      markdown.value = data.markdown;
+      dirty.value = false;
+      outcome.value = { kind: "saved" };
+    };
+
+    const reload = async () => {
+      const requested = props.entryId;
+      outcome.value = null;
+      await loader.load(`note:${requested}`, async (token) => {
+        const { data } = await getPrivateNote(requested, props.owner, token);
         return data;
       });
+      // 期间已切到别的条目（或本实例正被复用到另一本书）：本次装载结果作废，不写表单。
+      if (props.entryId !== requested) {
+        return;
+      }
       const state = loader.state.value;
       if (state.status === "ready") {
         seed(state.data);
@@ -140,16 +197,19 @@ export const NoteEditor = defineComponent({
       if (busy.value) {
         return;
       }
+      const requested = props.entryId;
+      // T5-F2：提交前记录用户输入；响应回来时据此判断是否需要「不覆盖」。
+      const snapshot = { title: title.value, markdown: markdown.value };
       busy.value = true;
       outcome.value = null;
-      const key = `note-save:${props.entryId}`;
+      const key = `note-save:${requested}`;
       const token = sequencer.begin(key);
       try {
         const { data } = await savePrivateNote(
-          props.entryId,
+          requested,
           {
-            title: title.value,
-            markdown: markdown.value,
+            title: snapshot.title,
+            markdown: snapshot.markdown,
             expectedRevision: revision.value,
           },
           props.owner,
@@ -159,8 +219,11 @@ export const NoteEditor = defineComponent({
           return;
         }
         sequencer.finish(key, token);
-        seed(data);
-        outcome.value = { kind: "saved" };
+        if (props.entryId !== requested) {
+          // T5-F1：保存结果属于上一本书，绝不能写进当前表单。
+          return;
+        }
+        applySaveResult(data, snapshot);
         emit("saved");
       } catch (error) {
         if (isRequestAbortedError(error)) {
@@ -180,19 +243,21 @@ export const NoteEditor = defineComponent({
       if (busy.value) {
         return;
       }
+      const requested = props.entryId;
+      const snapshot = { title: title.value, markdown: markdown.value };
       busy.value = true;
-      const key = `note-overwrite:${props.entryId}`;
+      const key = `note-overwrite:${requested}`;
       const token = sequencer.begin(key);
       try {
-        const latest = await getPrivateNote(props.entryId, props.owner, token);
+        const latest = await getPrivateNote(requested, props.owner, token);
         if (!sequencer.isCurrent(key, token)) {
           return;
         }
         const { data } = await savePrivateNote(
-          props.entryId,
+          requested,
           {
-            title: title.value,
-            markdown: markdown.value,
+            title: snapshot.title,
+            markdown: snapshot.markdown,
             expectedRevision: latest.data.revision ?? null,
           },
           props.owner,
@@ -202,8 +267,10 @@ export const NoteEditor = defineComponent({
           return;
         }
         sequencer.finish(key, token);
-        seed(data);
-        outcome.value = { kind: "saved" };
+        if (props.entryId !== requested) {
+          return;
+        }
+        applySaveResult(data, snapshot);
         emit("saved");
       } catch (error) {
         if (isRequestAbortedError(error)) {
@@ -238,11 +305,30 @@ export const NoteEditor = defineComponent({
       }
     };
 
+    // T5-F1 的第二道防线：entryId 变化时取消在途请求、清空上一本的草稿与冲突态并重新装载。
+    // （第一道防线是调用方给 <NoteEditor> 传 `key`；只做其中一道都会在别的复用路径上复发。）
+    watch(
+      () => props.entryId,
+      () => {
+        sequencer.cancelAll();
+        resetForm();
+        void reload();
+      },
+    );
+
+    // 有组件实例时（真实运行）在卸载时取消在途请求；直接调用 setup() 的单元测试没有实例，
+    // 此时跳过注册，避免产生「onUnmounted called without active instance」的噪音警告。
+    if (getCurrentInstance()) {
+      onUnmounted(() => {
+        sequencer.cancelAll();
+      });
+    }
+
     void reload();
 
     const renderNotice = () => {
       const current = outcome.value;
-      if (!current || current.kind === "saved") {
+      if (!current || current.kind === "saved" || current.kind === "saved-stale") {
         return null;
       }
       if (current.kind === "conflict") {
@@ -371,6 +457,13 @@ export const NoteEditor = defineComponent({
         ]),
         outcome.value?.kind === "saved"
           ? h("div", { class: "yuejian-feature__notice is-ok", role: "status" }, "已保存。")
+          : null,
+        outcome.value?.kind === "saved-stale"
+          ? h(
+              "div",
+              { class: "yuejian-feature__notice is-conflict", role: "status" },
+              `已保存服务端版本 ${outcome.value.revision ?? "?"}；你在保存期间的新改动尚未保存——编辑框里保留的是你的新内容，可再次点「保存」。`,
+            )
           : null,
         renderNotice(),
         exportMessage.value

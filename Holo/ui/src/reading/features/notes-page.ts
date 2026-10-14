@@ -187,6 +187,8 @@ export const NotesPage = defineComponent({
           h("div", { class: "yuejian-feature__split-side" }, [
             selected.value
               ? h(NoteEditor, {
+                  // T5-F1 第一道防线：切换笔记时用 key 重建编辑器（第二道在 NoteEditor 的 watch）。
+                  key: selected.value.entryId,
                   entryId: selected.value.entryId,
                   owner,
                   bookTitle: selected.value.bookTitle ?? "",
