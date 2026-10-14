@@ -110,6 +110,10 @@ export function renderLoadState<T>(state: LoadState<T>, options: RenderOptions<T
         title: "加载失败",
         description: state.message,
         actionLabel: state.retryable ? "重试" : "",
+        // F5/O5 修复：StatePanel 的 emit 名是 `action`（Vue 里对应 prop `onAction`）。
+        // 这里过去漏了连线：按钮渲染出来但点了没反应。`retryable === false` 时
+        // `actionLabel` 为空、按钮不渲染，因此这个回调不会被用到，行为不变。
+        onAction: options.onRetry,
       });
     default:
       return options.render(state.data);
