@@ -1,13 +1,21 @@
-// 前台阅读栏目入口（T08 页面基础层；数据接线属 B08 / T09）。
-// 只做最小挂载：不请求任何接口、不读取任何凭据；样式限定在 .yuejian-root 作用域内。
+// 前台阅读栏目入口（T08 页面基础层 + B08/T09 接线）。
 //
-// 服务端模板（src/main/resources/templates/yuejian.html）提供 .yuejian-root 容器与页面
-// 标题区，本入口只负责把页面壳挂到 [data-yuejian-root] 上。
-import { createApp, h, ref } from "vue";
+// 本文件的职责边界：
+// - 挂载页面壳到服务端模板（src/main/resources/templates/yuejian.html）提供的
+//   [data-yuejian-root] 容器上；样式限定在 .yuejian-root 作用域内。
+// - **路由骨架**：地址栏 `?tab=` 白名单校验（复用 `READING_TAB_KEYS`），非法/越权
+//   回落合法默认值；访客身份下绝不落到主人标签。
+// - **身份**：只经 `probeReadingIdentity()`（`GET O/session`）判定；探测完成前只渲染
+//   `VISITOR_TABS`，绝不先渲染主人标签再由前端隐藏。
+// - 具体页面内容与数据展示属 t3；本文件仍是「无数据骨架 + 身份/标签接线」。
+import { createApp, h, ref, shallowRef } from "vue";
 
 import { StatePanel } from "./components/state-panel";
+import type { ReadingTab } from "./components/tab-nav";
 import { ReadingShell } from "./layout/reading-shell";
-import { VISITOR_TABS } from "./tabs";
+import { resolveReadingTabKey, VISITOR_TABS, OWNER_TABS } from "./tabs";
+import { RequestSequencer } from "../shared/http";
+import { probeReadingIdentity } from "../shared/session";
 
 import "./reading.css";
 
@@ -27,10 +35,47 @@ export type { StatePanelVariant } from "./components/state-panel";
 export type { ChartBar } from "./components/bar-chart";
 
 /**
- * 挂载阅读栏目骨架。
+ * 身份结论的唯一来源暴露给页面层：页面层不得自行读 Cookie/全局变量判定身份，
+ * 一律使用本函数（内部即 `GET O/session`，探测失败按访客处理）。
+ */
+export { probeReadingIdentity } from "../shared/session";
+export type { ReadingIdentity, ReadingSession } from "../shared/session";
+
+/** 地址栏标签参数名。 */
+const TAB_QUERY_KEY = "tab";
+
+/** 会话探测在 `RequestSequencer` 里的 key（同 key 新请求会取消旧请求）。 */
+const IDENTITY_KEY = "identity";
+
+function readTabFromLocation(): string | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  return new URLSearchParams(window.location.search).get(TAB_QUERY_KEY);
+}
+
+/**
+ * 把当前标签写回地址栏，保证「刷新后仍停在同一标签」。
+ * 用 `replaceState` 而不是 `pushState`：切标签不该在浏览器历史里堆条目，
+ * 否则用户按返回键会被困在标签切换历史里。
+ */
+function writeTabToLocation(key: string): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  const url = new URL(window.location.href);
+  if (url.searchParams.get(TAB_QUERY_KEY) === key) {
+    return;
+  }
+  url.searchParams.set(TAB_QUERY_KEY, key);
+  window.history.replaceState(window.history.state, "", url);
+}
+
+/**
+ * 挂载阅读栏目骨架并接线身份/标签。
  *
- * 默认只渲染访客可见的标签集合与空状态（§6.1「空公开站点」文案）；主人标签必须在 B08
- * 完成会话探测后由调用方传入，避免未探测身份就先渲染主人入口。
+ * 行为：先用 `VISITOR_TABS` 渲染（访客可见），随后异步探测会话；确认主人后换成
+ * `OWNER_TABS`，并按主人集合重新解析地址栏里的 `?tab=`（探测前不被主人标签影响）。
  *
  * @returns 实际挂载的元素个数（0 表示页面上没有挂载点，属正常情况）。
  */
@@ -38,32 +83,69 @@ export function mountReadingApp(selector = "[data-yuejian-root]"): number {
   const targets = document.querySelectorAll<HTMLElement>(selector);
 
   targets.forEach((element) => {
-    element.classList.add(ROOT_CLASS);
-    const active = ref(VISITOR_TABS[0]?.key ?? "shelf");
-
-    createApp({
-      render: () =>
-        h(
-          ReadingShell,
-          {
-            tabs: VISITOR_TABS,
-            active: active.value,
-            "onUpdate:active": (key: string) => {
-              active.value = key;
-            },
-          },
-          {
-            default: () =>
-              h(StatePanel, {
-                variant: "empty",
-                title: "这里还没有公开的阅读记录",
-              }),
-          },
-        ),
-    }).mount(element);
+    mountReadingPage(element);
   });
 
   return targets.length;
+}
+
+function mountReadingPage(element: HTMLElement): void {
+  element.classList.add(ROOT_CLASS);
+
+  // 探测完成前：只可能是访客集合。
+  const tabs = shallowRef<ReadingTab[]>(VISITOR_TABS);
+  const active = ref(resolveReadingTabKey(readTabFromLocation(), VISITOR_TABS));
+  const sequencer = new RequestSequencer();
+
+  const select = (key: string) => {
+    // 按**当前身份**的集合收紧：访客点不出主人标签，URL 里塞进去也会被回落。
+    const resolved = resolveReadingTabKey(key, tabs.value);
+    active.value = resolved;
+    writeTabToLocation(resolved);
+  };
+
+  createApp({
+    render: () =>
+      h(
+        ReadingShell,
+        {
+          tabs: tabs.value,
+          active: active.value,
+          "onUpdate:active": select,
+        },
+        {
+          default: () =>
+            h(StatePanel, {
+              variant: "empty",
+              title: "这里还没有公开的阅读记录",
+            }),
+        },
+      ),
+  }).mount(element);
+
+  // 浏览器前进/后退：重新解析地址栏（仍受当前身份集合约束）。
+  window.addEventListener("popstate", () => {
+    active.value = resolveReadingTabKey(readTabFromLocation(), tabs.value);
+  });
+
+  const token = sequencer.begin(IDENTITY_KEY);
+  probeReadingIdentity(token)
+    .then((session) => {
+      // 慢响应/已被取消：丢弃，不写界面也不换标签集合。
+      if (!sequencer.isCurrent(IDENTITY_KEY, token)) {
+        return;
+      }
+      sequencer.finish(IDENTITY_KEY, token);
+      if (session.identity !== "owner") {
+        return;
+      }
+      tabs.value = OWNER_TABS;
+      // 主人标签此刻才允许生效（例如访客访问 ?tab=notes 时探测前落在「书架」）。
+      active.value = resolveReadingTabKey(readTabFromLocation(), OWNER_TABS);
+    })
+    .catch(() => {
+      // 取消（页面离开/被新探测取代）或异常：保持访客视图。
+    });
 }
 
 if (typeof window !== "undefined") {
