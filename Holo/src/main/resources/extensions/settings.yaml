@@ -18,11 +18,17 @@ spec:
           label: 展示时区
           value: Asia/Shanghai
           help: "仅影响展示与统计周期切分。数据一律以 UTC 存储。"
-        - $formkit: text
+        # 用 `secret` 组件而不是 `text`：Halo 2.26.1 没有独立的 Secret 管理页，
+        # 「新建密钥」入口只由 `secret` 表单组件提供（官方「敏感数据与出站请求」要求敏感数据用它）。
+        # 保存值仍是 Secret 资源**名称**字符串，与既有 ConfigMap 数据向后兼容。
+        - $formkit: secret
           name: secretName
           label: 凭据 Secret 名称
-          placeholder: yuejian-weread
-          help: "微信读书凭据所在 Secret 的名称，必须以 yuejian- 开头。本页不显示凭据内容。"
+          descriptionPreset: 微信读书凭据
+          requiredKeys:
+            - key: apiKey
+              help: 微信读书 API Key（wrk- 开头）
+          help: "选择或新建一个 Secret；名称必须以 yuejian- 开头。本页只保存 Secret 名称，不显示凭据内容。"
         - $formkit: switch
           name: syncEnabled
           label: 启用自动同步
