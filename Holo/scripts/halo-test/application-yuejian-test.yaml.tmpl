@@ -37,4 +37,9 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        # globalinfo 只为 Halo Console（管理后台）引导放行：Console 前端启动时会请求
+        # /actuator/globalinfo，缺它会报 User permissions not set in PermissionUtils，
+        # 导致侧边栏为空、插件设置页空白（t13 实测阻断）。该端点载荷只有
+        # externalUrl/locale/siteTitle，不含凭据与权限数据。
+        # 仍**不使用** "*"：保持 T01 的加固意图（避免 Halo 默认的全量暴露）。
+        include: health,info,globalinfo

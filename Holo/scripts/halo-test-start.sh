@@ -108,7 +108,8 @@ JAVA_ARGS=(
   -Dspring.config.additional-location="file:$CONFIG"
   -Dspring.r2dbc.url="r2dbc:h2:file:///$WORK_DIR/db/halo-next?MODE=MySQL&DB_CLOSE_ON_EXIT=FALSE"
   -Dlogging.file.name="$WORK_DIR/logs/halo.log"
-  -Dmanagement.endpoints.web.exposure.include=health,info
+  # globalinfo：Halo Console 引导所需（只含 externalUrl/locale/siteTitle）；仍不用 "*"。
+  -Dmanagement.endpoints.web.exposure.include=health,info,globalinfo
 )
 
 # 日志用追加（>>）而不是覆盖（>），并在每次启动前插入分隔标记：
