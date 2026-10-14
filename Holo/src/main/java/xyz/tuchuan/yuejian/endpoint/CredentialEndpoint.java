@@ -143,8 +143,14 @@ public class CredentialEndpoint implements CustomEndpoint {
     /**
      * 把 Key 写进 {@code apiKey} 字段。
      *
-     * <p>{@code stringData} 在 Halo 里是**只写**字段（写入时合并进 {@code data}），
-     * 读取时只回 {@code data}；两边都设，保证「新建」与「轮换」都把值整体替换掉。
+     * <p>写入时 {@code stringData} 与 {@code data} 都设，保证「新建」与「轮换」把值整体替换。
+     * <p><b>实测更正（T17-DOC-1，reviewer2 独立安全审查发现）</b>：本方法此前的注释声称
+     * {@code stringData} 是「只写」字段、读取时不返回 —— <b>与实测不符</b>。管理员读取该 Secret 时
+     * <b>两种表示都会返回</b>（{@code stringData.apiKey} 文本 + {@code data.apiKey} Base64），
+     * 不要以为读回时 {@code stringData} 会被隐去。
+     * <p>这不改变安全结论：Key 只落在 <b>Secret 资源</b>内（该资源同时含 {@code stringData} 与
+     * {@code data} 两种表示），不出现在日志、C 端点响应、ConfigMap 与前端存储里；
+     * 非主人读取该 Secret 会被 RBAC 拒绝。
      */
     private static void applyApiKey(Secret secret, String apiKey) {
         secret.setStringData(Map.of(FIELD_API_KEY, apiKey));
