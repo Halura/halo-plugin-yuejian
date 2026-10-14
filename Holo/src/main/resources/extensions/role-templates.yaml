@@ -33,6 +33,12 @@ rules:
   - apiGroups: [ "console.api.yuejian.tuchuan.xyz" ]
     resources: [ "settings" ]
     verbs: [ "update" ]
+  # T16：插件代建/轮换微信读书凭据 Secret（POST /credential-secret）。
+  # Halo Console 的密钥选择器只能生成 secret-xxxx 名称，无法满足 yuejian- 前缀，
+  # 因此由插件代建固定名 yuejian-weread 的 Secret；OwnerGuard + CSRF + Origin 仍是第二层。
+  - apiGroups: [ "console.api.yuejian.tuchuan.xyz" ]
+    resources: [ "credential-secret" ]
+    verbs: [ "create" ]
   # T07 仅授权主人可访问的发布操作；OwnerGuard/CSRF 仍是第二层。
   - apiGroups: [ "uc.api.yuejian.tuchuan.xyz" ]
     resources: [ "publication-previews" ]
