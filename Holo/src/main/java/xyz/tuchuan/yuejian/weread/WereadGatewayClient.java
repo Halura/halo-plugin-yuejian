@@ -26,6 +26,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 import run.halo.app.infra.utils.HttpSecurityUtils;
+import xyz.tuchuan.yuejian.config.SafeMode;
 import xyz.tuchuan.yuejian.model.YuejianState;
 
 /**
@@ -48,6 +49,8 @@ import xyz.tuchuan.yuejian.model.YuejianState;
 public class WereadGatewayClient {
 
     private static final Logger log = LoggerFactory.getLogger(WereadGatewayClient.class);
+
+    private final SafeMode safeMode;
 
     private final WereadCredentials credentials;
 
@@ -73,8 +76,9 @@ public class WereadGatewayClient {
     private final AtomicReference<String> upgradeMessage = new AtomicReference<>();
 
     @Autowired
-    public WereadGatewayClient(WereadCredentials credentials, WereadRateLimiter rateLimiter) {
-        this(credentials, rateLimiter, secureWebClient(WereadGateway.RESPONSE_TIMEOUT),
+    public WereadGatewayClient(SafeMode safeMode, WereadCredentials credentials,
+        WereadRateLimiter rateLimiter) {
+        this(safeMode, credentials, rateLimiter, secureWebClient(WereadGateway.RESPONSE_TIMEOUT),
             WereadGateway.GATEWAY_URL, WereadGateway.RESPONSE_TIMEOUT,
             WereadGateway.OPERATION_BUDGET,
             List.of(WereadGateway.RETRY_BACKOFF_FIRST, WereadGateway.RETRY_BACKOFF_SECOND),
@@ -82,9 +86,11 @@ public class WereadGatewayClient {
     }
 
     /** 测试用构造器：可换地址、超时、退避与时钟。 */
-    WereadGatewayClient(WereadCredentials credentials, WereadRateLimiter rateLimiter,
+    WereadGatewayClient(SafeMode safeMode, WereadCredentials credentials,
+        WereadRateLimiter rateLimiter,
         WebClient webClient, String url, Duration responseTimeout, Duration budget,
         List<Duration> backoffs, Scheduler delayScheduler, Clock clock) {
+        this.safeMode = safeMode;
         this.credentials = credentials;
         this.rateLimiter = rateLimiter;
         this.webClient = webClient;
@@ -137,6 +143,12 @@ public class WereadGatewayClient {
      * @param params 业务参数（平铺到顶层；{@code api_name}/{@code skill_version} 由本类写入）
      */
     public Mono<ObjectNode> call(String apiName, Map<String, Object> params) {
+        if (safeMode.enabled()) {
+            // 安全模式：在 HTTP 边界上硬阻断，任何调用方都不可能发出请求（§10.3）。
+            // 放在最前面而不是靠上层自觉，是为了让"出站请求数为 0"成为结构保证而非约定。
+            return Mono.error(WereadException.safeMode(
+                "安全模式已开启：禁止所有微信读书出站请求"));
+        }
         if (apiName == null || apiName.isBlank()) {
             return Mono.error(WereadException.invalidInput("api_name 不能为空"));
         }

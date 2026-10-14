@@ -3,7 +3,9 @@ package xyz.tuchuan.yuejian.sync;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -19,6 +21,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import reactor.core.publisher.Mono;
+import xyz.tuchuan.yuejian.config.SafeMode;
 import xyz.tuchuan.yuejian.model.YuejianSyncRun;
 import xyz.tuchuan.yuejian.repository.SyncRunRepository;
 import xyz.tuchuan.yuejian.support.ApiErrorCode;
@@ -33,6 +36,7 @@ class SyncRunServiceTest {
     private static final Instant NOW = Instant.parse("2026-10-09T00:00:00Z");
 
     private SyncRunRepository runs;
+    private SafeMode safeMode;
     private Map<String, YuejianSyncRun> store;
     private SyncRunService service;
 
@@ -58,7 +62,8 @@ class SyncRunServiceTest {
 
         LibrarySyncService librarySync = mock(LibrarySyncService.class);
         BookSyncService bookSync = mock(BookSyncService.class);
-        service = new SyncRunService(runs, new SyncMutex(), librarySync, bookSync,
+        safeMode = mock(SafeMode.class);
+        service = new SyncRunService(runs, new SyncMutex(), safeMode, librarySync, bookSync,
             Clock.fixed(NOW, ZoneOffset.UTC));
         this.librarySync = librarySync;
         this.bookSync = bookSync;
@@ -149,6 +154,40 @@ class SyncRunServiceTest {
         assertThat(run.getSpec().getComponents())
             .extracting(YuejianSyncRun.Component::getName)
             .containsExactlyElementsOf(SyncComponent.LIBRARY_ORDER);
+    }
+
+    @Test
+    @DisplayName("安全模式：start 直接 503 SAFE_MODE，连作业记录都不建")
+    void safeModeRejectsStartAndCreatesNoRun() {
+        when(safeMode.enabled()).thenReturn(true);
+
+        YuejianApiException error = org.junit.jupiter.api.Assertions.assertThrows(
+            YuejianApiException.class,
+            () -> service.start(SyncRunService.Request.library("MANUAL")).block());
+
+        assertThat(error.code()).isEqualTo(ApiErrorCode.SAFE_MODE);
+        verify(runs, never()).create(any());
+        assertThat(service.busy()).isFalse();
+    }
+
+    @Test
+    @DisplayName("停用清理：取消在途作业不写任何作业记录、不删记录，并释放互斥")
+    void cancelInFlightWritesNothingAndReleasesMutex() {
+        when(librarySync.run(anyString(), any(Instant.class))).thenReturn(Mono.never());
+        service.start(SyncRunService.Request.library("MANUAL")).block();
+        assertThat(service.busy()).isTrue();
+        clearInvocations(runs);
+
+        service.cancelInFlight();
+
+        verify(runs, never()).delete(any());
+        verify(runs, never()).update(any());
+        assertThat(service.busy()).isFalse();
+
+        // 互斥已放掉 → 重新启用后第一次提交不会被 409 卡住
+        when(librarySync.run(anyString(), any(Instant.class))).thenReturn(Mono.just(
+            RunResult.of(List.of(ComponentOutcome.succeeded(SyncComponent.SHELF, 1, "完成")), null)));
+        assertThat(service.start(SyncRunService.Request.library("MANUAL")).block().created()).isTrue();
     }
 
     private void assertValidation(SyncRunService.Request request) {

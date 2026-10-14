@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
+import xyz.tuchuan.yuejian.config.SafeMode;
 
 /**
  * 十一个接口的入参形状（DEVELOPMENT_PLAN.md §7.2）。
@@ -37,7 +38,7 @@ class WereadApiTest {
         gateway = FakeGateway.start();
         WereadCredentials credentials = mock(WereadCredentials.class);
         when(credentials.apiKey()).thenReturn(Mono.just(FAKE_KEY));
-        WereadGatewayClient client = new WereadGatewayClient(credentials,
+        WereadGatewayClient client = new WereadGatewayClient(safeMode(false), credentials,
             new WereadRateLimiter(), WebClient.create(), gateway.url(),
             Duration.ofSeconds(2), Duration.ofSeconds(5),
             List.of(Duration.ofMillis(10), Duration.ofMillis(20)),
@@ -347,7 +348,7 @@ class WereadApiTest {
     void notConfiguredDoesNotCallOut() {
         WereadCredentials credentials = mock(WereadCredentials.class);
         when(credentials.apiKey()).thenReturn(Mono.empty());
-        WereadGatewayClient client = new WereadGatewayClient(credentials,
+        WereadGatewayClient client = new WereadGatewayClient(safeMode(false), credentials,
             new WereadRateLimiter(), WebClient.create(), gateway.url(),
             Duration.ofSeconds(2), Duration.ofSeconds(5),
             List.of(Duration.ofMillis(10)), Schedulers.parallel(), Clock.systemUTC());
@@ -382,4 +383,12 @@ class WereadApiTest {
             return error;
         }
     }
+
+    /** 安全模式替身：本组用例默认关闭出站阻断。 */
+    private static SafeMode safeMode(boolean enabled) {
+        SafeMode safe = mock(SafeMode.class);
+        when(safe.enabled()).thenReturn(enabled);
+        return safe;
+    }
+
 }

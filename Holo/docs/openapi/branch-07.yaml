@@ -13,6 +13,22 @@
 #   不开发自定义 ZIP 导入后台」。B07 按团队任务契约 t3 实现的是 **Console 组 JSON 数据包 +
 #   显式恢复**，形态与分组都不同。差异已登记在 docs/project/handoffs/branch-07.md §7/§9。
 #
+# ── t4 追加（启停生命周期与安全模式）───────────────────────────────────────────────
+# 1) **主干已有 schema 的覆盖**：`OkConsoleStatus` 需要新增字段 `safeModeForced`，
+#    并把 `safeMode` 的描述放宽（原：仅"公开源地址无法确定"；新：安全模式的<有效状态>，
+#    含 `-Dyuejian.safe-mode=true` 强制开启）。同名覆盖片段见本文件末尾，合并方式由 B10 决定。
+#    连带需要改的还有主干 `/apis/console.api.yuejian.tuchuan.xyz/v1alpha1/status` 的 path 描述
+#    （同一句"表示公开源地址无法确定"要同步放宽）——为保证主干自洽，这段由 B10 一并处理。
+# 2) **P（公开）组行为变更，无字段增删**：安全模式下公开输出整体关闭——
+#    列表（`/books`、`/annotations`、`/summaries`）返回空列表，详情（`/books/{publicationId}`）返回 404
+#    「内容不存在」（与"内容本来就不存在"同形，不向访客泄露插件处于何种模式）。
+#    访客可见性影响：**只会更少、不会更多**——安全模式是收紧而非放宽，不新增任何公开字段。
+#    实现位置：publication/PublicationService.java 的 publicEnabled()（safeMode 命中即恒 false）。
+#    按 M2 指引，这里只在头注释说明、不写 path 覆盖片段，避免与主干同 path 冲突。
+# 3) 写端点 `PUT C/settings` 在安全模式下**仍然可用**（否则主人无法先关掉 syncEnabled/publicEnabled
+#    再移除开关）；含出站的操作（`POST O/sync-runs` 等）返回 503 `SAFE_MODE`。主干无需改：既有错误码
+#    枚举里已有 `SAFE_MODE`。
+#
 # 必填项核对：
 #   1) 每个 operation 都有 summary / description（含实现来源 file:line）与成功、失败 responses；
 #   2) 参数全部显式声明（header 两个 + body 一个）；
@@ -383,3 +399,56 @@ components:
         counts:
           type: object
           additionalProperties: {type: integer}
+
+    # ── 主干 schema 的同名覆盖片段（t4）────────────────────────────────────────────
+    # 原（主干）：required: [pluginVersion, secretConfigured, safeMode]
+    #             safeMode: {type: boolean, description: true 时写端点返回 503 SAFE_MODE}
+    # 新（本切片）：新增 safeModeForced；safeMode 描述放宽为"有效安全模式"（强制开启 or 源地址无法确定）
+    # 兼容性：纯新增字段 + 描述放宽；`safeMode` 的布尔语义（true = 写端点 503 SAFE_MODE）不变，
+    #        因此既有前端读取 safeMode 的行为不受影响。
+    OkConsoleStatus:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [pluginVersion, secretConfigured, safeMode, safeModeForced]
+          properties:
+            pluginVersion: {type: string}
+            schemaVersion: {type: [integer, 'null']}
+            gatewayState:
+              type: [string, 'null']
+              enum: [UNCONFIGURED, READY, AUTH_REQUIRED, UPGRADE_REQUIRED, null]
+            migrationState:
+              type: [string, 'null']
+              enum: [NONE, REQUIRED, COMPLETED, FAILED, null]
+            boundOwnerUsername: {type: [string, 'null']}
+            publicOrigin: {type: [string, 'null']}
+            secretConfigured: {type: boolean, description: 经实际校验：引用的 Halo Secret 存在且固定字段 apiKey 非空（只返回布尔，不返回 Key）}
+            syncEnabled: {type: [boolean, 'null']}
+            publicEnabled: {type: [boolean, 'null']}
+            sourceVisibilityReady: {type: [boolean, 'null']}
+            settingsRevision: {type: string}
+            lastSyncRun:
+              type: [object, 'null']
+              properties:
+                name: {type: string}
+                kind: {type: [string, 'null']}
+                state: {type: [string, 'null']}
+                startedAt: {type: [string, 'null']}
+                finishedAt: {type: [string, 'null']}
+                message: {type: [string, 'null']}
+            safeMode:
+              type: boolean
+              description: |
+                有效安全模式。true 表示现在不该有写入或出站：写端点可能返回 503 `SAFE_MODE`、
+                公开输出关闭、同步与所有微信读书出站请求被阻断。两个来源取或——
+                系统属性/配置强制开启（见 `safeModeForced`），或站点外部地址无法确定
+                （`publicOrigin` 未配置且 Halo 外部地址不可用）。
+                本字段的布尔语义与主干一致，只是描述范围放宽。
+            safeModeForced:
+              type: boolean
+              description: |
+                是否由**本进程**强制开启安全模式（`-Dyuejian.safe-mode=true` 或等价的 Spring 配置项，
+                实现见 `config/SafeMode.java`）。只读、不落库、重启即按当时的属性值重新判定。
+                为 true 时 `safeMode` 必为 true，即使站点外部地址可正常解析。

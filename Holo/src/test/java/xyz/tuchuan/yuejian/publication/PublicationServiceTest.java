@@ -11,12 +11,14 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.Metadata;
 import xyz.tuchuan.yuejian.config.PublicSettings;
+import xyz.tuchuan.yuejian.config.SafeMode;
 import xyz.tuchuan.yuejian.config.YuejianConfigService;
 import xyz.tuchuan.yuejian.model.YuejianAnnotation;
 import xyz.tuchuan.yuejian.model.YuejianEntry;
@@ -46,6 +48,7 @@ class PublicationServiceTest {
     private StateRepository states;
     private SourceVisibilityGate gate;
     private YuejianConfigService config;
+    private SafeMode safeMode;
     private PublicationService service;
 
     @BeforeEach
@@ -62,8 +65,9 @@ class PublicationServiceTest {
         when(entries.fetch(BOOK)).thenAnswer(invocation -> Mono.just(book(false, true)));
         when(publications.fetch(BOOK_PUBLICATION)).thenAnswer(invocation -> Mono.empty());
         when(publications.update(any())).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+        safeMode = mock(SafeMode.class);
         service = new PublicationService(publications, entries, annotations, stats,
-            states, gate, config, Clock.fixed(NOW, ZoneOffset.UTC));
+            states, gate, config, safeMode, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     @Test
@@ -172,6 +176,26 @@ class PublicationServiceTest {
         assertThat(result.total()).isEqualTo(1);
         assertThat(result.items().getFirst()).containsEntry("totalReadSeconds", 4321L)
             .doesNotContainKeys("sourceRef", "entryId", "privateNote", "buckets", "readSummary");
+    }
+
+    @Test
+    @DisplayName("安全模式：同一份数据在公开端立刻不可见——列表为空、详情 404")
+    void safeModeClosesAllPublicOutput() {
+        gate.open();
+        var published = bookPublication();
+        when(publications.fetch(BOOK_PUBLICATION)).thenAnswer(inv -> Mono.just(published));
+        when(publications.listAll()).thenAnswer(inv -> Flux.just(published));
+
+        // 安全模式关闭时：公开可见（说明数据本身是可见的）
+        assertThat(service.publicBooks(null, null, "published", 1, 10).block().total()).isEqualTo(1);
+        assertThat(service.publicBook(BOOK_PUBLICATION).block()).isNotNull();
+
+        // 打开安全模式：同一份数据立刻关掉，且详情 404 与"内容不存在"同形
+        when(safeMode.enabled()).thenReturn(true);
+        assertThat(service.publicBooks(null, null, "published", 1, 10).block().total()).isZero();
+        assertThat(service.publicAnnotations(null, null, 1, 10).block().total()).isZero();
+        assertThat(service.publicStats(1, 10).block().total()).isZero();
+        assertCode(ApiErrorCode.NOT_FOUND, () -> service.publicBook(BOOK_PUBLICATION).block());
     }
 
     private static PublicSettings settings(boolean enabled) {

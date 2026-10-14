@@ -17,6 +17,7 @@ import run.halo.app.plugin.PluginContext;
 import xyz.tuchuan.yuejian.YuejianConstants;
 import xyz.tuchuan.yuejian.backup.BackupService;
 import xyz.tuchuan.yuejian.config.PublicSettings;
+import xyz.tuchuan.yuejian.config.SafeMode;
 import xyz.tuchuan.yuejian.config.YuejianConfigService;
 import xyz.tuchuan.yuejian.model.YuejianState;
 import xyz.tuchuan.yuejian.model.YuejianSyncRun;
@@ -36,7 +37,8 @@ import xyz.tuchuan.yuejian.weread.WereadCredentials;
  * <p>DEVELOPMENT_PLAN.md §5.4：
  * <ul>
  *   <li>{@code GET /session}：已绑定只有主人可用；未绑定只有现有超级管理员可用，并在这里拿到初始化 token；</li>
- *   <li>{@code GET /status}：插件/数据版本、safeMode、凭据是否存在、绑定主人、最后一次同步摘要，<strong>不返回任何 Key</strong>；</li>
+ *   <li>{@code GET /status}：插件/数据版本、safeMode（含 {@code safeModeForced}）、凭据是否存在、
+ *       绑定主人、最后一次同步摘要，<strong>不返回任何 Key</strong>；</li>
  *   <li>{@code PUT /settings}：白名单 + expectedRevision 校验；<strong>首次成功写入时绑定主人</strong>。</li>
  * </ul>
  *
@@ -61,11 +63,13 @@ public class ConsoleEndpoint implements CustomEndpoint {
     private final PluginContext pluginContext;
     private final WereadCredentials credentials;
     private final BackupService backupService;
+    private final SafeMode safeMode;
 
     public ConsoleEndpoint(OwnerGuard ownerGuard, CsrfGuard csrfGuard,
         YuejianConfigService configService, StateRepository stateRepository,
         SyncRunRepository syncRunRepository, OriginPolicy originPolicy,
-        PluginContext pluginContext, WereadCredentials credentials, BackupService backupService) {
+        PluginContext pluginContext, WereadCredentials credentials, BackupService backupService,
+        SafeMode safeMode) {
         this.ownerGuard = ownerGuard;
         this.csrfGuard = csrfGuard;
         this.configService = configService;
@@ -75,6 +79,7 @@ public class ConsoleEndpoint implements CustomEndpoint {
         this.pluginContext = pluginContext;
         this.credentials = credentials;
         this.backupService = backupService;
+        this.safeMode = safeMode;
     }
 
     @Override
@@ -157,7 +162,7 @@ public class ConsoleEndpoint implements CustomEndpoint {
         var exchange = request.exchange();
         return ApiResponses.wrap(exchange, ownerGuard.requireConsoleAccess(exchange)
             .flatMap(username -> Mono.zip(configService.load(), stateRepository.ensureExists(),
-                    syncRunRepository.listRecent(1).collectList(), safeMode(),
+                    syncRunRepository.listRecent(1).collectList(), effectiveSafeMode(),
                     configService.revision(), credentials.configured())
                 .flatMap(values -> {
                     PublicSettings settings = values.getT1();
@@ -176,7 +181,8 @@ public class ConsoleEndpoint implements CustomEndpoint {
                         state == null ? null : state.getSourceVisibilityReady(),
                         values.getT5(),
                         runs.isEmpty() ? null : RunView.of(runs.get(0)),
-                        values.getT4()));
+                        values.getT4(),
+                        safeMode.enabled()));
                 })));
     }
 
@@ -220,8 +226,22 @@ public class ConsoleEndpoint implements CustomEndpoint {
         return configService.revision();
     }
 
-    /** 无可用 Origin（没配 publicOrigin 且拿不到站点外部地址）时为安全模式：写操作一律拒绝。 */
-    private Mono<Boolean> safeMode() {
+    /**
+     * 有效安全模式：两个来源取或。
+     *
+     * <ol>
+     *   <li>系统属性/配置强制开启（{@code -Dyuejian.safe-mode=true}）——出站与公开被关闭；</li>
+     *   <li>站点外部地址无法确定（没配 {@code publicOrigin} 且拿不到 Halo 外部地址）——写操作一律拒绝。</li>
+     * </ol>
+     * 两者都表示"现在不该有写入或出站"，所以状态页统一报 {@code safeMode=true}，
+     * 再用 {@code safeModeForced} 区分到底是不是本进程被强制冻住。
+     *
+     * <p>包内可见而非 private：状态端点的组装依赖整个 WebFlux 请求链，本方法是可以独立钉住的判定逻辑。
+     */
+    Mono<Boolean> effectiveSafeMode() {
+        if (safeMode.enabled()) {
+            return Mono.just(true);
+        }
         return originPolicy.expectedOrigin()
             .map(origin -> false)
             .defaultIfEmpty(true)
@@ -322,7 +342,8 @@ public class ConsoleEndpoint implements CustomEndpoint {
                              String migrationState, String boundOwnerUsername,
                              String publicOrigin, boolean secretConfigured, Boolean syncEnabled,
                              Boolean publicEnabled, Boolean sourceVisibilityReady,
-                             String settingsRevision, RunView lastSyncRun, boolean safeMode) {
+                             String settingsRevision, RunView lastSyncRun, boolean safeMode,
+                             boolean safeModeForced) {
     }
 
     /** C/settings 响应体。 */
