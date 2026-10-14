@@ -10,12 +10,12 @@
 // - 具体页面内容与数据展示属 t3；本文件仍是「无数据骨架 + 身份/标签接线」。
 import { createApp, h, ref, shallowRef } from "vue";
 
-import { StatePanel } from "./components/state-panel";
 import type { ReadingTab } from "./components/tab-nav";
+import { ReadingPanel } from "./features/panel";
 import { ReadingShell } from "./layout/reading-shell";
 import { resolveReadingTabKey, VISITOR_TABS, OWNER_TABS } from "./tabs";
 import { RequestSequencer } from "../shared/http";
-import { probeReadingIdentity } from "../shared/session";
+import { probeReadingIdentity, type ReadingSession } from "../shared/session";
 
 import "./reading.css";
 
@@ -95,6 +95,8 @@ function mountReadingPage(element: HTMLElement): void {
   // 探测完成前：只可能是访客集合。
   const tabs = shallowRef<ReadingTab[]>(VISITOR_TABS);
   const active = ref(resolveReadingTabKey(readTabFromLocation(), VISITOR_TABS));
+  // 会话结论：null（未探测完成）= 访客视图；探测完成后交给页面面板。
+  const session = shallowRef<ReadingSession | null>(null);
   const sequencer = new RequestSequencer();
 
   const select = (key: string) => {
@@ -114,11 +116,8 @@ function mountReadingPage(element: HTMLElement): void {
           "onUpdate:active": select,
         },
         {
-          default: () =>
-            h(StatePanel, {
-              variant: "empty",
-              title: "这里还没有公开的阅读记录",
-            }),
+          // 六个选项卡页面的路由与数据接线（t3）：面板只接收探测结果，不自己探测身份。
+          default: () => h(ReadingPanel, { active: active.value, session: session.value }),
         },
       ),
   }).mount(element);
@@ -130,13 +129,15 @@ function mountReadingPage(element: HTMLElement): void {
 
   const token = sequencer.begin(IDENTITY_KEY);
   probeReadingIdentity(token)
-    .then((session) => {
+    .then((probed) => {
       // 慢响应/已被取消：丢弃，不写界面也不换标签集合。
       if (!sequencer.isCurrent(IDENTITY_KEY, token)) {
         return;
       }
       sequencer.finish(IDENTITY_KEY, token);
-      if (session.identity !== "owner") {
+      // 身份结论交给页面面板（唯一身份来源；面板不得二次探测）。
+      session.value = probed;
+      if (probed.identity !== "owner") {
         return;
       }
       tabs.value = OWNER_TABS;
