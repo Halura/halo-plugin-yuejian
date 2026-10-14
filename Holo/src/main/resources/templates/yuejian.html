@@ -36,13 +36,13 @@
          该路径由 extensions/reading-assets.yaml 的 ReverseProxy 映射到 JAR 内 static/reading。 -->
     <link
       rel="stylesheet"
-      th:href="@{/plugins/plugin-yuejian/assets/reading/yuejian-reading.css}"
+      th:href="@{/plugins/plugin-yuejian/assets/reading/yuejian-reading.css(v=${pluginVersion})}"
     />
 
     <!-- 阅读前端入口：type=module 天然延迟执行，无需 defer。 -->
     <script
       type="module"
-      th:src="@{/plugins/plugin-yuejian/assets/reading/yuejian-reading.js}"
+      th:src="@{/plugins/plugin-yuejian/assets/reading/yuejian-reading.js(v=${pluginVersion})}"
     ></script>
   </th:block>
 
