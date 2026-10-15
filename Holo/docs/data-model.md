@@ -119,7 +119,7 @@ Scheme 的注册/注销由插件生命周期负责：`YuejianPlugin.start()` 调
 - 公开字段白名单（计划 §3.19）：`publicationId, sourceType, title, author, coverUrl, category,
   intro, publisher, publishedAt, sourceFetchedAt`；主人勾选后才增加 `readingState, progressPercent`。
   **不返回** `sourceSecret`、私人笔记数量、最后阅读时间、`sourceRef`、内部作业状态或未发布总量。
-- `WAIT_*`/`PUBLICATION_BLOCKED` 等发布状态机在 T08 实现；T02 只有模型与状态常量。
+- 发布状态机（`PUBLISHED`/`SUSPENDED`/`WITHDRAWN` 与 `PUBLICATION_BLOCKED`）已在 T07（Branch B03）完整实现并验收（DEC-019 明确无 `WAIT_*` 状态）。
 
 ### 3.6 `YuejianSyncRun`（同步记录）
 
@@ -146,8 +146,8 @@ Scheme 的注册/注销由插件生命周期负责：`YuejianPlugin.start()` 调
 - **单账号单主人**：`boundOwnerUsername` 首次写入后不允许更换；已绑定时再调用 bind 会被拒绝
   （`StateRepository.bindOwner`，返回 403 `OWNER_REQUIRED`）。
 - 该对象**绝不允许存 Key**：凭据只放 Halo `Secret`（T04）。
-- 幂等初始化（`YuejianInitializer`）：不存在才创建、未完成才标记、`schemaVersion` 已是当前值时不写库。
-  隔离实例实测：重启后 `metadata.version` 保持不变（2），主人绑定与条目数据保持。
+- 幂等初始化与迁移（`YuejianInitializer` / `YuejianMigrator`）：不存在才创建、未完成才标记、`schemaVersion` 已是当前值时不写库。
+  隔离实例实测：首次安装经 `REQUIRED → COMPLETED` 迁移后稳态 `metadata.version` 为 4，重启后保持不变（4），主人绑定与条目数据保持。
 
 ## 4. 配置与凭据（`ConfigMap` 白名单）
 
@@ -203,7 +203,7 @@ Scheme 的注册/注销由插件生命周期负责：`YuejianPlugin.start()` 调
 
 ## 6. 未实现 / 待验证（不要当成已完成）
 
-> **本节由 Branch B01（2026-10-09）按 T03—T07 的实际落盘情况逐条回填状态标注**：只改「状态标注」，
+> **本节由 Branch B10（2026-10-15，集中集成阶段）根据 B03—B09 实际落地验收情况回填更新**：只改「状态标注」，
 > **字段名、字段语义、ID 规则与 revision 口径一字未改**。标注含义：✅ 已落地（注明所属任务与证据等级）、
 > 🟡 部分落地、⬜ 仍未实现/未验证。
 
@@ -212,23 +212,23 @@ Scheme 的注册/注销由插件生命周期负责：`YuejianPlugin.start()` 调
   （`NotebooksSyncService`/`AnnotationSyncService`）、阅读统计同步（`StatsSyncService`），以及定时调度
   （`ScheduledSyncRunner`）、互斥（`SyncMutex`）与隐私先行门禁（`SourceVisibilityGate`）。
   原先写的「除验收脚本直接写原始 API 外，没有真实业务写入（书架同步、划线抓取、统计聚合都未实现）」**已过时**。
-  ⚠️ 证据等级不变：以上均为**本地模拟层**证据（单元测试 + 无凭据实例冒烟）；**真实微信读书账号的书架/划线/统计落库仍 NOT_RUN**。
+  ⚠️ 真实账号落库事实与环境边界：本地隔离测试实例（127.0.0.1:18090）已在 B09 经用户明确授权接入真实微信读书账号实跑验证，成功落库书架条目（实测 69 条 SHELF，终态 SUCCEEDED）；但生产环境部署、公网域名解析及外部博客真实可见性因缺少公网映射环境仍保持为 **NOT_RUN / BLOCKED**。
 - ✅ **`readingState` 判定已实现（T04）**：`sync/ReadingState.java`（优先级：`finishReading==1` 或有效 `progress==100` → `FINISHED`；
   有效 1—99 或明确已开始阅读 → `READING`；有效 0 且无已开始信号 → `NOT_STARTED`；其余（缺失/无效）→ `UNKNOWN`）。
 - ✅ **`periodKey` 具体格式已实现（T04）**：`sync/StatsPeriod.java#of` 产出 `%d-W%02d`（weekly）、`%04d-%02d`（monthly）、
   `%04d`（annually），`overall` 仍固定 `overall-current`（§3.4 原文不变）。
 - ✅ **章节缓存已实现（T04）**：`sync/ChapterCache.java` + `sync/BoundedTtlCache.java`（TTL 24h、单书上限 10 000 章、
   总上限 16 MiB、LRU 淘汰）。
-- 🟡 **发布状态机：代码已落盘，但未验收（T07）**：`publication/PublicationService.java`（515 行，`create`/`update`/`withdraw`
-  与 `PUBLICATION_BLOCKED`）、`publication/PublicProjection.java`（66 行）、`endpoint/PublicationOwnerEndpoint.java`（213 行）、
-  `endpoint/PublicationPublicEndpoint.java`（105 行）、`repository/PublicationRepository.java`（39 行）均已存在；
-  但 `scripts/halo-test-t07-acceptance.sh`（141 行 / 10961 B）**烟测未通过**、**无独立审查**、隔离验收未完成，
-  且 `docs/progress.md` 原先没有 T07 章节（已由 Branch B01 补录，见该文件「T07 公开发布与撤回（代码已落盘、未验收）」）。
-  **不得据此认为发布链路可用**。
-- ⬜ **迁移仍未实现**：`migrationState` 只有初值；升级迁移与幂等迁移脚本未实现（T09/T10）。
-- 🟡 **凭据**：`Secret` 的**读**路径与 `secretConfigured` 真实校验已在 T19 落地（§5 有实测四态）；
-  控制台**写入/轮换** Secret **仍未实现**（全工程无 `client.create(Secret)`/`client.update(Secret)` 调用点），
-  真实微信读书账号的连通性验证仍未做（仍 BLOCKED）。
-- ⬜ **生产环境与真实微信读书账号仍未接入**，公开可见性规则未在真实博客验证。
+- ✅ **发布状态机已落地并验收（T07，Branch B03）**：`publication/PublicationService.java`（`create`/`update`/`withdraw`
+  与 `PUBLICATION_BLOCKED`）、`publication/PublicProjection.java`、`endpoint/PublicationOwnerEndpoint.java`、
+  `endpoint/PublicationPublicEndpoint.java` 均已完成并在隔离实例上通过 `scripts/halo-test-t07-acceptance.sh`（36 项断言全绿）
+  与独立安全审查（DEC-019 明确无 `WAIT_*` 状态）。
+- ✅ **迁移状态机与备份已落地（T10，Branch B07）**：`migration/YuejianMigrator.java` 实现 `migrationState`
+  （`REQUIRED → COMPLETED`）流转与幂等升级；`backup/BackupService.java` 实现备份数据包导出、七模型安全补缺恢复
+  与状态查询（`ConsoleEndpoint` 3 条备份端点），通过单测与隔离实例验证。
+- ✅ **控制台代建/轮换凭据已落地（T16，Branch B08）**：`endpoint/CredentialEndpoint.java` 实现
+  `POST /apis/console.api.yuejian.tuchuan.xyz/v1alpha1/credential-secret`，插件代建/轮换固定名 `yuejian-weread` 的
+  Halo Secret 并自动关联配置（保住 `yuejian-` 前缀规则且不泄露 Key），经真实浏览器与实例端到端验证。
+- 🟡 **真实账号与生产/公网环境边界区分**：隔离实例（127.0.0.1:18090）已获授权执行真实微信读书账号同步验证（成功同步并落库 69 条真实书架数据）；但**生产环境、公网域名解析及外部博客真实可见性**因缺少公网映射与生产环境，仍保持为 **NOT_RUN / BLOCKED**，不得误宣称生产完成。
 - 🟡 **索引行为**：仍只验证了「Schema 注册成功 + 启动日志建索引」；`query/`（T06）的排序与分页是**内存排序 + 切片**
   （`ShelfQueryService` 用 `Comparator` + `safeSlice`），**未验证**索引驱动的真实查询性能与 `SortableRequest` 排序分页。

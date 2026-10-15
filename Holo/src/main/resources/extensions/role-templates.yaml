@@ -3,16 +3,23 @@ kind: Role
 metadata:
   # 阅间的最小权限角色模板。
   #
+  # 产品决策 B（DEC-029）与主人身份约束：
+  #   * 阅间当前定位为个人独立博客的专属阅读档案（DEC-011 单账号单主人）。
+  #   * 依据用户明确裁决的产品决策 B，阅间主人账号必须为 Halo 超级管理员（Super Admin）。
+  #   * 超管在 Halo 中天然具备完整 RBAC 权限，直接绕过插件角色模板的第一层过滤；
+  #     第二层由 OwnerGuard 收口：严格校验登录 username 必须等于 boundOwnerUsername（不接受请求参数篡改）。
+  #   * 本角色模板保留作为历史基线与非超管参考模板，因未包含 uc 组 Query 读端点与 backups，
+  #     当前版本不支持独立赋予非超管账号使用；未来若放宽定位需按 C1 补全规则。
+  #
   # 设计约束（DEVELOPMENT_PLAN.md §T02「不能把 authenticated 全部授予主人权限」）：
   #   * 本模板【故意不】带 rbac.authorization.halo.run/aggregate-to-authenticated（或 -anonymous）标签，
-  #     即不会自动授予任何登录用户；只有超级管理员或显式绑定本角色的账号能通过第一层 RBAC。
-  #   * 第二层由 OwnerGuard 收口：登录 username 必须等于已绑定的主人，且不接受请求里的 owner 参数。
+  #     即不会自动授予任何登录用户。
   #   * 七模型的原始 group（yuejian.tuchuan.xyz）在本文件里【没有任何规则】，
   #     于是匿名与普通用户对原始 CRUD 一律被 Halo RBAC 拒绝，只有超级管理员例外；
   #     插件自身也从不把自己的模型聚合给 anonymous / authenticated。
   #
   # 维护须知：verb 由 RequestInfoFactory 按 HTTP 方法映射（GET→list/get、PUT→update、POST→create…），
-  # 且无 name 的 GET 记为 list。新增 C/O 端点时必须同步补充下面的规则。
+  # 且无 name 的 GET 记为 list。
   name: plugin-yuejian-role-owner
   labels:
     halo.run/role-template: "true"

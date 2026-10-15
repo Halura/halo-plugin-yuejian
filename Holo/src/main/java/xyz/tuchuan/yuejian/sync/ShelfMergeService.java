@@ -39,9 +39,16 @@ public class ShelfMergeService {
     static final Set<String> PRIVACY_FIELDS =
         Set.of("inShelf", "sourceSecret", "privacyCheckedAt");
 
-    /** 第 2 阶段字段：非隐私基础字段。 */
+    /**
+     * 第 2 阶段字段：非隐私基础字段。
+     *
+     * <p><strong>不含 {@code fetchedAt}</strong>：书架同步只刷新书架元数据，不抓取条目详情/进度，
+     * 因此不得把 {@code fetchedAt} 写成 {@code now}——否则 {@link ProgressRefreshService}
+     * 的 24 小时新鲜度判断会误判为「刚抓过」而跳过进度刷新。{@code fetchedAt} 由真正抓取
+     * 数据的组件自己更新（DETAIL/PROGRESS/NOTEBOOKS）。
+     */
     static final Set<String> BASE_FIELDS = Set.of("sourceType", "sourceId", "title", "author",
-        "coverUrl", "category", "intro", "fetchedAt", "lastSeenRun", "readUpdatedAt");
+        "coverUrl", "category", "intro", "lastSeenRun", "readUpdatedAt");
 
     private final EntryRepository entries;
 
@@ -67,7 +74,7 @@ public class ShelfMergeService {
         return writeAll(items, item -> entries.mergeFromShelfSync(item.entryId(),
                 privacyPatch(item, now), PRIVACY_FIELDS), failed, firstError)
             .thenMany(writeAll(items, item -> entries.mergeFromShelfSync(item.entryId(),
-                basePatch(item, runId, now), BASE_FIELDS), failed, firstError))
+                basePatch(item, runId), BASE_FIELDS), failed, firstError))
             .then(Mono.fromSupplier(() -> new ShelfMergeResult(failed.get() == 0, items.size(),
                 failed.get(), items.size(), List.copyOf(items), firstError.get())));
     }
@@ -134,10 +141,8 @@ public class ShelfMergeService {
         return patch;
     }
 
-    private static YuejianEntry.YuejianEntrySpec basePatch(ShelfItem item, String runId,
-        Instant now) {
+    private static YuejianEntry.YuejianEntrySpec basePatch(ShelfItem item, String runId) {
         YuejianEntry.YuejianEntrySpec patch = item.baseSpec();
-        patch.setFetchedAt(now);
         patch.setLastSeenRun(runId);
         if (item.readUpdateTime() != null) {
             patch.setReadUpdatedAt(Instant.ofEpochSecond(item.readUpdateTime()));

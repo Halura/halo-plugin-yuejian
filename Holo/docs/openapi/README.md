@@ -106,7 +106,8 @@ components:
 
 | 文件 | 状态 |
 |---|---|
-| `README.md` | 本说明（B02 建立） |
-| `branch-*.yaml` | **暂无**。B02 自身在主冻结期直接更新主干（Phase 0 串行、无并行争用），未产生切片；B03 起的新增/修改接口一律走本目录。 |
+| `README.md` | 本说明（B02 建立，B10 更新） |
+| `branch-03.yaml` | B03 T07 公开发布与撤回契约切片（6 条路径，已在 B10 并入主干） |
+| `branch-07.yaml` | B07 T10 备份与生命周期契约切片（3 条路径，已在 B10 并入主干） |
 
-> B02 的就地建分支例外：Phase 0 串行执行、无并行 Branch 争用 git 索引，且交付物必须落在项目目录内，故未新建 `git worktree`（BRANCH_PLAN M1 的例外，理由见 `docs/project/handoffs/branch-02.md`）。
+> B10 集成说明：`branch-03.yaml`（6 路径/7 操作/3 schema）与 `branch-07.yaml`（3 路径/3 操作/14 schema）已在 B10 主干集成阶段正式合并入 `docs/openapi.yaml`，并同步补全了 B08 控制台凭据代建端点（`POST C/credential-secret`）。合并后主干覆盖 31 条 path、36 条 operation（35 条真实路由 + 1 条占位）、58 个 schema。切片文件保留在档作为 M2 审计追踪。

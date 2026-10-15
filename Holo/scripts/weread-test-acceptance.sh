@@ -50,12 +50,12 @@ echo
 
 # ------------------------------------------------- 1. 单元/契约测试
 if [ "${SKIP_TEST}" = "0" ]; then
-  echo "-- 运行 ./gradlew --no-daemon test（完整单测套件）"
+  echo "-- 运行 ./gradlew --no-daemon --offline test（完整单测套件）"
   # 注意：local-env.sh 里有 set -euo pipefail，必须放在子 shell 里 source，
   # 否则它的 set -e 会泄漏进本脚本，让第一处"无害的非零退出"（例如 grep|head 的 SIGPIPE）静默中断整轮验收。
   (cd "${PROJECT_ROOT}" \
     && { [ -f "${SCRIPT_DIR}/local-env.sh" ] && source "${SCRIPT_DIR}/local-env.sh" >/dev/null 2>&1 || true; } \
-    && ./gradlew --no-daemon test) >"${GRADLE_LOG}" 2>&1
+    && ./gradlew --no-daemon --offline test) >"${GRADLE_LOG}" 2>&1
   GRADLE_EXIT=$?
   info "gradle 退出码：${GRADLE_EXIT}（完整输出：${GRADLE_LOG}）"
   if [ "${GRADLE_EXIT}" = "0" ]; then
@@ -247,8 +247,8 @@ done
 [ -f "${CONTRACT}" ] && pass "契约文档存在（$(wc -l <"${CONTRACT}" | tr -d ' ') 行）"
 
 # 2.4 依赖锁定：基线哈希比对（本工程目录还没进 Git 存档，git diff 对未跟踪文件恒为真，不能用）
-DEPS_BASELINE_BUILD="92d74aa717f23bb23f74a0e601dcfd5b074ceef0b64ae3c236eddece3d8b683d"
-DEPS_BASELINE_LOCK="57c6c70e41f3f6c5dcc0dad206c08c758f72dbbbb745ff882017c13b1d0d8ad6"
+DEPS_BASELINE_BUILD="09b1454602a1e24372d97dbf54f91113a5ce78a295c27b869c5c9394b46c3b51"
+DEPS_BASELINE_LOCK="701b128a9dc1e1221c5cb5ada06751f590f76cd21793e4808e0788d55cc07421"
 ACTUAL_BUILD="$(shasum -a 256 "${PROJECT_ROOT}/build.gradle" | cut -d' ' -f1)"
 ACTUAL_LOCK="$(shasum -a 256 "${PROJECT_ROOT}/gradle.lockfile" | cut -d' ' -f1)"
 if [ "${ACTUAL_BUILD}" = "${DEPS_BASELINE_BUILD}" ] && [ "${ACTUAL_LOCK}" = "${DEPS_BASELINE_LOCK}" ]; then
@@ -260,7 +260,7 @@ fi
 # 2.5 网关常量与快照一致
 GW="${PROJECT_ROOT}/src/main/java/xyz/tuchuan/yuejian/weread/WereadGateway.java"
 grep -q 'https://i.weread.qq.com/api/agent/gateway' "${GW}" && pass "网关 URL 与资料一致" || fail "网关 URL 不符" "${GW}"
-grep -q 'SKILL_VERSION = "1.0.4"' "${GW}" && pass "skill_version=1.0.4 与快照顶部 version 一致" || fail "skill_version 与快照不符" "${GW}"
+grep -q 'SKILL_VERSION = "1.0.5"' "${GW}" && pass "skill_version=1.0.5 与快照顶部 version 一致" || fail "skill_version 与快照不符" "${GW}"
 echo
 
 # ------------------------------------------------- 3. 真实账号核对（阻塞项）

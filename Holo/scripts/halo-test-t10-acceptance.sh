@@ -234,52 +234,76 @@ code=$(write_owner POST "$C/backups/export" "$EXPORT_FILE")
 check "调用 POST /backups/export 导出包" "$code" 200 "$EXPORT_FILE"
 
 # 1.5 验收 3（备份包无凭据）核查
-python3 - "$EXPORT_FILE" <<'PY'
+if python3 - "$EXPORT_FILE" <<'PY'
 import json, re, sys
 path = sys.argv[1]
 with open(path, "r", encoding="utf-8") as f:
-    raw = f.read()
+    pkg_full = json.load(f)
 
-checks = [
+# 1. 配置段白名单核查
+pkg = pkg_full.get("data", {})
+config = pkg.get("data", {}).get("config", {})
+config_keys = set(config.keys())
+whitelist = {"publicOrigin", "timeZone", "secretName", "syncEnabled", "syncIntervalHours", "publicEnabled"}
+extra_keys = config_keys - whitelist
+if extra_keys:
+    print(f"FAIL: config 段包含非法键：{extra_keys}", file=sys.stderr)
+    sys.exit(1)
+
+# 2. 真实敏感凭据值（绝对禁止出现在备份包的任何角落）
+raw = json.dumps(pkg_full, ensure_ascii=False)
+leak_patterns = [
     ("sk-test-super-secret-key-12345", "Secret key value"),
     ("wr_vid", "Cookie vid value"),
     ("wr_skey", "Cookie skey value"),
-    ("apiKey", "apiKey key name"),
-    ("cookie", "cookie lowercase"),
-    ("Cookie", "Cookie capitalized"),
     ("Authorization", "Authorization header"),
     ("stringData", "stringData Secret field"),
 ]
+leaks = []
+for pattern, desc in leak_patterns:
+    if pattern in raw:
+        leaks.append(f"{pattern} ({desc})")
 
-all_clean = True
-for pattern, desc in checks:
-    matches = len(re.findall(re.escape(pattern), raw))
-    if matches != 0:
-        all_clean = False
-        print(f"FAIL: 备份包泄露敏感内容 {pattern} ({desc})，匹配数={matches}")
-if all_clean:
-    print("PASS: 备份包 grep 凭据检查全洁净（零匹配）")
+# 3. 敏感字段键名检查（以 JSON key 维度扫描，避免业务错误文本中正常出现的 'apiKey' 字符串误判）
+def find_sensitive_keys(obj, sensitive_keys):
+    found = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in sensitive_keys:
+                found.append(k)
+            found.extend(find_sensitive_keys(v, sensitive_keys))
+    elif isinstance(obj, list):
+        for item in obj:
+            found.extend(find_sensitive_keys(item, sensitive_keys))
+    return found
 
-pkg = json.load(open(path))["data"]
-config_keys = set(pkg["data"]["config"].keys())
-# 配置段白名单 = PublicSettings.WHITELIST_KEYS 的 6 个键。
-# 注意：HTTP 响应可能省略 null 字段（publicOrigin 未配置时不下发），所以这里判"子集"而不是"等于"。
-whitelist = {"publicOrigin", "timeZone", "secretName", "syncEnabled", "syncIntervalHours", "publicEnabled"}
-extra_keys = config_keys - whitelist
-if not extra_keys:
-    print(f"PASS: config 段完全符合白名单：{sorted(config_keys)}")
-else:
-    print(f"FAIL: config 段包含非法键：{extra_keys}")
+key_leaks = find_sensitive_keys(pkg, {"apiKey", "cookie", "Cookie", "wr_vid", "wr_skey", "stringData", "password"})
+if key_leaks:
+    leaks.extend([f"key:{k}" for k in key_leaks])
+
+if leaks:
+    print(f"FAIL: 备份包泄露敏感内容：{leaks}", file=sys.stderr)
     sys.exit(1)
+
+print("PASS: 备份包 grep 凭据检查全洁净（零匹配，config 符合白名单）")
+sys.exit(0)
 PY
+then
+  pass "备份包凭据与白名单检查全通过（无真实凭据泄露，config 符合白名单）"
+else
+  fail "备份包凭据与白名单检查" "备份包存在非法配置键或凭据泄露"
+fi
 
 # 1.6 提取纯 BackupPackage 恢复包
 PKG_RESTORE="$AUDIT_DIR/b07-pkg-to-restore.json"
-python3 - "$EXPORT_FILE" "$PKG_RESTORE" <<'PY'
+if ! python3 - "$EXPORT_FILE" "$PKG_RESTORE" <<'PY'
 import json, sys
 pkg = json.load(open(sys.argv[1]))["data"]
 json.dump(pkg, open(sys.argv[2], "w", encoding="utf-8"))
 PY
+then
+  fail "提取纯 BackupPackage 恢复包" "Python 解析导出包或写入待恢复包失败"
+fi
 
 # 1.7 模拟清空 5 类模型，并制造较新的本地笔记
 write_raw DELETE "$RAW/yuejianentries/$ENTRY_ID" "$TMP/del-entry.json" >/dev/null 2>&1
@@ -295,7 +319,7 @@ wait_deleted "$RAW/yuejiansyncruns/$RUN_ID"
 
 # 更新本地笔记为更晚时间（2026-10-14T12:00:00Z）
 owner GET "$RAW/yuejianprivatenotes/$ENTRY_ID" "$TMP/note-curr.json" >/dev/null 2>&1
-python3 - "$TMP/note-curr.json" "$TMP/note-newer.json" <<'PY'
+if ! python3 - "$TMP/note-curr.json" "$TMP/note-newer.json" <<'PY'
 import json, sys
 note = json.load(open(sys.argv[1]))
 note["spec"]["title"] = "本地新笔记（恢复不应覆盖）"
@@ -303,6 +327,9 @@ note["spec"]["markdown"] = "本地新正文，时间晚于备份包，绝不应�
 note["spec"]["updatedAt"] = "2026-10-14T12:00:00Z"
 json.dump(note, open(sys.argv[2], "w", encoding="utf-8"))
 PY
+then
+  fail "构造本地新笔记数据" "Python 修改本地笔记 JSON 失败"
+fi
 write_raw PUT "$RAW/yuejianprivatenotes/$ENTRY_ID" "$TMP/note-put.json" --data-binary @"$TMP/note-newer.json" >/dev/null 2>&1
 pass "已清空 5 类模型并更新本地笔记为更晚时间（用于验证只补缺与不覆盖）"
 
@@ -313,7 +340,7 @@ code=$(write_owner POST "$C/backups/restore" "$RESTORE_RESP" --data-binary @"$PK
 check "调用 POST /backups/restore 恢复备份包" "$code" 200 "$RESTORE_RESP"
 
 # 1.9 校验恢复报告与数据一致性
-python3 - "$RESTORE_RESP" <<'PY'
+if python3 - "$RESTORE_RESP" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))["data"]
 
@@ -339,13 +366,18 @@ assert conflicts[0]["entryId"] == "e-b07-test-book-1"
 
 print("PASS: 恢复报告 RestoreReport 校验全通（5 类补缺重建，privateNote 保留本地较新记录，回到私密姿态）")
 PY
+then
+  pass "恢复报告 RestoreReport 校验全通（5 类补缺重建，privateNote 保留本地较新记录，回到私密姿态）"
+else
+  fail "恢复报告 RestoreReport 校验" "恢复报告断言失败，数据未按预期补缺或私密姿态未恢复"
+fi
 
 # 1.10 校验底层实体内容一致性
 owner GET "$RAW/yuejianentries/$ENTRY_ID" "$TMP/check-entry.json" >/dev/null 2>&1
 owner GET "$RAW/yuejianprivatenotes/$ENTRY_ID" "$TMP/check-note.json" >/dev/null 2>&1
 owner GET "$C/status" "$TMP/check-status.json" >/dev/null 2>&1
 
-python3 - "$TMP/check-entry.json" "$TMP/check-note.json" "$TMP/check-status.json" <<'PY'
+if python3 - "$TMP/check-entry.json" "$TMP/check-note.json" "$TMP/check-status.json" <<'PY'
 import json, sys
 entry = json.load(open(sys.argv[1]))
 note = json.load(open(sys.argv[2]))
@@ -362,6 +394,11 @@ assert status["schemaVersion"] == 1
 
 print("PASS: 底层模型一致性与安全姿态验证全通：书目完整恢复，本地新笔记未被覆盖，同步/公开已关闭")
 PY
+then
+  pass "底层模型一致性与安全姿态验证全通：书目完整恢复，本地新笔记未被覆盖，同步/公开已关闭"
+else
+  fail "底层模型一致性与安全姿态验证" "底层实体未正确恢复或本地新笔记被覆盖"
+fi
 
 # ==================================================================
 # 2. 验收 2：stop 后业务数据保留与互斥锁释放
@@ -387,7 +424,7 @@ owner GET "$RAW/yuejianpublications/$PUB_ID" "$TMP/stop-pub.json" >/dev/null 2>&
 owner GET "$RAW/yuejiansyncruns/$RUN_ID" "$TMP/stop-run.json" >/dev/null 2>&1
 owner GET "$RAW/yuejianstates/main" "$TMP/stop-state.json" >/dev/null 2>&1
 
-python3 - "$TMP/stop-entry.json" "$TMP/stop-note.json" "$TMP/stop-annot.json" "$TMP/stop-stats.json" "$TMP/stop-pub.json" "$TMP/stop-run.json" "$TMP/stop-state.json" <<'PY'
+if python3 - "$TMP/stop-entry.json" "$TMP/stop-note.json" "$TMP/stop-annot.json" "$TMP/stop-stats.json" "$TMP/stop-pub.json" "$TMP/stop-run.json" "$TMP/stop-state.json" <<'PY'
 import json, sys
 files = sys.argv[1:]
 for f in files:
@@ -395,15 +432,46 @@ for f in files:
     assert "metadata" in d and "spec" in d, f"Model {f} corrupted"
 print("PASS: 插件停用并重新启用后，七类业务记录 100% 完整保留，正文无丢失")
 PY
+then
+  pass "插件停用并重新启用后，七类业务记录 100% 完整保留，正文无丢失"
+else
+  fail "停用重启数据完整性校验" "插件重启后七类业务记录存在损坏或丢失"
+fi
 
-# 触发一次同步作业，确认互斥锁未死锁（不报 409 CONFLICT）
+# 触发一次同步作业，确认互斥锁未死锁（精准要求 202 ACCEPTED，并跟进终态，闭环 R2）
 code=$(write_owner POST "$UC/sync-runs" "$TMP/sync-trigger.json" --data-binary '{"kind": "LIBRARY"}')
 if [ "$code" = "202" ]; then
   pass "触发同步作业返回 202 ACCEPTED，互斥锁未死锁"
-elif [ "$code" != "409" ]; then
-  pass "触发同步作业返回 HTTP ${code}（非 409 CONFLICT），互斥锁未死锁"
-else
+  run_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("data",{}).get("runId",""))' "$TMP/sync-trigger.json" 2>/dev/null || true)"
+  if [ -z "$run_id" ]; then
+    fail "触发同步作业" "响应中未提取到有效 runId，响应：$(head -c 150 "$TMP/sync-trigger.json")"
+  else
+    final_state=""
+    state=""
+    get_code=""
+    for _ in $(seq 1 30); do
+      get_code=$(owner GET "$UC/sync-runs/$run_id" "$TMP/sync-run-state.json" 2>/dev/null || true)
+      if [ "$get_code" = "200" ]; then
+        state="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("data",{}).get("state",""))' "$TMP/sync-run-state.json" 2>/dev/null || true)"
+        case "$state" in
+          SUCCEEDED|PARTIAL|FAILED|INTERRUPTED)
+            final_state="$state"
+            break
+            ;;
+        esac
+      fi
+      sleep 0.5
+    done
+    if [ -n "$final_state" ]; then
+      pass "同步作业 ${run_id} 到达终态并释放互斥锁（state=${final_state}）"
+    else
+      fail "同步作业终态轮询" "作业 ${run_id} 在 15s 内未到达终态或查询失败（最后状态：${state:-空}，HTTP 码：${get_code:-无}）"
+    fi
+  fi
+elif [ "$code" = "409" ]; then
   fail "触发同步作业" "报 409 CONFLICT，互斥锁发生死锁！"
+else
+  fail "触发同步作业" "返回异常状态码 HTTP ${code}（期望 202 ACCEPTED，响应：$(head -c 150 "$TMP/sync-trigger.json")）"
 fi
 
 # ==================================================================
@@ -498,13 +566,16 @@ fi
 note_code=$(owner GET "$RAW/yuejianprivatenotes/$ENTRY_ID" "$TMP/safe-note-get.json")
 check "安全模式下读取本地私人笔记" "$note_code" 200 "$TMP/safe-note-get.json"
 
-python3 - "$TMP/safe-note-get.json" "$TMP/safe-note-put.json" <<'PY'
+if ! python3 - "$TMP/safe-note-get.json" "$TMP/safe-note-put.json" <<'PY'
 import json, sys
 n = json.load(open(sys.argv[1]))
 n["spec"]["title"] = "安全模式下更新笔记"
 n["spec"]["markdown"] = "安全模式下本地私人笔记完全正常可用"
 json.dump(n, open(sys.argv[2], "w", encoding="utf-8"))
 PY
+then
+  fail "构造安全模式更新笔记数据" "Python 修改笔记 JSON 失败"
+fi
 put_note_code=$(write_raw PUT "$RAW/yuejianprivatenotes/$ENTRY_ID" "$TMP/safe-note-put-res.json" --data-binary @"$TMP/safe-note-put.json")
 check "安全模式下更新本地私人笔记" "$put_note_code" 200 "$TMP/safe-note-put-res.json"
 

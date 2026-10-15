@@ -199,14 +199,32 @@
 - **决策**：启用 `dependencyLocking { lockAllConfigurations() }`，`gradle.lockfile` 254 条；新增依赖必须同步更新锁文件。
 - **原因**：构建可复现是本地验收可信的前提。
 
-### DEC-028：幽灵路由 `GET /sync-runs` 的处理（B02 裁定：保留并标注「计划中·尚未实现」）
+### DEC-028：幽灵路由 `GET /sync-runs` 的处理（B02 裁定保留占位 → B04 终裁维持占位）
 
-- **状态**：已确定（B02 裁定，2026-10-10）
+- **状态**：已确定（B02 裁定 2026-10-10；**B04 终裁 2026-10-12：维持占位**）
 - **背景**：`docs/openapi.yaml` 原先在 `/apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/sync-runs` 下声明了 `get`（summary「查询同步作业状态（T04）」），但实现无此路由。实测：`grep -n "\.POST\|\.GET" src/main/java/xyz/tuchuan/yuejian/endpoint/SyncRunsEndpoint.java` 只返回 `:64 .POST("/sync-runs", this::create)` 与 `:65 .GET("/sync-runs/{runId}", this::get)`；handler 分别在 `:69`（create）与 `:84`（get）。
 - **决策**：在「(a) 删除该 operation」与「(b) 保留但标注计划中·未实现」之间选 **(b)**：保留该 operation，summary 与 description 明确「计划中·尚未实现（占位）」，responses 仅写占位说明，并注明按 runId 查询应用 `GET /sync-runs/{runId}`。
 - **原因**：避免**无声删除**已发布的公开契约路径；同时用明确标注阻止调用方把它当可用端点。
 - **影响**：`docs/openapi.yaml` 计数为 `paths=27 ops=32`（= 31 条真实路由 + 1 条占位）；**核对 31 条真实路由时必须排除这条 get**。
 - **实施归属 / owner / 时点**：owner = **B04**（T04 收尾）；时点 = **B04 启动前**给出「补实现 or 删除」的最终结论并回写本文件。
+- **B04 终裁（2026-10-12，Branch `feat/b04-t04-t06-debt`）**：**维持占位** —— 既不实现 `GET /sync-runs` 列表端点，也不删除该 operation，代码零改动。
+  - **依据**：(1) 无当前消费方——`grep -rn "sync-runs" ui/src` 命中 **0**；(2) B04 范围是 T04/T06 技术债与契约对齐，新增只读列表端点属功能扩展、超出本 Branch；(3) 删除已发布占位会重新引入 B02 当初要规避的「无声删除」。
+  - **复核**：`grep -n "\.POST\|\.GET" src/main/java/xyz/tuchuan/yuejian/endpoint/SyncRunsEndpoint.java` → 仍只有 `:68 .POST("/sync-runs", this::create)` 与 `:69 .GET("/sync-runs/{runId}", this::get)`（行号相对 B02 因日志改动 +4，路由集合未变）。
+  - **重开条件**（任一满足即重新裁定）：前端出现作业列表需求；或 B10 集中整合要求收敛/删除该占位。
+  - **未同步项（B04 有意不改）**：`docs/openapi.yaml:268-272` 与 `docs/contract-freeze.md:99,247` 仍写「owner = B04；时点 = B04 启动前给出结论」的溯源注记。该说明不改变行为契约（占位照旧保留），且 `docs/openapi.yaml` 属 B02 冻结主干、变更须走 M2 切片由 B10 合并，故本 Branch 不动，登记待同步。
+
+### DEC-029：阅间主人账号角色定位（产品决策 B：主人必须为超管 Super Admin）
+
+- **状态**：已确定（用户裁决 2026-10-15，Branch B09/B10，闭环 F01）
+- **背景**：在 B09 验收审查（t4 / reviewer1）中核对发现，`extensions/role-templates.yaml:14-15, 23-48` 中 `plugin-yuejian-role-owner` 角色模板存在客观授权遗漏：未包含 uc 组 9 条 Query 读接口、`private-notes`/`sync-runs`/`catalog-entries` 以及 `console/backups`。若站点管理员为普通用户账号赋予该角色作为阅间主人，将因 Halo 第一层 RBAC 拦截导致主页与笔记读写 403（F01）。
+- **决策**：经用户明确裁决，采纳**产品决策 B**：
+  1. **产品定位**：阅间当前定位为个人独立博客的专属阅读档案，遵循「单账号、单微信读书账号、单主人、绑定不可更换（DEC-011）」原则；
+  2. **主人角色约束**：**明确阅间主人账号必须是 Halo 超级管理员（Super Admin）**；
+  3. **授权生效机制**：超级管理员在 Halo 中天然拥有全量 RBAC 权限，直接绕过插件角色模板的第一层规则过滤；第二层由插件自身的 `OwnerGuard` 严格校验登录名是否等于已绑定的 `boundOwnerUsername`（恒定时间比对，不接受请求参数篡改）。因此在主人为超管的前提下，该授权缺口不构成当前产品实际可用性阻断；
+  4. **演进边界**：当前阶段不扩大修改 `role-templates.yaml` 规则，仅在模板注释与项目文档对齐口径。若未来产品定位放宽为「支持非超管独立博主账号使用阅间」，届时须提独立方案补齐 `role-templates.yaml` 的完整规则并在干净实例上独立验证。
+- **影响**：
+  - 生产部署前置条件：必须保证阅间绑定的主人账号拥有 Halo 超级管理员角色（Super Admin）。
+  - 文档口径：`DECISIONS.md` 补全登记，`extensions/role-templates.yaml` 注释对齐，`runbook.md` 与 `PROJECT_STATE.md` 注明该前置约束。
 
 ---
 

@@ -13,8 +13,10 @@ Holo/.local/
 # --- 项目构建产物（保留 Gradle Wrapper 与依赖锁文件） ---
 Holo/build/
 Holo/.gradle/
+Holo/.gradle-home/
 build/
 .gradle/
+.gradle-home/
 Holo/ui/node_modules/
 node_modules/
 

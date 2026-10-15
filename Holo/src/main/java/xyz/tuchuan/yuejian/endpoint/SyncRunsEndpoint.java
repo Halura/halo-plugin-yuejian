@@ -5,6 +5,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -39,6 +41,8 @@ import xyz.tuchuan.yuejian.sync.SyncRunService;
  */
 @Component
 public class SyncRunsEndpoint implements CustomEndpoint {
+
+    private static final Logger log = LoggerFactory.getLogger(SyncRunsEndpoint.class);
 
     /** 作业请求体允许的字段（其余一律拒绝，与 Console settings 同风格）。 */
     private static final Set<String> ALLOWED_KEYS = Set.of("kind", "entryId", "components");
@@ -125,8 +129,29 @@ public class SyncRunsEndpoint implements CustomEndpoint {
                 return Mono.error(YuejianApiException.validationFailed(
                     "不支持的同步类型：" + kind + "（只允许 LIBRARY 或 BOOK）"));
             }
+            warnIgnoredLibraryFields(body);
             return Mono.just(SyncRunService.Request.library(YuejianSyncRun.TRIGGER_MANUAL));
         });
+    }
+
+    /**
+     * {@code kind=LIBRARY} 时 {@code entryId}/{@code components} 被忽略：留一条明确告警。
+     *
+     * <p>契约（{@code docs/openapi.yaml}、DECISIONS Q6）规定 LIBRARY 不校验、也不报错这两个字段，
+     * 因此这里<strong>只记日志、不改变响应</strong>——静默忽略容易被调用方误读为「已按组件过滤」。
+     * 仅当字段确实带了非 null 值时才告警（客户端显式传 null 不算误用）。
+     */
+    private static void warnIgnoredLibraryFields(Map<String, Object> body) {
+        List<String> ignored = new ArrayList<>();
+        for (String key : List.of("entryId", "components")) {
+            if (body.get(key) != null) {
+                ignored.add(key);
+            }
+        }
+        if (!ignored.isEmpty()) {
+            log.warn("kind=LIBRARY 不接受 {}，本次已忽略（不校验、不报错）；需要按组件同步请改用 kind=BOOK",
+                String.join("、", ignored));
+        }
     }
 
     private static String requireString(Map<String, Object> body, String key) {

@@ -190,15 +190,6 @@ public class PageTokenService {
         return mac.doFinal(encoded.getBytes(StandardCharsets.UTF_8));
     }
 
-    private static byte[] hmacKey(String secret) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return digest.digest(("yuejian-page-token:" + secret).getBytes(StandardCharsets.UTF_8));
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException("SHA-256 unavailable", impossible);
-        }
-    }
-
     /** 最小 JSON 转义（owner/kind/hash/cursor 都来自受控输入，仍防御引号与反斜杠）。 */
     private static String esc(String value) {
         if (value == null) {

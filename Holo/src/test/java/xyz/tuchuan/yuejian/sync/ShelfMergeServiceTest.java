@@ -23,6 +23,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import xyz.tuchuan.yuejian.model.YuejianEntry;
 import xyz.tuchuan.yuejian.repository.EntryRepository;
+import xyz.tuchuan.yuejian.support.FieldMerge;
 import xyz.tuchuan.yuejian.support.StableIds;
 import xyz.tuchuan.yuejian.weread.dto.ShelfSnapshot;
 import run.halo.app.extension.Metadata;
@@ -117,7 +118,7 @@ class ShelfMergeServiceTest {
     }
 
     @Test
-    @DisplayName("基础补丁：title/author/cover + fetchedAt/lastSeenRun；私密与否不进基础阶段")
+    @DisplayName("基础补丁：title/author/cover + lastSeenRun，且不写 fetchedAt；私密与否不进基础阶段")
     void basePatchContent() {
         service.merge(snapshot14(), "run-base", NOW).block();
 
@@ -128,12 +129,45 @@ class ShelfMergeServiceTest {
         List<YuejianEntry.YuejianEntrySpec> second = patches.getAllValues().subList(14, 28);
         for (YuejianEntry.YuejianEntrySpec patch : second) {
             assertThat(patch.getTitle()).isNotBlank();
-            assertThat(patch.getFetchedAt()).isEqualTo(NOW);
+            assertThat(patch.getFetchedAt()).as("Q5：书架阶段绝不写 fetchedAt").isNull();
             assertThat(patch.getLastSeenRun()).isEqualTo("run-base");
             assertThat(patch.getInShelf()).as("基础阶段不写隐私字段").isNull();
             assertThat(patch.getPrivacyCheckedAt()).isNull();
             assertThat(patch.getSourceSecret()).isNull();
         }
+    }
+
+    @Test
+    @DisplayName("Q5：书架同步不刷新 fetchedAt，故过期进度仍被判为需要刷新（不被跳过）")
+    void shelfSyncKeepsStaleProgressRefreshable() {
+        Instant staleFetchedAt = Instant.parse("2026-10-07T23:00:00Z"); // NOW 前 25h > 24h
+        YuejianEntry.YuejianEntrySpec entry = new YuejianEntry.YuejianEntrySpec();
+        entry.setSourceType(ShelfItem.TYPE_BOOK);
+        entry.setSourceId("wxb001");
+        entry.setProgressPercent(50);
+        entry.setFetchedAt(staleFetchedAt);
+        assertThat(ProgressRefreshService.needsRefresh(entry, NOW))
+            .as("前置：该条目进度已过期").isTrue();
+
+        service.merge(snapshot14(), "run-stale", NOW).block();
+
+        ArgumentCaptor<YuejianEntry.YuejianEntrySpec> patches =
+            ArgumentCaptor.forClass(YuejianEntry.YuejianEntrySpec.class);
+        verify(entries, times(28)).mergeFromShelfSync(anyString(), patches.capture(), any());
+        // 用生产同一条合并函数（EntryRepository 走的就是 FieldMerge.mergeNonNull）落库基础补丁
+        Set<String> written = FieldMerge.mergeNonNull(entry,
+            patches.getAllValues().get(14), ShelfMergeService.BASE_FIELDS);
+
+        assertThat(ShelfMergeService.BASE_FIELDS).doesNotContain("fetchedAt");
+        assertThat(written).contains("title", "lastSeenRun");
+        assertThat(entry.getFetchedAt()).as("书架同步不刷新 fetchedAt").isEqualTo(staleFetchedAt);
+        assertThat(ProgressRefreshService.needsRefresh(entry, NOW))
+            .as("过期进度必须仍需要刷新，整库同步不得跳过 PROGRESS")
+            .isTrue();
+
+        // 对照：若书架阶段仍旧写 fetchedAt=now（修复前行为），该条目会被判为新鲜而跳过刷新。
+        entry.setFetchedAt(NOW);
+        assertThat(ProgressRefreshService.needsRefresh(entry, NOW)).isFalse();
     }
 
     @Test

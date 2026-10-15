@@ -68,9 +68,25 @@ code="$(curl -s -o "$TMP_DIR/t06-nb.json" -w '%{http_code}' -b "$COOKIES" -H "Or
 check "GET O/notebooks 200" 200 "$code"
 # 3.3 stats
 code="$(curl -s -o "$TMP_DIR/t06-stats.json" -w '%{http_code}' -b "$COOKIES" -H "Origin: $ORIGIN" "$UC_API/stats?mode=weekly")"
-check "GET O/stats?mode=weekly 404（未同步）" 404 "$code"
-msg="$(json_get "$TMP_DIR/t06-stats.json" "d['error']['message']")"
-if printf '%s' "$msg" | grep -q "UNFETCHED"; then ok "stats 空周期 message 携带 UNFETCHED 语义（周期键在 message 内）"; else bad "stats UNFETCHED 语义" "$(head -c 200 "$TMP_DIR/t06-stats.json")"; fi
+if [ "$code" = "200" ]; then
+  ok "GET O/stats?mode=weekly 200（已存在同步统计数据）"
+  mode_val="$(json_get "$TMP_DIR/t06-stats.json" "d.get('data', {}).get('spec', {}).get('mode', '')")"
+  if [ "$mode_val" = "weekly" ]; then
+    ok "stats data.spec.mode 与请求模式一致（实测 weekly，包含真实统计数据）"
+  else
+    bad "stats data.spec.mode 与期望不符" "$(head -c 200 "$TMP_DIR/t06-stats.json")"
+  fi
+elif [ "$code" = "404" ]; then
+  ok "GET O/stats?mode=weekly 404（未同步空周期）"
+  msg="$(json_get "$TMP_DIR/t06-stats.json" "d.get('error', {}).get('message', '')")"
+  if printf '%s' "$msg" | grep -q "UNFETCHED"; then
+    ok "stats 空周期 message 携带 UNFETCHED 语义（周期键在 message 内）"
+  else
+    bad "stats UNFETCHED 语义" "$(head -c 200 "$TMP_DIR/t06-stats.json")"
+  fi
+else
+  bad "GET O/stats?mode=weekly 状态码异常（期望 200 或 404，实测 ${code}）" "$(head -c 200 "$TMP_DIR/t06-stats.json")"
+fi
 code="$(curl -s -o /dev/null -w '%{http_code}' -b "$COOKIES" -H "Origin: $ORIGIN" "$UC_API/stats?mode=daily")"
 check "stats mode=daily 400" 400 "$code"
 # 不收任意起止日期：若实现忽略未知参数则 200 也如实记录（以实测为准）
@@ -89,9 +105,37 @@ check "search 缺 q 400" 400 "$code"
 code="$(curl -s -o /dev/null -w '%{http_code}' -b "$COOKIES" -H "Origin: $ORIGIN" "$UC_API/search?q=$(printf 'x%.0s' {1..101})")"
 check "search q>100 字 400" 400 "$code"
 code="$(curl -s -o "$TMP_DIR/t06-rec.json" -w '%{http_code}' -b "$COOKIES" -H "Origin: $ORIGIN" "$UC_API/recommendations")"
-check "recommendations 未配置凭据 503" 503 "$code" "$(head -c 150 "$TMP_DIR/t06-rec.json")"
-reccode="$(json_get "$TMP_DIR/t06-rec.json" "d['error']['code']")"
-check "recommendations 错误码 NOT_CONFIGURED（F06-4 修复）" "NOT_CONFIGURED" "$reccode" "$(head -c 150 "$TMP_DIR/t06-rec.json")"
+if [ "$code" = "503" ]; then
+  ok "recommendations 未配置凭据 503"
+  reccode="$(json_get "$TMP_DIR/t06-rec.json" "d.get('error', {}).get('code', '')")"
+  check "recommendations 错误码 NOT_CONFIGURED（F06-4 修复）" "NOT_CONFIGURED" "$reccode" "$(head -c 150 "$TMP_DIR/t06-rec.json")"
+elif [ "$code" = "200" ]; then
+  ok "recommendations 已配置凭据 200"
+  rec_check="$(python3 -c "
+import json, sys
+try:
+    d = json.load(open('$TMP_DIR/t06-rec.json'))
+    data = d.get('data')
+    if not isinstance(data, dict):
+        print('DATA_NOT_OBJECT'); sys.exit(1)
+    if 'items' not in data:
+        print('ITEMS_KEY_MISSING'); sys.exit(1)
+    items = data['items']
+    if not isinstance(items, list):
+        print('ITEMS_NOT_LIST'); sys.exit(1)
+    print(f'OK:{len(items)}')
+except Exception as e:
+    print(f'EXCEPTION:{e}'); sys.exit(1)
+" 2>&1)"
+  if [ $? -eq 0 ] && [[ "$rec_check" =~ ^OK:([0-9]+)$ ]]; then
+    items_count="${BASH_REMATCH[1]}"
+    ok "recommendations data.items 键存在且为 list 类型（实测 ${items_count} 条）"
+  else
+    bad "recommendations items 格式非法" "详情：${rec_check} body=$(head -c 150 "$TMP_DIR/t06-rec.json")"
+  fi
+else
+  bad "recommendations 状态码异常（期望 503 或 200，实测 ${code}）" "$(head -c 150 "$TMP_DIR/t06-rec.json")"
+fi
 code="$(curl -s -o /dev/null -w '%{http_code}' -b "$COOKIES" -H "Origin: $ORIGIN" "$UC_API/similar/nonexistent-entry")"
 check "similar 未知 entryId 404" 404 "$code"
 # ---------- 4. POST catalog-entries：CSRF 门禁 + 校验 ----------
@@ -101,4 +145,5 @@ code="$(curl -s -o "$TMP_DIR/t06-ce2.json" -w '%{http_code}' -b "$COOKIES" -X PO
 check "catalog-entries 无 CSRF 被拒" 403 "$code" "$(head -c 150 "$TMP_DIR/t06-ce2.json")"
 echo
 echo "== T06 冒烟：通过 $PASS 失败 $FAIL =="
+rm -f "$COOKIES"
 [ "$FAIL" = "0" ] || exit 1
