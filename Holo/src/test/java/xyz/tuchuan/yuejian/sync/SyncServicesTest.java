@@ -292,6 +292,9 @@ class SyncServicesTest {
         entry.getSpec().setSourceType("BOOK");
         entry.getSpec().setSourceId("bk1");
         entry.getSpec().setTitle("旧标题");
+        // t24：真实的书架条目都带 lastSeenRun（来源于某次同步）；进度刷新只回查这类条目，
+        // 夹具与线上保持一致，否则会被"非上游条目"规则正确跳过。
+        entry.getSpec().setLastSeenRun("r-previous");
         return entry;
     }
 
