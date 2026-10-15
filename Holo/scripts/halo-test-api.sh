@@ -44,7 +44,7 @@ require_session() {
   local code
   code="$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR_COOKIES" "$EXT_API")"
   if [ "$code" = "302" ] || [ "$code" = "401" ]; then
-    echo "会话已失效（$code），请重新执行：$0 login" >&2
+    echo "会话已失效（${code}），请重新执行：$0 login" >&2
     exit 1
   fi
 }
