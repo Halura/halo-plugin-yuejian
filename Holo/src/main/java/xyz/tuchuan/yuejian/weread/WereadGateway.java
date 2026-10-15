@@ -6,7 +6,7 @@ import java.time.Duration;
  * 微信读书网关的固定契约与限额（DEVELOPMENT_PLAN.md §7.1、§4.4）。
  *
  * <p>这里的值只来自两处：计划的明文规定，以及与计划配套的 Skill 快照
- * （{@code references/weread/}，版本 1.0.4）。<strong>任何没有资料依据的值都不放进来</strong>：
+ * （{@code references/weread/}，版本 1.0.5）。<strong>任何没有资料依据的值都不放进来</strong>：
  * 上游未验证的限额、错误码、分页上限一律记为 UNKNOWN，见 {@code docs/weread-contract.md}。
  */
 public final class WereadGateway {
@@ -23,7 +23,7 @@ public final class WereadGateway {
     public static final String GATEWAY_URL = "https://i.weread.qq.com/api/agent/gateway";
 
     /** 技能协议版本，代码固定值；绝不配置成"最新版"。 */
-    public static final String SKILL_VERSION = "1.0.4";
+    public static final String SKILL_VERSION = "1.0.5";
 
     /** 认证头名。值形如 {@code Bearer <API Key>}，Key 只从 Halo Secret 读。 */
     public static final String HEADER_AUTHORIZATION = "Authorization";

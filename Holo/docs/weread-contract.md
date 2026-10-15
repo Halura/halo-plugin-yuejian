@@ -3,14 +3,14 @@
 本文是 `xyz.tuchuan.yuejian.weread` 包的接口契约与证据说明，也是 T04/T06 消费本层输出时的取值口径来源。
 **每一行都以「资料快照 + 本仓库真实代码/测试」为依据；没有依据的一律标 UNKNOWN，不猜字段、不猜单位。**
 
-- 资料快照：`references/weread/SOURCE.md`（记录时间 2026-10-07，来自本机 weread-skills 1.0.4）
-  - `SKILL.md` `5af076f740b0e51ef5d830cbaa3845714e8cc41e82f49e787bd4fb1a6f00a5db`
-  - `shelf.md` `f0b7897e80166e1edd42f34552561211b46604b0c43e32746000b9a3ec5ac6f4`
-  - `book.md` `eb0857bd6a3623bbeecd22bc53c396476d3d43687a535a7235100a9663bdb742`
-  - `notes.md` `616b5a162b8cb516dfa15f1ed9d5cd4be9d56915c1cd35ca1d2b9cfae741632a`
+- 资料快照：`references/weread/SOURCE.md`（记录时间 2026-10-15，来自官方 weread-skills 1.0.5；上一版为 1.0.4，见 SOURCE.md 的变更要点）
+  - `SKILL.md` `c78981c72ff5940343d641d04912932d7f983b264ed69a799b33c8508c2eccc9`
+  - `shelf.md` `5d5658396dae1d36cec8f2509a82582978e9ecfe9cfe87d8d02ebf3a013ec514`
+  - `book.md` `5578ef66944f71e654934f534c388f70ac55d0f2b429dd32c1f8415121e12fe6`
+  - `notes.md` `b333ce09a32815b23a9dd0dcaeb406039b3d3b531674b331c07f19a283c32b16`
   - `readdata.md` `35534d41984199b315f565a0c468346b1115ebfb5a5b09d89685aec9c820434c`
-  - `search.md` `19dfb82926b87df26d94ef2d65c0f9f45319d3fa4b3378ca1aa887fd63e3a84d`
-  - `discover.md` `5cf1f228da17ac783be5548bc6ac62ea2c64ab8a50cf6f2b4ca090f60070591c`
+  - `search.md` `019337ec094bc39a2b12db0cd732eb33a49ace2c42fe6525d8f0a3318b2414d9`
+  - `discover.md` `81817b64669596dee8c168cce2d5dd0c8ccc13524ca6d5dec3224acca674b7a3`
 - 授权状态：**未获得真实 API Key**，因此「真实账号只读调用」为 BLOCKED（见 §8 能力矩阵）。本文所有「实测」均指
   本仓库的内存假服务器（`src/test/.../FakeGateway.java`）与单元测试，不冒充真实账号证据。
 - 代码入口：`WereadGateway`（常量）、`WereadGatewayClient`（出站）、`WereadApi`（类型化方法）、
@@ -26,7 +26,8 @@
 | Method | `POST` | `SKILL.md` |
 | Content-Type / Accept | `application/json` | `SKILL.md` |
 | 认证 | `Authorization: Bearer <API Key>` | `SKILL.md` |
-| 版本上报 | body 必须有 `skill_version`，取快照顶部 `version: 1.0.4` | `SKILL.md` 通用规则 1 |
+| 版本上报 | body 必须有 `skill_version`，取快照顶部 `version: 1.0.5` | `SKILL.md` 通用规则 1 |
+| 展示字段（1.0.5 观察，仅展示层） | 1.0.5 快照在 `shelf.md`/`book.md`/`search.md`/`discover.md` 的展示说明里新增 **`readerLink`（阅读器跳转链接）**，与既有 **`deepLink` 并存**（`deepLink` 在 1.0.5 中仍保留）。本项目解析层仍读 `deepLink`（`ShelfSnapshot`/`BookDetail`/`BookSummary`）；接口面与字段均未删除或改名 → **不改动任何请求/响应契约条款** | `shelf.md`/`book.md`/`search.md`/`discover.md` |
 | 参数位置 | **业务参数与 `api_name`、`skill_version` 同级平铺**；禁止 `params`/`data`/`body` 包裹 | `SKILL.md` 通用规则 2 与 few-shot 反例 |
 | 身份 | 由 API Key 绑定（vid），不手动传 vid | `SKILL.md` 概述 |
 

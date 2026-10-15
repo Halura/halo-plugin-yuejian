@@ -60,7 +60,7 @@ class WereadGatewayClientTest {
         assertThat(request.contentType()).contains("application/json");
         Map<String, Object> body = gateway.lastBody();
         assertThat(body).containsEntry("api_name", "/book/info");
-        assertThat(body).containsEntry("skill_version", "1.0.4");
+        assertThat(body).containsEntry("skill_version", "1.0.5");
         assertThat(body).containsEntry("bookId", "b-0001");
         // 参数不得包进 params/body/data：那样上游不会转发参数。
         assertThat(body).doesNotContainKeys("params", "body", "data");
@@ -77,7 +77,7 @@ class WereadGatewayClientTest {
 
         Map<String, Object> body = gateway.lastBody();
         assertThat(body).containsEntry("api_name", "/shelf/sync");
-        assertThat(body).containsEntry("skill_version", "1.0.4");
+        assertThat(body).containsEntry("skill_version", "1.0.5");
         assertThat(body).containsEntry("bookId", "b-0001");
     }
 

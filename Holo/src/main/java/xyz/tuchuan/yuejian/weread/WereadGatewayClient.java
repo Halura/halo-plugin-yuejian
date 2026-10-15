@@ -35,7 +35,7 @@ import xyz.tuchuan.yuejian.model.YuejianState;
  * 不做 DTO 映射（在 {@code dto/}），不做业务缓存（T04/T06）。它保证：
  * <ul>
  *   <li>URL 只能是 {@link WereadGateway#GATEWAY_URL}；生产构造器不接受外部传入的地址。</li>
- *   <li>业务参数平铺在顶层，{@code skill_version} 固定 1.0.4，认证头从 Halo Secret 取。</li>
+ *   <li>业务参数平铺在顶层，{@code skill_version} 固定 1.0.5，认证头从 Halo Secret 取。</li>
  *   <li>连接/响应超时、8 MiB 响应上限、网络与 5xx 最多 2 次有限重试（1s、3s + 抖动），
  *       单次操作总预算 40 秒。</li>
  *   <li>401/403、429、业务 errcode、{@code upgrade_info} 一律不重试；429 交给全局限速器，
