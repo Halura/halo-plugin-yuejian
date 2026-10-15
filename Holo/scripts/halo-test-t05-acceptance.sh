@@ -11,7 +11,8 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-INSTANCE_DIR="$PROJECT_ROOT/.local/halo-2.26.1"
+# 实例目录可用 HALO_INSTANCE_DIR 覆盖（与 b08-t05-e2e.sh 同款）：本分支 worktree 里没有 .local。
+INSTANCE_DIR="${HALO_INSTANCE_DIR:-$PROJECT_ROOT/.local/halo-2.26.1}"
 SECRETS="$INSTANCE_DIR/secrets.env"
 TMP_DIR="$INSTANCE_DIR/tmp"
 COOKIES="$INSTANCE_DIR/session.cookies"

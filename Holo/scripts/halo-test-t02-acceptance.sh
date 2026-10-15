@@ -12,7 +12,8 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-INSTANCE_DIR="$PROJECT_ROOT/.local/halo-2.26.1"
+# 实例目录可用 HALO_INSTANCE_DIR 覆盖（与 b08-t05-e2e.sh 同款）：本分支 worktree 里没有 .local。
+INSTANCE_DIR="${HALO_INSTANCE_DIR:-$PROJECT_ROOT/.local/halo-2.26.1}"
 SECRETS="$INSTANCE_DIR/secrets.env"
 TMP_DIR="$INSTANCE_DIR/tmp"
 COOKIES="$INSTANCE_DIR/session.cookies"
@@ -820,6 +821,31 @@ if [ "$code" = "200" ] || [ "$code" = "204" ]; then
   pass "删除合成条目（HTTP ${code}）"
 else
   fail "删除合成条目" "HTTP $code"
+fi
+
+# t28：本脚本自己造的两行也要在结束时清掉，使实例保持干净（不再依赖预置 fixture 行）。
+# 只删"来源可证明是本脚本"的行：条目先校验 sourceType/sourceId，同步记录按固定名。
+code="$(req GET "$RAW_API/yuejianentries/$ENTRY_ID" "$TMP_DIR/t28-entry-before-cleanup.json")"
+if [ "$code" = '200' ] \
+  && [ "$(json_get "$TMP_DIR/t28-entry-before-cleanup.json" "d['spec']['sourceId']")" = 'acceptance-book' ] \
+  && [ "$(json_get "$TMP_DIR/t28-entry-before-cleanup.json" "d['spec']['sourceType']")" = 'WEREAD' ]; then
+  code="$(req DELETE "$RAW_API/yuejianentries/$ENTRY_ID" "$TMP_DIR/t28-entry-deleted.json" \
+    -H "X-XSRF-TOKEN: $HALO_CSRF")"
+  if [ "$code" = "200" ] || [ "$code" = "204" ]; then
+    pass "清理脚本自造的验收条目 acceptance-book（HTTP ${code}）"
+  else
+    fail "清理验收条目 acceptance-book" "HTTP $code"
+  fi
+else
+  fail "验收条目清理前校验" "条目不存在或身份不符，拒绝删除（HTTP $code）"
+fi
+
+code="$(req DELETE "$RAW_API/yuejiansyncruns/acceptance-restart-run" "$TMP_DIR/t28-run-deleted.json" \
+  -H "X-XSRF-TOKEN: $HALO_CSRF")"
+if [ "$code" = "200" ] || [ "$code" = "204" ]; then
+  pass "清理脚本自造的同步记录 acceptance-restart-run（HTTP ${code}）"
+else
+  fail "清理同步记录 acceptance-restart-run" "HTTP $code"
 fi
 
 echo "== T02 验收结束：通过 ${PASS}、失败 $FAIL =="

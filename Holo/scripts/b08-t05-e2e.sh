@@ -44,6 +44,37 @@ code() { # code METHOD URL OUT [extra curl args...]
 }
 jget() { python3 -c "import json,sys;d=json.load(open(sys.argv[1],encoding='utf-8'));print(eval(sys.argv[2],{'d':d}))" "$1" "$2" 2>/dev/null; }
 
+# ---------------------------------------------------------------- 收尾清理（t28）
+# 本脚本**自己造**合成 BOOK 条目/划线/私人笔记，并触发一次同步作业；跑完（含中途失败）
+# 都要把这几行删掉，使实例保持干净、不再依赖预置 fixture 行。
+# 只打印每一步的 HTTP 码，不计入 PASS/FAIL（收尾不应改变脚本的判定结果）。
+cleanup() {
+  local c rev res name run
+  note "[cleanup] 清理本脚本造的数据（t28：自给自足，不留固定 fixture 行）"
+  c="$(code GET "${O_API}/private-notes/${ENTRY_ID}" "${OUT}/cleanup-note.json")"
+  if [ "${c}" = "200" ] && [ "$(jget "${OUT}/cleanup-note.json" "d['data']['exists']")" = "True" ]; then
+    rev="$(jget "${OUT}/cleanup-note.json" "d['data']['revision']")"
+    c="$(code DELETE "${O_API}/private-notes/${ENTRY_ID}" "${OUT}/cleanup-note-del.json" \
+          -H "X-Yuejian-CSRF: ${YCSRF:-}" -H "Origin: ${ORIGIN}" -H "If-Match: \"${rev}\"")"
+    note "[cleanup] 删除合成私人笔记 → HTTP ${c}"
+  else
+    note "[cleanup] 合成私人笔记不存在（HTTP ${c}），无需删除"
+  fi
+  for pair in "yuejianannotations:${ANNO_ID}" "yuejianentries:${ENTRY_ID}"; do
+    res="${pair%%:*}"; name="${pair##*:}"
+    c="$(code DELETE "${RAW_API}/${res}/${name}" "${OUT}/cleanup-${res}.json" \
+          -H "X-XSRF-TOKEN: ${HALO_CSRF:-}")"
+    note "[cleanup] 删除 ${res}/${name:0:14}… → HTTP ${c}"
+  done
+  run="$(jget "${OUT}/sync-post.json" "d['data']['runId']" 2>/dev/null)"
+  if [ -n "${run}" ]; then
+    c="$(code DELETE "${RAW_API}/yuejiansyncruns/${run}" "${OUT}/cleanup-run.json" \
+          -H "X-XSRF-TOKEN: ${HALO_CSRF:-}")"
+    note "[cleanup] 删除本脚本触发的同步作业行 ${run:0:14}… → HTTP ${c}"
+  fi
+}
+trap cleanup EXIT
+
 echo "== B08 t5 接口级验证开始（$(date '+%F %T%z')）=="
 c="$(curl -s -o /dev/null -w '%{http_code}' "${BASE}/actuator/health/readiness")"
 [ "${c}" = "200" ] && ok "隔离实例就绪（${BASE}，HTTP 200）" || { bad "隔离实例就绪" "HTTP ${c}"; exit 1; }
