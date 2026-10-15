@@ -11,6 +11,9 @@ import java.util.Set;
  * <p>本插件不引入 Lombok，也不希望依赖运行期的属性拷贝框架：模型与 DTO 的字段合并、
  * 白名单投影都靠这里的显式反射完成，缺失属性直接抛异常而不是静默跳过——静默跳过正是
  * "整份盲写/字段丢失"事故的来源。
+ *
+ * <p>属性枚举的边界：**只认类自己（含父类/接口）声明的 getter/setter**，不含
+ * {@link Object} 自带的公共方法（见 {@link #fromObject}）——{@code getClass()} 不是业务属性。
  */
 public final class BeanFields {
 
@@ -21,7 +24,7 @@ public final class BeanFields {
     public static Set<String> readableProperties(Class<?> type) {
         Set<String> names = new LinkedHashSet<>();
         for (Method method : type.getMethods()) {
-            if (method.getParameterCount() != 0 || method.isSynthetic()) {
+            if (method.getParameterCount() != 0 || method.isSynthetic() || fromObject(method)) {
                 continue;
             }
             String name = propertyNameOfGetter(method);
@@ -36,7 +39,7 @@ public final class BeanFields {
     public static Set<String> writableProperties(Class<?> type) {
         Set<String> names = new LinkedHashSet<>();
         for (Method method : type.getMethods()) {
-            if (method.getParameterCount() != 1 || method.isSynthetic()) {
+            if (method.getParameterCount() != 1 || method.isSynthetic() || fromObject(method)) {
                 continue;
             }
             String name = propertyNameOfSetter(method);
@@ -105,9 +108,25 @@ public final class BeanFields {
             || (declared == boolean.class && actual == Boolean.class);
     }
 
+    /**
+     * 是否是 {@link Object} 自己声明的公共方法。
+     *
+     * <p>{@code getMethods()} 会把继承来的公共方法一起返回，其中 {@code Object.getClass()} 形状上
+     * 完全像一个 getter，会被 {@link #propertyNameOfGetter} 推成属性名 {@code class}；它能通过
+     * {@link #canRead} 却没有对应的 setter，于是把「整份可读属性集」交给 {@link FieldMerge}
+     * 的调用点（笔记导入路径）每次都抛「目标对象缺少可写字段」。
+     *
+     * <p>这里按方法的<b>声明类</b>排除，而不是在 {@code FieldMerge} 里静默忽略 {@code class}：
+     * 属性枚举本身就不该把 {@code Object} 的方法算成业务属性（{@code class}/{@code hashCode}/
+     * {@code toString} 都不是）。
+     */
+    private static boolean fromObject(Method method) {
+        return method.getDeclaringClass() == Object.class;
+    }
+
     private static Method findGetter(Class<?> type, String property) {
         for (Method method : type.getMethods()) {
-            if (method.getParameterCount() != 0 || method.isSynthetic()) {
+            if (method.getParameterCount() != 0 || method.isSynthetic() || fromObject(method)) {
                 continue;
             }
             if (Objects.equals(property, propertyNameOfGetter(method))) {
@@ -119,7 +138,7 @@ public final class BeanFields {
 
     private static Method findSetter(Class<?> type, String property) {
         for (Method method : type.getMethods()) {
-            if (method.getParameterCount() != 1 || method.isSynthetic()) {
+            if (method.getParameterCount() != 1 || method.isSynthetic() || fromObject(method)) {
                 continue;
             }
             if (Objects.equals(property, propertyNameOfSetter(method))) {

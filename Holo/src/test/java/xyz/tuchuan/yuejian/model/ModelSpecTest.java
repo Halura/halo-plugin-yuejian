@@ -1,6 +1,7 @@
 package xyz.tuchuan.yuejian.model;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -90,10 +91,11 @@ class ModelSpecTest {
         Object instance = type.getDeclaredConstructor().newInstance();
         Set<String> readable = BeanFields.readableProperties(type);
         assertTrue(readable.size() > 1, label + " 没有字段");
+        // t23：以前这里用 if ("class".equals(property)) continue; —— 那是在迁就缺陷
+        // （属性枚举把 Object.getClass() 当成了属性 class）。现在正面断言它不出现。
+        assertFalse(readable.contains("class"),
+            label + " 的属性集混入了 Object 的方法（class）；属性枚举不应包含 Object 自带方法");
         for (String property : readable) {
-            if ("class".equals(property)) {
-                continue;
-            }
             assertTrue(BeanFields.canWrite(type, property), label + "." + property + " 缺 setter");
             Class<?> propertyType = propertyTypeOf(label, type, property);
             Object sample = sampleOf(label, property, propertyType, depth);
