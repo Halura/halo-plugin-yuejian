@@ -11,8 +11,9 @@
   - `readdata.md` `35534d41984199b315f565a0c468346b1115ebfb5a5b09d89685aec9c820434c`
   - `search.md` `019337ec094bc39a2b12db0cd732eb33a49ace2c42fe6525d8f0a3318b2414d9`
   - `discover.md` `81817b64669596dee8c168cce2d5dd0c8ccc13524ca6d5dec3224acca674b7a3`
-- 授权状态：**未获得真实 API Key**，因此「真实账号只读调用」为 BLOCKED（见 §8 能力矩阵）。本文所有「实测」均指
-  本仓库的内存假服务器（`src/test/.../FakeGateway.java`）与单元测试，不冒充真实账号证据。
+- 授权状态：**已获得真实 API Key 并已用它完成真实账号验证**（t20/t21/t22/t24 轮次：真实同步、协议升级复核、发布/访客/撤回闭环、进度回查）。
+  本节以下所有历史「实测」描述中，凡注明为内存假服务器（`src/test/.../FakeGateway.java`）与单元测试的，仍指当时的口径、不冒充真实账号证据；
+  **真实凭据的任何值都不写入本文件**（不记账号、不记内容、不记数据）。
 - 代码入口：`WereadGateway`（常量）、`WereadGatewayClient`（出站）、`WereadApi`（类型化方法）、
   `weread/dto/*`（映射）、`WereadException`（错误）、`WereadRateLimiter`（限速）、`WereadCredentials`（Key 读取）。
 
