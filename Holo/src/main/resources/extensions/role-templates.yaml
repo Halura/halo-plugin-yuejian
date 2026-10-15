@@ -1,0 +1,73 @@
+apiVersion: v1alpha1
+kind: Role
+metadata:
+  # 阅间的最小权限角色模板。
+  #
+  # 产品决策 B（DEC-029）与主人身份约束：
+  #   * 阅间当前定位为个人独立博客的专属阅读档案（DEC-011 单账号单主人）。
+  #   * 依据用户明确裁决的产品决策 B，阅间主人账号必须为 Halo 超级管理员（Super Admin）。
+  #   * 超管在 Halo 中天然具备完整 RBAC 权限，直接绕过插件角色模板的第一层过滤；
+  #     第二层由 OwnerGuard 收口：严格校验登录 username 必须等于 boundOwnerUsername（不接受请求参数篡改）。
+  #   * 本角色模板保留作为历史基线与非超管参考模板，因未包含 uc 组 Query 读端点与 backups，
+  #     当前版本不支持独立赋予非超管账号使用；未来若放宽定位需按 C1 补全规则。
+  #
+  # 设计约束（DEVELOPMENT_PLAN.md §T02「不能把 authenticated 全部授予主人权限」）：
+  #   * 本模板【故意不】带 rbac.authorization.halo.run/aggregate-to-authenticated（或 -anonymous）标签，
+  #     即不会自动授予任何登录用户。
+  #   * 七模型的原始 group（yuejian.tuchuan.xyz）在本文件里【没有任何规则】，
+  #     于是匿名与普通用户对原始 CRUD 一律被 Halo RBAC 拒绝，只有超级管理员例外；
+  #     插件自身也从不把自己的模型聚合给 anonymous / authenticated。
+  #
+  # 维护须知：verb 由 RequestInfoFactory 按 HTTP 方法映射（GET→list/get、PUT→update、POST→create…），
+  # 且无 name 的 GET 记为 list。
+  name: plugin-yuejian-role-owner
+  labels:
+    halo.run/role-template: "true"
+    halo.run/hidden: "true"
+  annotations:
+    rbac.authorization.halo.run/module: "阅间"
+    rbac.authorization.halo.run/display-name: "阅间（我的阅读档案）"
+rules:
+  # 用户侧：读取自己的 session（同时签发插件局部 CSRF token）
+  - apiGroups: [ "uc.api.yuejian.tuchuan.xyz" ]
+    resources: [ "session" ]
+    verbs: [ "list" ]
+  # 控制台侧：读取 session / status
+  - apiGroups: [ "console.api.yuejian.tuchuan.xyz" ]
+    resources: [ "session", "status" ]
+    verbs: [ "list" ]
+  # 控制台侧：写入设置（仍受 OwnerGuard + CSRF + Origin 与 expectedRevision 校验）
+  - apiGroups: [ "console.api.yuejian.tuchuan.xyz" ]
+    resources: [ "settings" ]
+    verbs: [ "update" ]
+  # T16：插件代建/轮换微信读书凭据 Secret（POST /credential-secret）。
+  # Halo Console 的密钥选择器只能生成 secret-xxxx 名称，无法满足 yuejian- 前缀，
+  # 因此由插件代建固定名 yuejian-weread 的 Secret；OwnerGuard + CSRF + Origin 仍是第二层。
+  - apiGroups: [ "console.api.yuejian.tuchuan.xyz" ]
+    resources: [ "credential-secret" ]
+    verbs: [ "create" ]
+  # T07 仅授权主人可访问的发布操作；OwnerGuard/CSRF 仍是第二层。
+  - apiGroups: [ "uc.api.yuejian.tuchuan.xyz" ]
+    resources: [ "publication-previews" ]
+    verbs: [ "create" ]
+  - apiGroups: [ "uc.api.yuejian.tuchuan.xyz" ]
+    resources: [ "publications" ]
+    verbs: [ "list", "create", "update", "delete" ]
+---
+apiVersion: v1alpha1
+kind: Role
+metadata:
+  name: plugin-yuejian-role-public
+  labels:
+    halo.run/role-template: "true"
+    halo.run/hidden: "true"
+    rbac.authorization.halo.run/aggregate-to-anonymous: "true"
+    rbac.authorization.halo.run/aggregate-to-authenticated: "true"
+  annotations:
+    rbac.authorization.halo.run/module: "阅间"
+    rbac.authorization.halo.run/display-name: "阅间公开阅读副本（只读）"
+rules:
+  # 独立于私有模型与主人接口；Halo RBAC 第一层只放行五个明确资源的 GET。
+  - apiGroups: [ "api.yuejian.tuchuan.xyz" ]
+    resources: [ "books", "annotations", "summaries" ]
+    verbs: [ "get", "list" ]

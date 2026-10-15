@@ -1,0 +1,298 @@
+package xyz.tuchuan.yuejian.publication;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import run.halo.app.extension.Metadata;
+import xyz.tuchuan.yuejian.config.PublicSettings;
+import xyz.tuchuan.yuejian.config.SafeMode;
+import xyz.tuchuan.yuejian.config.YuejianConfigService;
+import xyz.tuchuan.yuejian.model.YuejianAnnotation;
+import xyz.tuchuan.yuejian.model.YuejianEntry;
+import xyz.tuchuan.yuejian.model.YuejianPublication;
+import xyz.tuchuan.yuejian.model.YuejianReadingStats;
+import xyz.tuchuan.yuejian.model.YuejianState;
+import xyz.tuchuan.yuejian.repository.AnnotationRepository;
+import xyz.tuchuan.yuejian.repository.EntryRepository;
+import xyz.tuchuan.yuejian.repository.PublicationRepository;
+import xyz.tuchuan.yuejian.repository.StateRepository;
+import xyz.tuchuan.yuejian.repository.StatsRepository;
+import xyz.tuchuan.yuejian.support.ApiErrorCode;
+import xyz.tuchuan.yuejian.support.StableIds;
+import xyz.tuchuan.yuejian.support.YuejianApiException;
+import xyz.tuchuan.yuejian.sync.SourceVisibilityGate;
+
+class PublicationServiceTest {
+    private static final Instant NOW = Instant.parse("2026-10-01T12:00:00Z");
+    private static final String BOOK = StableIds.entryId("BOOK", "synthetic-1");
+    private static final String BOOK_PUBLICATION = StableIds.publicationId("BOOK", BOOK);
+    private static final String ANNOTATION = StableIds.annotationId("HIGHLIGHT", BOOK, "mark-1");
+
+    private PublicationRepository publications;
+    private EntryRepository entries;
+    private AnnotationRepository annotations;
+    private StatsRepository stats;
+    private StateRepository states;
+    private SourceVisibilityGate gate;
+    private YuejianConfigService config;
+    private SafeMode safeMode;
+    private PublicationService service;
+
+    @BeforeEach
+    void setup() {
+        publications = mock(PublicationRepository.class);
+        entries = mock(EntryRepository.class);
+        annotations = mock(AnnotationRepository.class);
+        stats = mock(StatsRepository.class);
+        states = mock(StateRepository.class);
+        gate = new SourceVisibilityGate();
+        config = mock(YuejianConfigService.class);
+        when(config.load()).thenAnswer(invocation -> Mono.just(settings(true)));
+        when(states.fetch()).thenAnswer(invocation -> Mono.just(state(NOW)));
+        when(entries.fetch(BOOK)).thenAnswer(invocation -> Mono.just(book(false, true)));
+        when(publications.fetch(BOOK_PUBLICATION)).thenAnswer(invocation -> Mono.empty());
+        when(publications.update(any())).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+        safeMode = mock(SafeMode.class);
+        service = new PublicationService(publications, entries, annotations, stats,
+            states, gate, config, safeMode, Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    @Test
+    void bookRequiresFullFreshVerifiedShelfAndNeverLeaksPrivateFields() {
+        assertCode(ApiErrorCode.PUBLICATION_BLOCKED,
+            () -> service.preview("BOOK", BOOK, false).block());
+        gate.open();
+        var preview = service.preview("BOOK", BOOK, false).block();
+        assertThat(preview).isNotNull();
+        assertThat(preview.snapshot()).containsEntry("title", "合成书📚")
+            .doesNotContainKeys("sourceRef", "sourceSecret", "readingState", "progressPercent",
+                "publicationId", "publishedAt", "privateNote", "ownerUsername");
+        assertThat(preview.warning()).contains("私密阅读活动");
+        assertCode(ApiErrorCode.SOURCE_CHANGED,
+            () -> service.create("BOOK", BOOK, false, "a".repeat(64)).block());
+        when(publications.create(any())).thenAnswer(inv -> Mono.just(inv.getArgument(0)));
+        var result = service.create("BOOK", BOOK, false, preview.sourceHash()).block();
+        assertThat(result).isNotNull();
+        assertThat(result.publicationId()).isEqualTo(BOOK_PUBLICATION);
+        verify(publications).create(any());
+    }
+
+    @Test
+    void privateBookAndStaleShelfFailClosedAndRestoreOnlyAfterFreshSync() {
+        gate.open();
+        when(entries.fetch(BOOK)).thenAnswer(inv -> Mono.just(book(true, true)));
+        assertCode(ApiErrorCode.PUBLICATION_BLOCKED,
+            () -> service.preview("BOOK", BOOK, false).block());
+        when(entries.fetch(BOOK)).thenAnswer(inv -> Mono.just(book(false, true)));
+        when(states.fetch()).thenAnswer(inv -> Mono.just(state(NOW.minusSeconds(86401))));
+        assertCode(ApiErrorCode.PUBLICATION_BLOCKED,
+            () -> service.preview("BOOK", BOOK, false).block());
+        when(states.fetch()).thenAnswer(inv -> Mono.just(state(NOW)));
+        assertThat(service.preview("BOOK", BOOK, false).block()).isNotNull();
+    }
+
+    @Test
+    void privateChangePersistsSuspensionButFreshnessTimeoutDoesNot() {
+        gate.open();
+        var published = bookPublication();
+        when(publications.fetch(BOOK_PUBLICATION)).thenAnswer(inv -> Mono.just(published));
+        assertThat(service.publicBook(BOOK_PUBLICATION).block()).containsEntry("title", "合成书📚");
+        assertThat(published.getSpec().getStatus()).isEqualTo(YuejianPublication.STATUS_PUBLISHED);
+        when(states.fetch()).thenAnswer(inv -> Mono.just(state(NOW.minusSeconds(86401))));
+        assertCode(ApiErrorCode.NOT_FOUND, () -> service.publicBook(BOOK_PUBLICATION).block());
+        assertThat(published.getSpec().getStatus()).isEqualTo(YuejianPublication.STATUS_PUBLISHED);
+        when(states.fetch()).thenAnswer(inv -> Mono.just(state(NOW)));
+        when(entries.fetch(BOOK)).thenAnswer(inv -> Mono.just(book(true, true)));
+        assertCode(ApiErrorCode.NOT_FOUND, () -> service.publicBook(BOOK_PUBLICATION).block());
+        assertThat(published.getSpec().getStatus()).isEqualTo(YuejianPublication.STATUS_SUSPENDED);
+        assertThat(published.getSpec().getSuspendReason()).isEqualTo("SOURCE_PRIVATE_OR_REMOVED");
+        when(entries.fetch(BOOK)).thenAnswer(inv -> Mono.just(book(false, true)));
+        assertCode(ApiErrorCode.NOT_FOUND, () -> service.publicBook(BOOK_PUBLICATION).block());
+    }
+
+    @Test
+    void forgedNoteAndMissingParentAnnotationCannotPublish() {
+        gate.open();
+        assertCode(ApiErrorCode.VALIDATION_FAILED,
+            () -> service.preview("PRIVATE_NOTE", BOOK, false).block());
+        when(annotations.fetch(ANNOTATION)).thenAnswer(inv -> Mono.just(annotation(true, "逐字内容")));
+        assertCode(ApiErrorCode.PUBLICATION_BLOCKED,
+            () -> service.preview("ANNOTATION", ANNOTATION, false).block());
+        when(publications.fetch(BOOK_PUBLICATION)).thenAnswer(inv -> Mono.just(bookPublication()));
+        var preview = service.preview("ANNOTATION", ANNOTATION, false).block();
+        assertThat(preview.snapshot()).containsEntry("text", "逐字内容")
+            .doesNotContainKeys("sourceRef", "entryId", "ownerUsername");
+        when(annotations.fetch(ANNOTATION)).thenAnswer(inv -> Mono.just(annotation(false, "逐字内容")));
+        assertCode(ApiErrorCode.PUBLICATION_BLOCKED,
+            () -> service.preview("ANNOTATION", ANNOTATION, false).block());
+    }
+
+    @Test
+    void changedAnnotationTextSuspendsVisitorWithoutMutatingSnapshot() {
+        gate.open();
+        when(publications.fetch(BOOK_PUBLICATION)).thenAnswer(inv -> Mono.just(bookPublication()));
+        when(annotations.fetch(ANNOTATION)).thenAnswer(inv -> Mono.just(annotation(true, "初始📜")));
+        var preview = service.preview("ANNOTATION", ANNOTATION, false).block();
+        var published = annotationPublication(preview.sourceHash(), "初始📜");
+        when(publications.listAll()).thenAnswer(inv -> Flux.just(published));
+        assertThat(service.publicAnnotations(null, null, 1, 10).block().total()).isEqualTo(1);
+        when(annotations.fetch(ANNOTATION)).thenAnswer(inv -> Mono.just(annotation(true, "上游改变")));
+        assertThat(service.publicAnnotations(null, null, 1, 10).block().total()).isZero();
+        assertThat(published.getSpec().getStatus()).isEqualTo(YuejianPublication.STATUS_SUSPENDED);
+        assertThat(published.getSpec().getSuspendReason()).isEqualTo("ANNOTATION_SOURCE_CHANGED");
+        assertThat(published.getSpec().getSnapshot().getText()).isEqualTo("初始📜");
+    }
+
+    @Test
+    void filterBeforePaginationAndIndependentStatistics() {
+        gate.open();
+        var visible = bookPublication();
+        var hidden = bookPublication();
+        hidden.getMetadata().setName("p-" + "b".repeat(64));
+        hidden.getSpec().setStatus(YuejianPublication.STATUS_WITHDRAWN);
+        when(publications.listAll()).thenAnswer(inv -> Flux.just(hidden, visible));
+        assertThat(service.publicBooks(null, null, "published", 1, 1).block().total()).isEqualTo(1);
+        assertThat(visible.getSpec().getStatus()).isEqualTo(YuejianPublication.STATUS_PUBLISHED);
+        when(config.load()).thenAnswer(inv -> Mono.just(settings(false)));
+        assertThat(service.publicBooks(null, null, "published", 1, 1).block().total()).isZero();
+        when(config.load()).thenAnswer(inv -> Mono.just(settings(true)));
+        gate.close();
+        var statsPublication = statsPublication();
+        when(publications.listAll()).thenAnswer(inv -> Flux.just(visible, statsPublication));
+        var result = service.publicStats(1, 10).block();
+        assertThat(result.total()).isEqualTo(1);
+        assertThat(result.items().getFirst()).containsEntry("totalReadSeconds", 4321L)
+            .doesNotContainKeys("sourceRef", "entryId", "privateNote", "buckets", "readSummary");
+    }
+
+    @Test
+    @DisplayName("安全模式：同一份数据在公开端立刻不可见——列表为空、详情 404")
+    void safeModeClosesAllPublicOutput() {
+        gate.open();
+        var published = bookPublication();
+        when(publications.fetch(BOOK_PUBLICATION)).thenAnswer(inv -> Mono.just(published));
+        when(publications.listAll()).thenAnswer(inv -> Flux.just(published));
+
+        // 安全模式关闭时：公开可见（说明数据本身是可见的）
+        assertThat(service.publicBooks(null, null, "published", 1, 10).block().total()).isEqualTo(1);
+        assertThat(service.publicBook(BOOK_PUBLICATION).block()).isNotNull();
+
+        // 打开安全模式：同一份数据立刻关掉，且详情 404 与"内容不存在"同形
+        when(safeMode.enabled()).thenReturn(true);
+        assertThat(service.publicBooks(null, null, "published", 1, 10).block().total()).isZero();
+        assertThat(service.publicAnnotations(null, null, 1, 10).block().total()).isZero();
+        assertThat(service.publicStats(1, 10).block().total()).isZero();
+        assertCode(ApiErrorCode.NOT_FOUND, () -> service.publicBook(BOOK_PUBLICATION).block());
+    }
+
+    private static PublicSettings settings(boolean enabled) {
+        var s = PublicSettings.defaults();
+        s.setPublicEnabled(enabled);
+        return s;
+    }
+
+    private static YuejianEntry book(boolean secret, boolean inShelf) {
+        var e = new YuejianEntry();
+        var m = new Metadata();
+        m.setName(BOOK);
+        e.setMetadata(m);
+        var s = new YuejianEntry.YuejianEntrySpec();
+        s.setSourceType("BOOK");
+        s.setSourceId("synthetic-1");
+        s.setTitle("合成书📚");
+        s.setAuthor("测试者");
+        s.setInShelf(inShelf);
+        s.setSourceSecret(secret);
+        s.setPrivacyCheckedAt(NOW);
+        s.setFetchedAt(NOW);
+        e.setSpec(s);
+        return e;
+    }
+
+    private static YuejianState state(Instant verified) {
+        var state = new YuejianState();
+        var s = new YuejianState.YuejianStateSpec();
+        s.setSourceVisibilityReady(true);
+        s.setLastSuccessfulShelfAt(verified);
+        state.setSpec(s);
+        return state;
+    }
+
+    private static YuejianAnnotation annotation(boolean present, String text) {
+        var a = new YuejianAnnotation();
+        var m = new Metadata();
+        m.setName(ANNOTATION);
+        a.setMetadata(m);
+        var s = new YuejianAnnotation.YuejianAnnotationSpec();
+        s.setSourceKind("HIGHLIGHT");
+        s.setEntryId(BOOK);
+        s.setSourceId("mark-1");
+        s.setSourcePresent(present);
+        s.setSourceHash(StableIds.sha256Hex(text));
+        s.setText(text);
+        s.setCreatedAt(NOW);
+        a.setSpec(s);
+        return a;
+    }
+
+    private static YuejianPublication bookPublication() {
+        var p = new YuejianPublication();
+        var m = new Metadata();
+        m.setName(BOOK_PUBLICATION);
+        m.setVersion(1L);
+        p.setMetadata(m);
+        var s = new YuejianPublication.YuejianPublicationSpec();
+        s.setKind("BOOK");
+        s.setSourceRef(BOOK);
+        s.setEntryId(BOOK);
+        s.setStatus(YuejianPublication.STATUS_PUBLISHED);
+        s.setPublishedAt(NOW);
+        var snapshot = new YuejianPublication.PublicationSnapshot();
+        snapshot.setTitle("合成书📚");
+        s.setSnapshot(snapshot);
+        p.setSpec(s);
+        return p;
+    }
+
+    private static YuejianPublication annotationPublication(String hash, String text) {
+        var p = bookPublication();
+        p.getMetadata().setName(StableIds.publicationId("ANNOTATION", ANNOTATION));
+        var s = p.getSpec();
+        s.setKind("ANNOTATION");
+        s.setSourceRef(ANNOTATION);
+        s.setParentBookPublicationId(BOOK_PUBLICATION);
+        s.setSourceHash(hash);
+        s.getSnapshot().setText(text);
+        s.getSnapshot().setSourceKind("HIGHLIGHT");
+        return p;
+    }
+
+    private static YuejianPublication statsPublication() {
+        var p = bookPublication();
+        p.getMetadata().setName(StableIds.publicationId("STATS", "weekly:2026-09-21"));
+        p.getSpec().setKind("STATS");
+        var snapshot = new YuejianPublication.PublicationSnapshot();
+        snapshot.setMode(YuejianReadingStats.MODE_WEEKLY);
+        snapshot.setTotalReadSeconds(4321L);
+        p.getSpec().setSnapshot(snapshot);
+        return p;
+    }
+
+    private static void assertCode(ApiErrorCode code, Runnable action) {
+        assertThatThrownBy(action::run).isInstanceOf(YuejianApiException.class)
+            .extracting(e -> ((YuejianApiException) e).code()).isEqualTo(code);
+    }
+}

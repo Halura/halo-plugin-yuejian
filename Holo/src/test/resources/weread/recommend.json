@@ -1,0 +1,25 @@
+{
+  "errcode": 0,
+  "books": [
+    {
+      "bookId": "b-0002",
+      "title": "脱敏样例书二",
+      "author": "样例作者乙",
+      "cover": "https://example.invalid/cover2.jpg",
+      "intro": "样例简介二",
+      "category": "样例分类",
+      "reason": "因为你读过样例书一",
+      "readingCount": 50,
+      "searchIdx": 12,
+      "newRating": 70,
+      "newRatingCount": 10,
+      "newRatingDetail": {
+        "title": "值得一读"
+      },
+      "price": 0,
+      "payType": 0,
+      "type": 0,
+      "deepLink": "weread://reading?type=1&bookId=b-0002"
+    }
+  ]
+}

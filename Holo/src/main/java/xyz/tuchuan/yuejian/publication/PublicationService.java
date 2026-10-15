@@ -1,0 +1,532 @@
+package xyz.tuchuan.yuejian.publication;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import org.springframework.stereotype.Component;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import run.halo.app.extension.Metadata;
+import xyz.tuchuan.yuejian.config.SafeMode;
+import xyz.tuchuan.yuejian.config.YuejianConfigService;
+import xyz.tuchuan.yuejian.model.YuejianAnnotation;
+import xyz.tuchuan.yuejian.model.YuejianEntry;
+import xyz.tuchuan.yuejian.model.YuejianPublication;
+import xyz.tuchuan.yuejian.model.YuejianReadingStats;
+import xyz.tuchuan.yuejian.repository.AnnotationRepository;
+import xyz.tuchuan.yuejian.repository.EntryRepository;
+import xyz.tuchuan.yuejian.repository.PublicationRepository;
+import xyz.tuchuan.yuejian.repository.StateRepository;
+import xyz.tuchuan.yuejian.repository.StatsRepository;
+import xyz.tuchuan.yuejian.support.ApiErrorCode;
+import xyz.tuchuan.yuejian.support.Retries;
+import xyz.tuchuan.yuejian.support.Revisions;
+import xyz.tuchuan.yuejian.support.StableIds;
+import xyz.tuchuan.yuejian.support.YuejianApiException;
+import xyz.tuchuan.yuejian.sync.SourceVisibilityGate;
+
+/** 服务端选源、生成白名单快照、条件写及查询时再次校验当前源。 */
+@Component
+public class PublicationService {
+    private final PublicationRepository publications;
+    private final EntryRepository entries;
+    private final AnnotationRepository annotations;
+    private final StatsRepository stats;
+    private final StateRepository states;
+    private final SourceVisibilityGate gate;
+    private final YuejianConfigService config;
+    private final SafeMode safeMode;
+    private final Clock clock;
+
+    public PublicationService(PublicationRepository publications, EntryRepository entries,
+                              AnnotationRepository annotations, StatsRepository stats,
+                              StateRepository states, SourceVisibilityGate gate,
+                              YuejianConfigService config, SafeMode safeMode, Clock clock) {
+        this.publications = publications;
+        this.entries = entries;
+        this.annotations = annotations;
+        this.stats = stats;
+        this.states = states;
+        this.gate = gate;
+        this.config = config;
+        this.safeMode = safeMode;
+        this.clock = clock;
+    }
+
+    public record Candidate(String kind, String sourceRef, String sourceHash, String entryId,
+                            String parentId, YuejianPublication.PublicationSnapshot snapshot,
+                            Instant sourceFetchedAt) {
+    }
+
+    public record Preview(String kind, String sourceRef, String sourceHash, String parentBookPublicationId,
+                          Instant sourceFetchedAt, Map<String, Object> snapshot, String warning) {
+    }
+
+    public record Receipt(String publicationId, String revision, String status,
+                          Instant publishedAt, Instant updatedAt) {
+        static Receipt of(YuejianPublication p) {
+            return new Receipt(p.getMetadata().getName(), Revisions.of(p.getMetadata().getVersion()),
+                p.getSpec().getStatus(), p.getSpec().getPublishedAt(), p.getSpec().getUpdatedAt());
+        }
+    }
+
+    public record OwnerItem(String publicationId, String revision, String kind, String status,
+                            String sourceRef, String suspendReason, Instant publishedAt) {
+        static OwnerItem of(YuejianPublication p) {
+            var s = p.getSpec();
+            return new OwnerItem(p.getMetadata().getName(), Revisions.of(p.getMetadata().getVersion()),
+                s.getKind(), s.getStatus(), s.getSourceRef(), s.getSuspendReason(), s.getPublishedAt());
+        }
+    }
+
+    public record Page<T>(List<T> items, int page, int size, long total) {
+    }
+
+    public Mono<Preview> preview(String kind, String sourceRef, boolean includeProgress) {
+        return candidate(kind, sourceRef, includeProgress).map(c -> {
+            var ephemeral = publication(c, clock.instant());
+            Map<String, Object> snapshot = new LinkedHashMap<>(switch (kind) {
+                case YuejianPublication.KIND_BOOK -> PublicProjection.book(ephemeral);
+                case YuejianPublication.KIND_ANNOTATION -> {
+                    Map<String, Object> view = new LinkedHashMap<>();
+                    view.put("kind", c.snapshot().getSourceKind());
+                    view.put("text", c.snapshot().getText());
+                    if (c.snapshot().getAbstractText() != null) {
+                        view.put("abstract", c.snapshot().getAbstractText());
+                    }
+                    if (c.snapshot().getChapterTitle() != null) {
+                        view.put("chapterTitle", c.snapshot().getChapterTitle());
+                    }
+                    yield view;
+                }
+                case YuejianPublication.KIND_STATS -> PublicProjection.stats(ephemeral);
+                default -> throw YuejianApiException.validationFailed("不允许发布该来源类型");
+            });
+            // Preview is a candidate, not yet a publication.
+            snapshot.remove("publicationId");
+            snapshot.remove("publishedAt");
+            return new Preview(kind, sourceRef, c.sourceHash(), c.parentId(),
+                c.sourceFetchedAt(), snapshot,
+                "公开副本可能已被访客下载，撤回无法追回；统计总量可能包括私密阅读活动");
+        });
+    }
+
+    public Mono<Receipt> create(String kind, String ref, boolean includeProgress,
+                                String expectedHash) {
+        String id = StableIds.publicationId(kind, ref);
+        return publications.fetch(id).flatMap(ignored -> Mono.<Receipt>error(
+                YuejianApiException.versionConflict("发布记录已存在，请用条件更新")))
+            .switchIfEmpty(Mono.defer(() -> candidate(kind, ref, includeProgress)
+                .flatMap(c -> {
+                    requireHash(c, expectedHash);
+                    return publications.create(publication(c, clock.instant())).map(Receipt::of);
+                })));
+    }
+
+    public Mono<Receipt> update(String id, String kind, String ref, boolean includeProgress,
+                                String expectedHash, String revision) {
+        if (!StableIds.isValidName(id)) {
+            return Mono.error(YuejianApiException.notFound("发布不存在"));
+        }
+        return publications.fetch(id)
+            .switchIfEmpty(Mono.error(YuejianApiException.notFound("发布不存在")))
+            .flatMap(existing -> {
+                Revisions.requireMatches(revision, existing.getMetadata().getVersion());
+                if (!id.equals(StableIds.publicationId(kind, ref))) {
+                    return Mono.error(YuejianApiException.validationFailed("发布来源不可变更"));
+                }
+                return candidate(kind, ref, includeProgress).flatMap(c -> {
+                    requireHash(c, expectedHash);
+                    var spec = existing.getSpec();
+                    spec.setSnapshot(c.snapshot());
+                    spec.setSourceHash(c.sourceHash());
+                    spec.setEntryId(c.entryId());
+                    spec.setParentBookPublicationId(c.parentId());
+                    spec.setStatus(YuejianPublication.STATUS_PUBLISHED);
+                    spec.setSuspendReason(null);
+                    spec.setPublishedAt(clock.instant());
+                    spec.setUpdatedAt(clock.instant());
+                    return publications.update(existing).map(Receipt::of);
+                });
+            });
+    }
+
+    public Mono<Void> withdraw(String id, String revision) {
+        if (!StableIds.isValidName(id)) {
+            return Mono.error(YuejianApiException.notFound("发布不存在"));
+        }
+        return publications.fetch(id)
+            .switchIfEmpty(Mono.error(YuejianApiException.notFound("发布不存在")))
+            .flatMap(p -> {
+                Revisions.requireMatches(revision, p.getMetadata().getVersion());
+                p.getSpec().setStatus(YuejianPublication.STATUS_WITHDRAWN);
+                p.getSpec().setUpdatedAt(clock.instant());
+                return publications.update(p).then();
+            });
+    }
+
+    public Mono<Page<OwnerItem>> ownerList(String kind, String status, int page, int size) {
+        return publications.listAll()
+            .filter(p -> kind == null || kind.equals(p.getSpec().getKind()))
+            .concatMap(p -> {
+                if (YuejianPublication.KIND_BOOK.equals(p.getSpec().getKind())) {
+                    return bookVisible(p).thenReturn(p);
+                }
+                if (YuejianPublication.KIND_ANNOTATION.equals(p.getSpec().getKind())) {
+                    return annotationParent(p).thenReturn(p);
+                }
+                return Mono.just(p);
+            })
+            .filter(p -> status == null || status.equals(p.getSpec().getStatus()))
+            .sort(Comparator.comparing((YuejianPublication p) -> p.getSpec().getPublishedAt(),
+                Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(p -> p.getMetadata().getName()))
+            .map(OwnerItem::of).collectList().map(all -> slice(all, page, size));
+    }
+
+    public Mono<Page<Map<String, Object>>> publicBooks(String q, String status, String sort,
+                                                       int page, int size) {
+        String query = q == null ? null : q.toLowerCase(java.util.Locale.ROOT);
+        return publicEnabled().flatMap(enabled -> enabled
+            ? publications.listAll()
+                .filter(p -> YuejianPublication.KIND_BOOK.equals(p.getSpec().getKind()))
+                .concatMap(p -> bookVisible(p).filter(Boolean::booleanValue).map(v -> p))
+                .filter(p -> query == null ||
+                    Objects.toString(p.getSpec().getSnapshot().getTitle(), "")
+                        .toLowerCase(java.util.Locale.ROOT).contains(query))
+                .filter(p -> status == null || status.equals(p.getSpec().getSnapshot().getReadingState()))
+                .sort(bookOrder(sort))
+                .map(PublicProjection::book).collectList().map(all -> slice(all, page, size))
+            : Mono.just(new Page<>(List.of(), page, size, 0)));
+    }
+
+    public Mono<Map<String, Object>> publicBook(String id) {
+        if (id == null || !id.matches("p-[a-f0-9]{64}")) {
+            return Mono.error(YuejianApiException.notFound("内容不存在"));
+        }
+        return publicEnabled().flatMap(enabled -> enabled ? publications.fetch(id)
+            .filter(p -> YuejianPublication.KIND_BOOK.equals(p.getSpec().getKind()))
+            .flatMap(p -> bookVisible(p).filter(Boolean::booleanValue)
+                .map(v -> PublicProjection.book(p))) : Mono.empty())
+            .switchIfEmpty(Mono.error(YuejianApiException.notFound("内容不存在")));
+    }
+
+    public Mono<Page<Map<String, Object>>> publicAnnotations(String parentId, String kind,
+                                                               int page, int size) {
+        // A direct child route must not reveal whether an unpublished parent has children.
+        Mono<Void> parentCheck = parentId == null ? Mono.empty() : publicBook(parentId).then();
+        return parentCheck.then(publicEnabled().flatMap(enabled -> enabled
+            ? publications.listAll()
+                .filter(p -> YuejianPublication.KIND_ANNOTATION.equals(p.getSpec().getKind()))
+                .filter(p -> parentId == null || parentId.equals(p.getSpec().getParentBookPublicationId()))
+                .filter(p -> p.getSpec().getSnapshot() != null)
+                .filter(p -> kind == null || kind.equals(p.getSpec().getSnapshot().getSourceKind()))
+                .concatMap(p -> annotationParent(p).map(parent -> PublicProjection.annotation(p, parent)))
+                .collectList().map(all -> slice(all, page, size))
+            : Mono.just(new Page<>(List.of(), page, size, 0))));
+    }
+
+    public Mono<Page<Map<String, Object>>> publicStats(int page, int size) {
+        return publicEnabled().flatMap(enabled -> enabled
+            ? publications.listAll()
+                .filter(p -> YuejianPublication.KIND_STATS.equals(p.getSpec().getKind())
+                    && YuejianPublication.STATUS_PUBLISHED.equals(p.getSpec().getStatus()))
+                .sort(Comparator.comparing((YuejianPublication p) -> p.getSpec().getPublishedAt(),
+                    Comparator.nullsLast(Comparator.reverseOrder())))
+                .map(PublicProjection::stats).collectList().map(all -> slice(all, page, size))
+            : Mono.just(new Page<>(List.of(), page, size, 0)));
+    }
+
+    private Mono<Candidate> candidate(String kind, String ref, boolean progress) {
+        if (ref == null || ref.isBlank() || ref.length() > 253) {
+            return Mono.error(YuejianApiException.validationFailed("sourceRef 不合法"));
+        }
+        return switch (kind) {
+            case YuejianPublication.KIND_BOOK -> entries.fetch(ref)
+                .switchIfEmpty(Mono.error(YuejianApiException.notFound("来源不存在")))
+                .flatMap(entry -> bookReady(entry).flatMap(ready -> {
+                    if (!ready) {
+                        return Mono.error(blocked());
+                    }
+                    var s = entry.getSpec();
+                    var snapshot = new YuejianPublication.PublicationSnapshot();
+                    snapshot.setTitle(s.getTitle());
+                    snapshot.setAuthor(s.getAuthor());
+                    snapshot.setCoverUrl(s.getCoverUrl());
+                    snapshot.setCategory(s.getCategory());
+                    snapshot.setIntro(s.getIntro());
+                    snapshot.setPublisher(s.getPublisher());
+                    snapshot.setSourceFetchedAt(s.getFetchedAt());
+                    if (progress) {
+                        snapshot.setReadingState(s.getReadingState());
+                        snapshot.setProgressPercent(s.getProgressPercent());
+                    }
+                    return Mono.just(new Candidate(kind, ref, hashBook(snapshot), ref, null,
+                        snapshot, s.getFetchedAt()));
+                }));
+            case YuejianPublication.KIND_ANNOTATION -> annotations.fetch(ref)
+                .switchIfEmpty(Mono.error(YuejianApiException.notFound("来源不存在")))
+                .flatMap(a -> {
+                    var s = a.getSpec();
+                    if (s == null || !Boolean.TRUE.equals(s.getSourcePresent())
+                        || !("HIGHLIGHT".equals(s.getSourceKind()) || "THOUGHT".equals(s.getSourceKind()))
+                        || s.getSourceId() == null || s.getEntryId() == null
+                        || !ref.equals(StableIds.annotationId(s.getSourceKind(), s.getEntryId(), s.getSourceId()))
+                        || s.getSourceHash() == null || s.getText() == null) {
+                        return Mono.error(blocked());
+                    }
+                    String parentId = StableIds.publicationId(YuejianPublication.KIND_BOOK, s.getEntryId());
+                    return publications.fetch(parentId)
+                        .switchIfEmpty(Mono.error(blocked()))
+                        .flatMap(parent -> bookVisible(parent).flatMap(ready -> {
+                            if (!ready) {
+                                return Mono.error(blocked());
+                            }
+                            var snapshot = new YuejianPublication.PublicationSnapshot();
+                            snapshot.setSourceKind(s.getSourceKind());
+                            snapshot.setText(s.getText());
+                            snapshot.setAbstractText(s.getAbstractText());
+                            snapshot.setChapterTitle(s.getChapterTitle());
+                            return Mono.just(new Candidate(kind, ref, hashAnnotation(snapshot),
+                                s.getEntryId(), parentId, snapshot, a.getSpec().getCreatedAt()));
+                        }));
+                });
+            case YuejianPublication.KIND_STATS -> stats.fetch(StableIds.statsId(ref))
+                .switchIfEmpty(Mono.error(YuejianApiException.notFound("来源不存在")))
+                .flatMap(s -> {
+                    var spec = s.getSpec();
+                    if (spec == null || !ref.equals(spec.getPeriodKey())
+                        || spec.getFetchedAt() == null || spec.getTotalReadSeconds() == null
+                        || (!YuejianReadingStats.MODE_OVERALL.equals(spec.getMode())
+                            && (spec.getPeriodStart() == null || spec.getPeriodEnd() == null))) {
+                        return Mono.error(blocked());
+                    }
+                    var snapshot = new YuejianPublication.PublicationSnapshot();
+                    snapshot.setMode(spec.getMode());
+                    snapshot.setPeriodStart(spec.getPeriodStart());
+                    snapshot.setPeriodEnd(spec.getPeriodEnd());
+                    snapshot.setTotalReadSeconds(spec.getTotalReadSeconds());
+                    snapshot.setReadDays(spec.getReadDays());
+                    snapshot.setSourceFetchedAt(spec.getFetchedAt());
+                    return Mono.just(new Candidate(kind, ref, hashStats(snapshot), null, null,
+                        snapshot, spec.getFetchedAt()));
+                });
+            default -> Mono.error(YuejianApiException.validationFailed("不允许发布该来源类型"));
+        };
+    }
+
+    private Mono<Boolean> bookVisible(YuejianPublication p) {
+        if (!YuejianPublication.STATUS_PUBLISHED.equals(p.getSpec().getStatus())
+            || !YuejianPublication.KIND_BOOK.equals(p.getSpec().getKind())
+            || p.getSpec().getSnapshot() == null || p.getSpec().getSourceRef() == null) {
+            return Mono.just(false);
+        }
+        // A stale complete shelf or closed restart gate is temporary: hide, but do NOT suspend.
+        return freshShelf().flatMap(fresh -> {
+            if (!fresh) {
+                return Mono.just(false);
+            }
+            return entries.fetch(p.getSpec().getSourceRef())
+                .flatMap(entry -> {
+                    if (bookSourceValid(entry)) {
+                        return Mono.just(true);
+                    }
+                    if (privacyAgeExpired(entry)) {
+                        return Mono.just(false);
+                    }
+                    return suspend(p, "SOURCE_PRIVATE_OR_REMOVED").thenReturn(false);
+                })
+                .switchIfEmpty(Mono.defer(() -> suspend(p, "SOURCE_REMOVED").thenReturn(false)));
+        });
+    }
+
+    private Mono<Boolean> bookReady(YuejianEntry entry) {
+        return freshShelf().map(fresh -> fresh && bookSourceValid(entry));
+    }
+
+    private boolean privacyAgeExpired(YuejianEntry entry) {
+        var s = entry.getSpec();
+        if (s == null || s.getPrivacyCheckedAt() == null
+            || !Boolean.TRUE.equals(s.getInShelf()) || !Boolean.FALSE.equals(s.getSourceSecret())) {
+            return false; // known private / unknown privacy / removed => explicit suspension
+        }
+        return s.getPrivacyCheckedAt().isBefore(clock.instant().minus(Duration.ofHours(24)));
+    }
+
+    private boolean bookSourceValid(YuejianEntry entry) {
+        var s = entry.getSpec();
+        if (s == null || entry.getMetadata() == null || !"BOOK".equals(s.getSourceType())
+            || s.getSourceId() == null
+            || !Objects.equals(entry.getMetadata().getName(), StableIds.entryId("BOOK", s.getSourceId()))
+            || !Boolean.TRUE.equals(s.getInShelf()) || !Boolean.FALSE.equals(s.getSourceSecret())
+            || s.getPrivacyCheckedAt() == null) {
+            return false;
+        }
+        Instant checked = s.getPrivacyCheckedAt();
+        return !checked.isBefore(clock.instant().minus(Duration.ofHours(24)))
+            && !checked.isAfter(clock.instant());
+    }
+
+    private Mono<Boolean> freshShelf() {
+        if (!gate.isOpen()) {
+            return Mono.just(false);
+        }
+        Instant now = clock.instant();
+        return states.fetch().map(state -> state.getSpec() != null
+            && Boolean.TRUE.equals(state.getSpec().getSourceVisibilityReady())
+            && state.getSpec().getLastSuccessfulShelfAt() != null
+            && !state.getSpec().getLastSuccessfulShelfAt().isBefore(now.minus(Duration.ofHours(24)))
+            && !state.getSpec().getLastSuccessfulShelfAt().isAfter(now))
+            .defaultIfEmpty(false);
+    }
+
+    private Mono<YuejianPublication> annotationParent(YuejianPublication p) {
+        if (!YuejianPublication.STATUS_PUBLISHED.equals(p.getSpec().getStatus())
+            || p.getSpec().getSnapshot() == null || p.getSpec().getSourceRef() == null
+            || p.getSpec().getParentBookPublicationId() == null) {
+            return Mono.empty();
+        }
+        return annotations.fetch(p.getSpec().getSourceRef())
+            .switchIfEmpty(Mono.defer(() -> suspend(p, "ANNOTATION_SOURCE_REMOVED")
+                .then(Mono.empty())))
+            .flatMap(a -> {
+                var s = a.getSpec();
+                boolean intact = s != null && Boolean.TRUE.equals(s.getSourcePresent())
+                    && s.getEntryId() != null && s.getSourceId() != null
+                    && ("HIGHLIGHT".equals(s.getSourceKind()) || "THOUGHT".equals(s.getSourceKind()))
+                    && Objects.equals(p.getSpec().getSourceHash(), hashAnnotation(annotationSnapshot(a)))
+                    && Objects.equals(s.getEntryId(), p.getSpec().getEntryId())
+                    && Objects.equals(p.getSpec().getSourceRef(),
+                        StableIds.annotationId(s.getSourceKind(), s.getEntryId(), s.getSourceId()))
+                    && Objects.equals(p.getSpec().getParentBookPublicationId(),
+                        StableIds.publicationId(YuejianPublication.KIND_BOOK, s.getEntryId()));
+                return intact ? Mono.just(a) : suspend(p, "ANNOTATION_SOURCE_CHANGED").then(Mono.empty());
+            })
+            .flatMap(a -> publications.fetch(p.getSpec().getParentBookPublicationId())
+                .switchIfEmpty(Mono.defer(() -> suspend(p, "PARENT_BOOK_UNAVAILABLE")
+                    .then(Mono.empty()))))
+            .flatMap(parent -> {
+                if (!YuejianPublication.KIND_BOOK.equals(parent.getSpec().getKind())
+                    || !Objects.equals(parent.getSpec().getSourceRef(), p.getSpec().getEntryId())) {
+                    return suspend(p, "PARENT_BOOK_UNAVAILABLE").then(Mono.empty());
+                }
+                return bookVisible(parent).flatMap(visible -> visible ? Mono.just(parent)
+                    : YuejianPublication.STATUS_SUSPENDED.equals(parent.getSpec().getStatus())
+                        || YuejianPublication.STATUS_WITHDRAWN.equals(parent.getSpec().getStatus())
+                        ? suspend(p, "PARENT_BOOK_UNAVAILABLE").then(Mono.empty()) : Mono.empty());
+            });
+    }
+
+    private Mono<Void> suspend(YuejianPublication p, String reason) {
+        if (!YuejianPublication.STATUS_PUBLISHED.equals(p.getSpec().getStatus())) {
+            return Mono.empty();
+        }
+        p.getSpec().setStatus(YuejianPublication.STATUS_SUSPENDED);
+        p.getSpec().setSuspendReason(reason);
+        p.getSpec().setUpdatedAt(clock.instant());
+        // A simultaneous owner withdrawal or re-publish wins; the public request still hides this row.
+        return publications.update(p).onErrorResume(Retries::isConflict, e -> Mono.empty()).then();
+    }
+
+    /**
+     * 公开输出总闸：配置开关 <strong>且</strong> 非安全模式。
+     *
+     * <p>安全模式让本方法恒为 false，从而四个公开入口一次到位地关掉：
+     * 列表（books/annotations/summaries）返回空页、详情（books/{id}）走
+     * {@code switchIfEmpty} 变成 404「内容不存在」——与"内容本来就不存在"同形，不向访客泄露插件处于何种模式。
+     *
+     * <p>注意 {@code publicAnnotations} 的父项校验会先调 {@code publicBook}，所以带 publicationId 的
+     * 子路由在公开关闭时一直返回 404——这与本方法引入前"publicEnabled=false + 带父项"的行为完全一致，
+     * 没有为本期新增额外分支。
+     */
+    private Mono<Boolean> publicEnabled() {
+        if (safeMode.enabled()) {
+            return Mono.just(false);
+        }
+        return config.load().map(settings -> Boolean.TRUE.equals(settings.getPublicEnabled()));
+    }
+
+    private static YuejianPublication.PublicationSnapshot annotationSnapshot(YuejianAnnotation a) {
+        var snapshot = new YuejianPublication.PublicationSnapshot();
+        snapshot.setSourceKind(a.getSpec().getSourceKind());
+        snapshot.setText(a.getSpec().getText());
+        snapshot.setAbstractText(a.getSpec().getAbstractText());
+        snapshot.setChapterTitle(a.getSpec().getChapterTitle());
+        return snapshot;
+    }
+
+    private static String hashBook(YuejianPublication.PublicationSnapshot s) {
+        return digest(s.getTitle(), s.getAuthor(), s.getCoverUrl(), s.getCategory(),
+            s.getIntro(), s.getPublisher(), s.getReadingState(), s.getProgressPercent());
+    }
+
+    private static String hashAnnotation(YuejianPublication.PublicationSnapshot s) {
+        return digest(s.getSourceKind(), s.getText(), s.getAbstractText(), s.getChapterTitle());
+    }
+
+    private static String hashStats(YuejianPublication.PublicationSnapshot s) {
+        return digest(s.getMode(), s.getPeriodStart(), s.getPeriodEnd(), s.getTotalReadSeconds(),
+            s.getReadDays(), s.getSourceFetchedAt());
+    }
+
+    private static String digest(Object... values) {
+        StringBuilder b = new StringBuilder();
+        for (Object value : values) {
+            String text = value == null ? "" : value.toString();
+            b.append(value == null ? "null:" : "value:").append(text.length()).append(':').append(text);
+        }
+        return StableIds.sha256Hex(b.toString());
+    }
+
+    private static void requireHash(Candidate candidate, String expected) {
+        if (!candidate.sourceHash().equals(expected)) {
+            throw new YuejianApiException(ApiErrorCode.SOURCE_CHANGED, "来源已变更，请重新预览");
+        }
+    }
+
+    private static YuejianApiException blocked() {
+        return new YuejianApiException(ApiErrorCode.PUBLICATION_BLOCKED,
+            "来源未通过公开核查，请先核查或重新发布");
+    }
+
+    private static YuejianPublication publication(Candidate c, Instant now) {
+        var p = new YuejianPublication();
+        var m = new Metadata();
+        m.setName(StableIds.publicationId(c.kind(), c.sourceRef()));
+        p.setMetadata(m);
+        var s = new YuejianPublication.YuejianPublicationSpec();
+        s.setKind(c.kind());
+        s.setSourceRef(c.sourceRef());
+        s.setEntryId(c.entryId());
+        s.setParentBookPublicationId(c.parentId());
+        s.setSnapshot(c.snapshot());
+        s.setSourceHash(c.sourceHash());
+        s.setStatus(YuejianPublication.STATUS_PUBLISHED);
+        s.setPublishedAt(now);
+        s.setUpdatedAt(now);
+        p.setSpec(s);
+        return p;
+    }
+
+    private static Comparator<YuejianPublication> bookOrder(String sort) {
+        if ("title".equals(sort)) {
+            return Comparator.comparing(p -> Objects.toString(p.getSpec().getSnapshot().getTitle(), ""));
+        }
+        if ("progress".equals(sort)) {
+            return Comparator.comparing((YuejianPublication p) ->
+                p.getSpec().getSnapshot().getProgressPercent(), Comparator.nullsLast(Comparator.reverseOrder()));
+        }
+        return Comparator.comparing((YuejianPublication p) -> p.getSpec().getPublishedAt(),
+            Comparator.nullsLast(Comparator.reverseOrder()));
+    }
+
+    private static <T> Page<T> slice(List<T> all, int page, int size) {
+        int from = (int) Math.min((long) (page - 1) * size, all.size());
+        return new Page<>(all.subList(from, Math.min(from + size, all.size())), page, size, all.size());
+    }
+}

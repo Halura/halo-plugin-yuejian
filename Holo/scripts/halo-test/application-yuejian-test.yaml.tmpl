@@ -1,0 +1,45 @@
+# 阅间 T01 隔离测试实例配置模板
+#
+# 用途：仅供本机 T01 验收使用的独立 Halo 2.26.1 实例，绝不复用生产配置。
+# 展开方式：由 scripts/halo-test-start.sh 把 @WORK_DIR@ / @DB_USER@ / @DB_PASSWORD@
+# 替换后写入 .local/halo-2.26.1/application-yuejian-test.yaml（该目录被 .gitignore 排除）。
+#
+# 与 Halo 默认配置（JAR 内 BOOT-INF/classes/application.yaml）的差异：
+#   1. 只监听回环地址 127.0.0.1:18090，且不使用 8090 默认端口；
+#   2. H2 工作目录改到工程内隔离目录，绝不使用 ${user.home}/.halo2；
+#   3. 数据库账号密码不使用默认的 admin/123456，改为启动时随机生成；
+#   4. actuator 只暴露 health/info，不用默认的 include: "*"。
+
+server:
+  port: 18090
+  address: 127.0.0.1
+  forward-headers-strategy: none
+
+spring:
+  r2dbc:
+    url: r2dbc:h2:file:///@WORK_DIR@/db/halo-next?MODE=MySQL&DB_CLOSE_ON_EXIT=FALSE
+    username: @DB_USER@
+    password: @DB_PASSWORD@
+  sql:
+    init:
+      mode: always
+      platform: h2
+
+halo:
+  work-dir: @WORK_DIR@
+  external-url: http://127.0.0.1:18090
+
+logging:
+  file:
+    name: @WORK_DIR@/logs/halo.log
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # globalinfo 只为 Halo Console（管理后台）引导放行：Console 前端启动时会请求
+        # /actuator/globalinfo，缺它会报 User permissions not set in PermissionUtils，
+        # 导致侧边栏为空、插件设置页空白（t13 实测阻断）。该端点载荷只有
+        # externalUrl/locale/siteTitle，不含凭据与权限数据。
+        # 仍**不使用** "*"：保持 T01 的加固意图（避免 Halo 默认的全量暴露）。
+        include: health,info,globalinfo

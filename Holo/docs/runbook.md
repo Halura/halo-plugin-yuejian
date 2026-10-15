@@ -1,0 +1,274 @@
+# 阅间（plugin-yuejian）本地运行手册（T01 + T02 实测版）
+
+本手册里的每一条命令**都在本机真实执行过**，并附上当时看到的结果。凡是没跑通、只是模板上抄来的命令，都不会出现在这里。
+工程根：`REPO_ROOT/Holo/`。所有命令默认在这个目录下执行。
+
+> 隔离红线（每次操作前默读一遍）：只监听 `127.0.0.1:18090`；只用 `.local/halo-2.26.1/work` 这个工作目录；不读生产配置、不碰 `halo.service`、不碰 Cloudflare Tunnel、不用 Docker、不用 Halo 默认账号口令。停止实例只用 PID 文件，绝不按进程名批量 kill。
+
+## 0. 先做这一步：加载本地环境
+
+```bash
+source scripts/local-env.sh
+```
+
+为什么必须先做：这台机器上 `HOME` 不可写（`touch ~/.gradle_test` 会 `Operation not permitted`），Gradle/pnpm 默认往家目录写缓存会直接失败。这个脚本把 `HOME`、`XDG_*`、`GRADLE_USER_HOME` 全部重定向到工作区内的 `.local/tools/`，并把 `JAVA_HOME` 指向本工程的 JDK 21。
+
+## 1. 后端：编译、测试、打包
+
+```bash
+./gradlew --version          # 期望：Gradle 9.4.0 + JVM 21.0.12.1
+./gradlew test               # 期望：BUILD SUCCESSFUL，:test 执行 YuejianPluginTest
+./gradlew clean test build --write-locks
+```
+
+实测结果（2026-10-08）：`BUILD SUCCESSFUL in 2s`，8 个 task 全部执行，产物 `build/libs/plugin-yuejian-1.0.0-alpha.1.jar`（45,439 B）。
+
+说明：
+- `--write-locks` 会更新工程根的 `gradle.lockfile`（254 条），改依赖后必须带上。
+- 第一次联网解析依赖时可能遇到 `Remote host terminated the handshake`（TLS 握手被对端掐断，属网络波动），**直接重试即可**；重试时本手册附带更长超时：
+  ```bash
+  ./gradlew test build --write-locks \
+    -Dorg.gradle.internal.http.connectionTimeout=60000 \
+    -Dorg.gradle.internal.http.socketTimeout=60000
+  ```
+- 打包前 Gradle 会检查 `ui/build/dist` 与 `ui/build/dist-reading` 是否存在；缺了会直接报错并提示先跑前端构建（见下一节）。这是故意的，避免打出「能装但没界面」的插件包。
+
+## 2. 前端：先构建，再打包
+
+顺序不能反：Gradle 只是把前端产物复制进 JAR，前端本身由 pnpm 构建。
+
+```bash
+pnpm --dir ui install --frozen-lockfile     # 期望：Lockfile is up to date / Done
+pnpm --dir ui run typecheck                 # 期望：无输出、退出码 0
+pnpm --dir ui run lint                      # 期望：Found 0 warnings and 0 errors.
+pnpm --dir ui run test:unit                 # 期望：No test files found, exiting with code 0（T01 尚无单测）
+pnpm --dir ui run build                     # Console UI → ui/build/dist（ESM）
+pnpm --dir ui run build:reading             # 前台阅读资源 → ui/build/dist-reading
+```
+
+实测要点：
+- `build` 输出：`[ui-plugin-bundler-kit] Output: ESM (automatic; target Halo 2.26.1)`，产物 `build/dist/ui-plugin.json`、`build/dist/main.<hash>.js`、`build/dist/chunks/YuejianConsoleView.<hash>.js`。
+- `build:reading` 输出：`build/dist-reading/yuejian-reading.js`（129.95 kB，gzip 40.82 kB）+ `yuejian-reading.css`（0.39 kB）。
+- 两条 `Compatibility notes` 只是提示：vue provider 3.5.43 比 Halo 宿主快照 3.5.41 新（best-effort），`@halo-dev/ui-shared` 两侧一致。
+- `pnpm` 的缓存目录由 `ui/.npmrc` 限定在工作区内，原因同第 0 节。
+
+## 3. 隔离 Halo 实例：启动、初始化、停止
+
+```bash
+scripts/halo-test-start.sh    # 期望：[halo-test-start] 已就绪（7s），http://127.0.0.1:18090
+scripts/halo-test-setup.sh    # 只在第一次用；期望：POST /system/setup -> HTTP 204
+scripts/halo-test-stop.sh     # 期望：[halo-test-stop] 已优雅退出（4s）。
+```
+
+脚本做了什么（都可在 `.local/halo-2.26.1/` 下查到）：
+- `secrets.env`（权限 600，已被 `.gitignore` 排除）：数据库口令 24 字节随机、管理员口令 20 字节随机，都只在这台机器上生成，**从不打印**。
+- `application-yuejian-test.yaml`（600）：由 `scripts/halo-test/application-yuejian-test.yaml.tmpl` 渲染，只监听 `127.0.0.1:18090`，`halo.work-dir` 指向 `.local/halo-2.26.1/work`，H2 独立文件中；actuator 只暴露 health/info。
+- 控制台日志追加写 `.local/halo-2.26.1/logs/console.log`（每次启动插入 `====` 分隔标记），Halo 自身日志在 `.local/halo-2.26.1/work/logs/halo.log`。
+- PID 写在 `.local/halo-2.26.1/halo.pid`；停止脚本只对这一个 PID 发 SIGTERM，60 秒不退才 SIGKILL。
+
+### 3.1 环境隔离防线（独立审查 F01 的修复）
+
+问题：Spring 的属性优先级里**环境变量高于配置文件**，所以父 shell 里若存在 `SPRING_R2DBC_URL`、
+`HALO_WORK_DIR`、`SERVER_ADDRESS` 之类的变量，就能把隔离实例悄悄指到别的数据库、别的工作目录或非回环地址。
+`scripts/halo-test-start.sh` 用两层防线处理，任何一层不满足都不会带着风险继续跑：
+
+1. **fail-closed 拒绝（启动前，早于任何文件写入）**：`assert_env_isolated()` 扫描当前环境，
+   命中 `SPRING_*`、`SERVER_*`、`MANAGEMENT_*`、`LOGGING_*`、`HALO_*`（`HALO_TEST_*` 除外）、
+   `JAVA_TOOL_OPTIONS`、`JDK_JAVA_OPTIONS`、`_JAVA_OPTIONS`、`JAVA_OPTS`、`JAVA_OPTIONS`、`CLASSPATH`
+   就打印被点名的变量并 **exit 1**（只打印变量名，不打印值），同时给出清理示例：
+   `env -u SPRING_R2DBC_URL ... bash scripts/halo-test-start.sh`，或
+   `env -i HOME=... PATH=... bash scripts/halo-test-start.sh`。
+2. **用系统属性钉死（`-D` 优先级高于环境变量）**：监听地址/端口、`halo.work-dir`、`spring.config.additional-location`、
+   `spring.r2dbc.url`、日志路径、actuator 暴露项全部以 `-D` 传入；数据库口令仍然只留在 600 权限的 YAML 里，
+   **不上命令行**，避免被 `ps` 看到。
+3. **就绪后的运行时断言**：就绪之后还会用 `lsof` 检查监听套接字非空且**全部在回环**（出现非回环监听就杀掉进程、删 PID 文件并以非 0 退出），
+   并确认本实例的 `.local/halo-2.26.1/work/db/halo-next.mv.db` 存在。所以「脚本 exit 0」本身就意味着这三条断言都过了。
+
+```bash
+# 防线回归（19 项断言；要求 18090 空闲，脚本自己会起停一次实例）
+scripts/halo-test-env-guard-test.sh        # 期望：通过 19，失败 0
+
+# 完全清空父环境也能正常起隔离实例（证明不依赖任何外部注入项）
+env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin bash scripts/halo-test-start.sh   # 期望 exit 0，监听 127.0.0.1:18090
+```
+
+初始化为什么走表单：本版本 `POST /api/v1alpha1/system/setup`（JSON）在未初始化状态下也会 302 到 `/login?authentication_required`，走不通；可用的是服务端渲染的 `POST /system/setup`（实测返回 204）。已初始化的实例再跑 `halo-test-setup.sh` 会打印「实例已初始化…跳过初始化」并正常退出。
+
+## 4. 登录与控制台接口（插件安装、启停）
+
+```bash
+scripts/halo-test-api.sh login
+scripts/halo-test-api.sh plugin-list
+scripts/halo-test-api.sh plugin-install build/libs/plugin-yuejian-1.0.0-alpha.1.jar
+scripts/halo-test-api.sh plugin-state   plugin-yuejian
+scripts/halo-test-api.sh plugin-enable  plugin-yuejian
+scripts/halo-test-api.sh plugin-disable plugin-yuejian
+scripts/halo-test-api.sh plugin-uninstall plugin-yuejian
+scripts/halo-test-api.sh asset /plugins/plugin-yuejian/assets/reading/yuejian-reading.js
+```
+
+实测结果：`login -> HTTP 302`（成功后跳 `/uc`）；`plugin-install -> HTTP 200`；`plugin-set-enabled(true) -> HTTP 200`，2 秒内状态 `phase = STARTED`；禁用后 `phase = DISABLED, enabled = False`；`plugin-uninstall -> HTTP 200` 且 `.local/halo-2.26.1/work/plugins/` 下对应 jar 消失。
+
+底层接口（脚本里就是这些，方便直接 curl 排查）：
+- 登录页 `GET /login`；口令要用页面内嵌的 RSA 公钥（JSEncrypt，PKCS#1 v1.5）加密后再 POST。脚本用 `openssl pkeyutl -encrypt -pubin -inkey ... -pkeyopt rsa_padding_mode:pkcs1` 复现。
+- Console API 前缀 `/apis/api.console.halo.run/v1alpha1`（安装插件：`POST .../plugins/install`，multipart 字段名 `file`）。
+- 扩展 API 前缀 `/apis/plugin.halo.run/v1alpha1`（启用/禁用＝把 `spec.enabled` 改成 true/false 后 `PUT .../plugins/{name}`；卸载＝`DELETE`）。
+- 所有写操作都要带 `X-XSRF-TOKEN` 请求头，值取自 cookie jar 里的 `XSRF-TOKEN`；写操作后 cookie 会轮换，脚本每次都重新读。
+
+## 5. 验收检查（T01 的门禁）
+
+```bash
+# 5.1 两套前端入口都要能访问，且互不干扰
+scripts/halo-test-api.sh asset /plugins/plugin-yuejian/assets/ui/ui-plugin.json          # 期望 200 application/json
+scripts/halo-test-api.sh asset /plugins/plugin-yuejian/assets/reading/yuejian-reading.js # 期望 200 text/javascript
+scripts/halo-test-api.sh asset /plugins/plugin-yuejian/assets/reading/yuejian-reading.css# 期望 200 text/css
+scripts/halo-test-api.sh asset /                                                        # 期望 200 text/html（首页/主题正常）
+
+# 5.2 Console 页面（要带会话）
+curl -s -o /dev/null -w '%{http_code}\n' -b .local/halo-2.26.1/session.cookies \
+  http://127.0.0.1:18090/console                                                        # 期望 200
+
+# 5.3 产物审计：只有一个我们自己的 class，不夹带 Halo/Spring 另一套
+jar tf build/libs/plugin-yuejian-1.0.0-alpha.1.jar | sort
+jar tf build/libs/plugin-yuejian-1.0.0-alpha.1.jar | grep -cE '^run/halo|^org/springframework|^BOOT-INF|^jakarta/'   # 期望 0
+jar tf build/libs/plugin-yuejian-1.0.0-alpha.1.jar | grep -c '\.class$'                                              # 期望 1
+shasum -a 256 build/libs/plugin-yuejian-1.0.0-alpha.1.jar
+
+# 5.4 敏感串扫描（解开 jar 后全量搜）
+rm -rf .local/audit/yj-final && mkdir -p .local/audit/yj-final
+(cd .local/audit/yj-final && jar xf "$OLDPWD/build/libs/plugin-yuejian-1.0.0-alpha.1.jar")
+grep -rIloE "BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AKIA[0-9A-Z]{16}|api[_-]?key[\"'\"' ]*[:=]|Authorization: Bearer" .local/audit/yj-final || echo "无敏感串命中"
+```
+
+实测结果：4 条资源全部 200；`/console` 带会话 200、不带会话 302 到登录页；JAR 19 个条目、class 文件仅 `xyz/tuchuan/yuejian/YuejianPlugin.class`；核心库命中数 0；敏感串无命中。
+
+### 5.5 全生命周期与资源验收（一条命令、37 项断言）
+
+```bash
+scripts/halo-test-acceptance.sh            # 期望：结果：通过 37，失败 0（exit 0）
+```
+
+它按顺序做完并**逐项断言真实响应/异步状态**（不是看脚本退出码）：启动隔离实例并核对 PID/readiness/监听/独立库 →
+登录并核对会话（带会话 200、不带会话 302）→ 重启后插件自动 `True|STARTED` → 首页与两套资源、`/console`、负向 404 对照 →
+禁用轮询到 `False|DISABLED` → 启用轮询回 `True|STARTED` → 卸载轮询到「插件对象与 JAR 都消失」→ 重装后为未启用 →
+启用到 `STARTED` → 重启后仍自动 `STARTED` → 本轮日志类加载错误 0、`ERROR` 0、含
+`Plugin plugin-yuejian started with state STARTED.`。
+
+两条需要写进结论的实测行为（不是缺陷，避免下次误判）：
+- **路由按插件对象注册，与运行状态无关**：插件处于 `DISABLED` 时 `/plugins/plugin-yuejian/assets/reading/yuejian-reading.js` 仍是 200（129952 B）；
+  只有**卸载**（扩展对象消失）后才变 404。验收时不要把「禁用后资源仍可访问」当成漏配。
+- `/` 首页体积在 20681–20997 B 之间波动（主题渲染含时间/随机片段），断言用「>15000 B」而不是精确值。
+
+### 5.6 环境隔离防线回归（F01）
+
+```bash
+scripts/halo-test-env-guard-test.sh        # 期望：通过 19，失败 0（exit 0）
+```
+
+第 1 层用 `.local/audit/f01/` 下的**无害本地值**注入 10 个变量（`SPRING_R2DBC_URL`、`HALO_WORK_DIR`、`SERVER_ADDRESS`、
+`SERVER_PORT`、`SPRING_CONFIG_ADDITIONAL_LOCATION`、`SPRING_APPLICATION_JSON`、`JAVA_TOOL_OPTIONS`、`JDK_JAVA_OPTIONS`、
+`_JAVA_OPTIONS`、`JAVA_OPTS`），断言脚本拒绝启动且点名变量、不留进程/PID/被注入的数据库；
+第 2 层带着同样的注入直接跑脚本里那套 `-D` 命令，断言仍监听 `127.0.0.1:18090`、监听全在回环、注入的 db/work 都没被创建、本实例 db 文件确实被使用。
+
+### 5.7 T02 验收：模型、绑定、权限、凭据校验与 CSRF（一条命令、95 项断言）
+
+```bash
+scripts/halo-test-t02-acceptance.sh              # 期望：通过 95，失败 0（exit 0）；先升级安装 build/libs 里的新 jar
+scripts/halo-test-t02-acceptance.sh --skip-jar   # 期望：通过 94，失败 0（exit 0）；只验不装
+```
+
+覆盖并**逐项断言真实响应**：实例就绪 → 超管登录 → 升级安装 jar → `True|STARTED` →
+`C/session`（64 位 token、`settingsRevision`）→ `YuejianState/main`（`boundOwnerUsername`、`schemaVersion=1`）→
+66 字符 ID 条目创建/按名读取 → **匿名 302**（无数据泄露）→ 外部账号（无角色）**403** →
+临时授予本插件主人角色后重新登录 → `O/session`、`C/status` 命中**第二层 `OWNER_REQUIRED`** →
+撤销授权 → 写保护矩阵（无 token 403、错 token 403、跨站 Origin 403、同站不同主机名 Origin 403、
+非 JSON `Content-Type` 400、缺 `expectedRevision` 428、白名单外字段 400、正确 revision 200、过期 revision 409）→
+首次初始化（清空 ConfigMap 内容 → `expectedRevision=null` 200 → 再传 `null` 409）→
+同步记录置 `RUNNING` → 停用（`DISABLED`）→ 启用 → 重启后幂等初始化（`YuejianState` 版本不变、主人绑定保持、
+条目与同步记录仍可读、配置内容保留、`RUNNING` 被标记 `INTERRUPTED`）→ 日志类加载错误 0、本插件 `ERROR` 0。
+
+第 8 节（T19 追加，30 项）覆盖**凭据真实性与隐私字段写入边界**：用**纯合成 Secret** 验
+`secretConfigured` 四态（无引用 / 指向不存在的 Secret / 存在但 `apiKey` 为空 / `apiKey` 非空），
+`C/session` 与 `C/status` 两处一致；两个响应体与插件、Halo 日志都不含合成 Key；原始模型匿名
+`POST`/`PUT`/`DELETE` 302 且 `Location` 指向登录页、响应体为空；已登录非主人 403；带 Cookie 无 `Origin` 403；
+跨子域 `Origin` 403；正确 `Origin`+CSRF 200 对照；结束后复原 `secretName=null` 并删除合成 Secret 与条目
+（脚本可重复执行）。
+
+两个**脚本自身**的实测经验（不是产品缺陷，重复执行时别再误判为失败）：
+
+- Halo 对 `/login` 有速率限制，短时间连续登录会被瞬时限速（现象：口令正确但拿不到 302 或跳到
+  `/login?error`）。`login_as` 已内置 3 次退避重试（每次间隔 20 秒），日志里出现
+  `[login] ... 第 N 次登录未成功` 属正常重试，不是失败；
+- 插件启动后 `YuejianInitializer` 是**异步**建 `YuejianState` 的，升级安装 jar 后立即断言会 404。
+  脚本已在第 1 节后等到 `yuejianstates/main` 可读（最多 60 秒）。
+
+实测中确认的 Halo 2.26.1 行为（**不是缺陷，别再误判**）：
+
+| 现象 | 说明 |
+| --- | --- |
+| 重名创建返回 **400「名称重复」** | 不是 409。验收脚本按「已存在（重复执行）」接受 |
+| `spec.enabled=false` 后 phase 是 **`DISABLED`** | 不是 `STOPPED`；约 2 秒内到位 |
+| `/login` 口令错误也返回 **302** | 只是跳到 `/login?error=...`。判登录成功必须看 `Location`（非 `/login`）或做会话探针 |
+| 登录用户**新建角色授权后必须重新登录** | Spring Security 的 `Authentication` 在登录时固化在会话里；不重登会一直停在 Halo RBAC 的纯文本 403，到不了第二层 `OwnerGuard` |
+| 角色聚合是**异步**的 | 新 RoleBinding 生效要十几秒，用轮询等待错误码而不是 `sleep` 猜 |
+| Halo 按 `plugin.yaml#spec.configMapName` **预建 ConfigMap** | 删除后还会被 finalizer/GC 拖住，`settingsRevision` 不会立刻归 0；要构造「首次初始化」应改为清空 `data` |
+| ConfigMap 写入会一次跳 2 个版本 | 观测到 `21 → 23`；断言用「revision 前进且不等于旧值」，不要断言 +1 |
+| `/apis/uc.api.*`、`/apis/console.api.*` 对**普通登录用户**的 403 是 Halo 纯文本 | 本插件的 JSON 错误体只有在通过 Halo RBAC 后才会出现（这也证明角色没有把主人才有的权限整体放给 `authenticated`） |
+
+### 5.8 手工核对 O/C 端点（curl）
+
+```bash
+J=.local/halo-2.26.1/session.cookies
+source scripts/local-env.sh                     # 取 HALO_TEST_ADMIN_* 与实例地址
+scripts/halo-test-api.sh login                  # 管理员登录（口令不打印）
+C=http://127.0.0.1:18090/apis/console.api.yuejian.tuchuan.xyz/v1alpha1
+curl -s -b $J -c $J "$C/session" -D -           # 200，body.data.csrfToken / settingsRevision，Cache-Control: no-store
+curl -s -b $J "$C/status"                       # 200，绝不含 Key
+# 写请求：三个头缺一不可（token 取上面的 csrfToken，Origin 必须精确等于 publicOrigin）
+curl -s -b $J -X PUT "$C/settings" \
+  -H 'Content-Type: application/json' \
+  -H "X-Yuejian-CSRF: <64 位 token>" \
+  -H 'Origin: http://127.0.0.1:18090' \
+  --data-binary '{"expectedRevision":"<status 里的 settingsRevision>","syncEnabled":false}'
+```
+
+预期：缺 `X-Yuejian-CSRF` → 403 `CSRF_REJECTED`；Origin 不匹配 → 403；非 JSON `Content-Type` → 400；
+缺 `expectedRevision` → 428；版本过期 → 409 `VERSION_CONFLICT`。
+
+
+## 6. 日志检查（每次启停后都要看）
+
+```bash
+grep -cE "NoSuchMethodError|NoClassDefFoundError|ClassNotFoundException" .local/halo-2.26.1/logs/console.log
+grep -cE "NoSuchMethodError|NoClassDefFoundError|ClassNotFoundException" .local/halo-2.26.1/work/logs/halo.log
+grep -nE "ERROR" .local/halo-2.26.1/work/logs/halo.log
+grep -n "plugin-yuejian" .local/halo-2.26.1/work/logs/halo.log | tail -20
+```
+
+- 前三类致命错误计数实测为 **0**。
+- `ERROR` 不是恒为 0：**Halo 自带的 `ai-foundation` 插件在进程关闭时**会抛
+  `run.halo.app.extension.exception.SchemeNotFoundException: Scheme not found for aifoundation.halo.run/v1alpha1/AiProvider`
+  （栈顶 `AiFoundationPlugin.stop`）。这是 Halo 自带插件的问题，与阅间无关；同一时刻本插件的日志是
+  `Stopped xyz.tuchuan.yuejian.YuejianPlugin` → `Closed plugin context` → `Reset plugin context`，干净退出。
+  验收时如果看到这条 ERROR，要先确认它属于 `ai-foundation`，不要把它算成本插件通过或失败。
+
+## 7. 本机环境限制（踩过的坑，别再踩）
+
+| 现象 | 原因与对策 |
+| --- | --- |
+| `gradle: Could not initialize native services` | HOME 不可写。先 `source scripts/local-env.sh`，把 `GRADLE_USER_HOME` 指到工作区 |
+| `pnpm dlx ... EPERM ... ~/Library/Caches/pnpm/dlx` | `dlx` 的缓存目录写死在 HOME，本沙箱不可用；官方脚手架生成器因此没法跑，骨架按模板原文手写（见 `docs/versions.md` 第 6 节） |
+| 大文件下载中途 `curl` 退出码 18 | 部分传输。用 `curl -C -` 续传，再比对官方 `.sha256` 与字节数 |
+| macOS 没有 `timeout` 命令 | 用工具自带超时，或 `gtimeout` |
+| 依赖解析偶发 `Remote host terminated the handshake` | 网络波动，重试并加长 HTTP 超时（见第 1 节） |
+| 脚本里 `$VAR` 后面紧跟中文全角字符 | 在 `set -u` 下全角字符会被当成变量名的一部分并报 `unbound variable`；一律写 `${VAR}` |
+| `curl -w '%{http_code} %{redirect_url}'` 读 `Location` | 判断登录成败只能这样读，`-o /dev/null` 里没有响应头 |
+| 手工 `curl` 写 ConfigMap 前要 `python3` 去掉 `managedFields`/`deletionTimestamp` | 带上 `managedFields` 会被 Halo 拒绝或造成版本跳动 |
+
+## 8. 明确不做的事
+
+- 不执行 `haloServer` / `watch`（DevTools 的这两个任务可能需要 Docker，T01 禁止）。
+- 不使用 Halo 的默认账号口令，不读生产工作目录，不接生产数据库。
+- 不把真实阅读内容、账号 Cookie、微信读书凭据写进任何工程文件或日志。
+- 不改动、不重启生产博客（`halo.service`）与 Cloudflare Tunnel；本手册所有命令都只作用于 `127.0.0.1:18090` 的隔离实例。
+- **计划里提到的 `test:e2e` 在 T01 还不存在**（没有 e2e 框架、没有测试文件），本手册故意不把它列成可用命令；等真正落地后再补进来，避免留下「写了跑不了」的命令。

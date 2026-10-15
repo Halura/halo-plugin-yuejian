@@ -1,0 +1,21 @@
+{
+  "errcode": 0,
+  "bookId": "b-0001",
+  "title": "脱敏样例书一",
+  "author": "样例作者甲",
+  "translator": "样例译者",
+  "cover": "https://example.invalid/cover1.jpg",
+  "intro": "样例简介文本",
+  "category": "样例分类",
+  "publisher": "样例出版社",
+  "publishTime": 1600000000,
+  "isbn": "978-0-000000-00-0",
+  "wordCount": 123456,
+  "newRating": 85,
+  "newRatingCount": 321,
+  "newRatingDetail": {
+    "title": "神作",
+    "count": 12
+  },
+  "deepLink": "weread://reading?type=1&bookId=b-0001"
+}

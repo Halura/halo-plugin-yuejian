@@ -1,0 +1,13 @@
+{
+  "errcode": 0,
+  "bookId": "b-0001",
+  "book": {
+    "chapterUid": 1001,
+    "chapterOffset": 128,
+    "progress": 1,
+    "updateTime": 1700000900,
+    "recordReadingTime": 3600,
+    "isStartReading": 1
+  },
+  "timestamp": 1700000901
+}
