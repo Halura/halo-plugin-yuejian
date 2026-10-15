@@ -12,10 +12,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import reactor.core.publisher.Mono;
+import xyz.tuchuan.yuejian.config.SafeMode;
 import xyz.tuchuan.yuejian.config.PublicSettings;
 import xyz.tuchuan.yuejian.config.YuejianConfigService;
 import xyz.tuchuan.yuejian.model.YuejianState;
@@ -28,6 +30,7 @@ import xyz.tuchuan.yuejian.repository.StateRepository;
  */
 class ScheduledSyncRunnerTest {
 
+    private SafeMode safeMode;
     private YuejianConfigService config;
     private StateRepository states;
     private SyncRunService syncRuns;
@@ -57,7 +60,8 @@ class ScheduledSyncRunnerTest {
             }
         };
         // 包私有测试构造器：不启动长循环（不调 afterPropertiesSet），单测只打 tick()。
-        runner = new ScheduledSyncRunner(config, states, syncRuns, clock);
+        safeMode = mock(SafeMode.class);
+        runner = new ScheduledSyncRunner(safeMode, config, states, syncRuns, clock);
     }
 
     private void settings(boolean enabled, int intervalHours) {
@@ -73,6 +77,29 @@ class ScheduledSyncRunnerTest {
         spec.setLastSuccessfulShelfAt(last);
         state.setSpec(spec);
         when(states.fetch()).thenReturn(Mono.just(state));
+    }
+
+    @Test
+    @DisplayName("安全模式：tick 直接不开工，不提交任何同步作业")
+    void safeModeSkipsTickEntirely() {
+        // 同一份门禁条件下正常模式会开工，唯一区别是安全模式打开
+        settings(true, 24);
+        stateWithLastSuccess(now.get().minus(Duration.ofHours(100)));
+        when(safeMode.enabled()).thenReturn(true);
+
+        assertThat(runner.tick().block()).isFalse();
+        verify(syncRuns, never()).start(any());
+        assertThat(runner.coolingDown()).isFalse();
+    }
+
+    @Test
+    @DisplayName("调度循环可停可再启（停用→启用循环），重复 stop 不抛错")
+    void loopCanBeRestartedAndStopIsIdempotent() {
+        runner.start();
+        runner.stop();
+        runner.stop();
+        runner.start();
+        runner.stop();
     }
 
     @Test

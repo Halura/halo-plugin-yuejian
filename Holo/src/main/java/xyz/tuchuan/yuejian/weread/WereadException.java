@@ -44,7 +44,9 @@ public class WereadException extends RuntimeException {
         /** 上游业务错误（errcode != 0）或上游 4xx 拒绝。 */
         UPSTREAM_REJECTED,
         /** 本地参数非法（我们自己拦下来的，不出站）。 */
-        INVALID_INPUT
+        INVALID_INPUT,
+        /** 安全模式：出站被本插件主动关闭（§10.3），与上游状态无关。 */
+        SAFE_MODE
     }
 
     /** 上游文本最多保留的字符数。 */
@@ -98,6 +100,7 @@ public class WereadException extends RuntimeException {
             case BAD_RESPONSE, UPSTREAM_REJECTED -> ApiErrorCode.UPSTREAM_BAD_RESPONSE;
             case TOO_LARGE -> ApiErrorCode.CONTENT_TOO_LARGE;
             case INVALID_INPUT -> ApiErrorCode.VALIDATION_FAILED;
+            case SAFE_MODE -> ApiErrorCode.SAFE_MODE;
         };
     }
 
@@ -169,6 +172,15 @@ public class WereadException extends RuntimeException {
 
     public static WereadException invalidInput(String detail) {
         return new WereadException(Kind.INVALID_INPUT, sanitize(detail, "参数非法"), null, null,
+            false);
+    }
+
+    /**
+     * 安全模式：本插件主动阻断出站，不是上游故障，因此<strong>不可重试</strong>、
+     * 也不写 {@code gatewayState}（网关状态描述的是上游关系，不该被本地开关污染）。
+     */
+    public static WereadException safeMode(String message) {
+        return new WereadException(Kind.SAFE_MODE, sanitize(message, "安全模式已开启"), null, null,
             false);
     }
 

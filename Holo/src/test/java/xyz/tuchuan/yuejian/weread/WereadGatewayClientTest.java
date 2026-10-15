@@ -15,6 +15,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.reactive.function.client.WebClient;
+import xyz.tuchuan.yuejian.config.SafeMode;
 import xyz.tuchuan.yuejian.support.ApiErrorCode;
 import reactor.core.scheduler.Schedulers;
 
@@ -299,7 +300,7 @@ class WereadGatewayClientTest {
     void missingKeyMeansNotConfigured() {
         WereadCredentials credentials = mock(WereadCredentials.class);
         when(credentials.apiKey()).thenReturn(reactor.core.publisher.Mono.empty());
-        WereadGatewayClient client = new WereadGatewayClient(credentials, rateLimiter,
+        WereadGatewayClient client = new WereadGatewayClient(safeMode(false), credentials, rateLimiter,
             WebClient.create(), gateway.url(), Duration.ofSeconds(2), Duration.ofSeconds(5),
             List.of(Duration.ofMillis(5), Duration.ofMillis(5)), Schedulers.parallel(),
             Clock.systemUTC());
@@ -316,7 +317,7 @@ class WereadGatewayClientTest {
     void secureClientRefusesLoopback() {
         WereadCredentials credentials = mock(WereadCredentials.class);
         when(credentials.apiKey()).thenReturn(reactor.core.publisher.Mono.just(FAKE_KEY));
-        WereadGatewayClient client = new WereadGatewayClient(credentials, rateLimiter,
+        WereadGatewayClient client = new WereadGatewayClient(safeMode(false), credentials, rateLimiter,
             WereadGatewayClient.secureWebClient(Duration.ofMillis(300)), gateway.url(),
             Duration.ofMillis(300), Duration.ofSeconds(2),
             List.of(Duration.ofMillis(5), Duration.ofMillis(5)), Schedulers.parallel(),
@@ -358,8 +359,33 @@ class WereadGatewayClientTest {
         Duration responseTimeout) {
         WereadCredentials credentials = mock(WereadCredentials.class);
         when(credentials.apiKey()).thenReturn(reactor.core.publisher.Mono.just(FAKE_KEY));
-        return new WereadGatewayClient(credentials, rateLimiter, WebClient.create(), gateway.url(),
+        return new WereadGatewayClient(safeMode(false), credentials, rateLimiter, WebClient.create(), gateway.url(),
             responseTimeout, budget, backoffs, Schedulers.parallel(), Clock.systemUTC());
+    }
+
+    @Test
+    @DisplayName("安全模式：出站被硬阻断，本地假网关一条请求都收不到")
+    void safeModeBlocksOutboundAtHttpBoundary() {
+        WereadCredentials credentials = mock(WereadCredentials.class);
+        when(credentials.apiKey()).thenReturn(reactor.core.publisher.Mono.just(FAKE_KEY));
+        WereadGatewayClient client = new WereadGatewayClient(safeMode(true), credentials, rateLimiter,
+            WebClient.create(), gateway.url(), Duration.ofSeconds(2), Duration.ofSeconds(5),
+            List.of(Duration.ofMillis(5), Duration.ofMillis(5)), Schedulers.parallel(),
+            Clock.systemUTC());
+
+        WereadException error = expectError(client.call(WereadGateway.API_SHELF_SYNC, Map.of()));
+
+        assertThat(error.kind()).isEqualTo(WereadException.Kind.SAFE_MODE);
+        assertThat(error.apiErrorCode()).isEqualTo(ApiErrorCode.SAFE_MODE);
+        assertThat(error.transportRetryable()).isFalse();
+        assertThat(gateway.requestCount()).isZero();
+    }
+
+    /** 安全模式替身：本组用例默认关闭出站阻断。 */
+    private static SafeMode safeMode(boolean enabled) {
+        SafeMode safe = mock(SafeMode.class);
+        when(safe.enabled()).thenReturn(enabled);
+        return safe;
     }
 
     /** 直接执行并断言失败，返回异常本体（避免测试静默通过）。 */

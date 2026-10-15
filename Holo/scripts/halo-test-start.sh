@@ -111,6 +111,10 @@ JAVA_ARGS=(
   # globalinfo：Halo Console 引导所需（只含 externalUrl/locale/siteTitle）；仍不用 "*"。
   -Dmanagement.endpoints.web.exposure.include=health,info,globalinfo
 )
+if [ "${HALO_TEST_SAFE_MODE:-false}" = "true" ]; then
+  JAVA_ARGS+=(-Dyuejian.safe-mode=true)
+  echo "[halo-test-start] 已启用安全模式：-Dyuejian.safe-mode=true"
+fi
 
 # 日志用追加（>>）而不是覆盖（>），并在每次启动前插入分隔标记：
 # 这样「重启后仍无 NoSuchMethodError/ClassNotFound」可以在同一份日志里逐次核对。

@@ -49,6 +49,18 @@ public class SyncMutex {
         }
     }
 
+    /**
+     * 无视持有者直接释放（插件停用路径专用）。
+     *
+     * <p>停用时在途作业会被取消，可能来不及走 {@code doFinally} 的释放；若不放掉这把锁，
+     * 重新启用后所有同步都会拿到 409 {@code SYNC_BUSY}，变成"重启一次就再也同步不了"。
+     * 因此这里是"停用必须成功"的兜底，而不是常规释放路径。
+     */
+    public synchronized void releaseAll() {
+        activeRunId = null;
+        activeRequestKey = null;
+    }
+
     /** 占用结果。 */
     public record Decision(boolean acquired, boolean sameRequest, String activeRunId) {
     }

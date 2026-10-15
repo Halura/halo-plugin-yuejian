@@ -57,6 +57,16 @@ public class YuejianApiException extends RuntimeException {
         return new YuejianApiException(ApiErrorCode.SYNC_BUSY, message);
     }
 
+    /**
+     * 安全模式（§10.3）：出站与公开被强制关闭时拒绝操作。
+     *
+     * <p>与 {@code ConfigOriginPolicy} 里"站点外部地址未知"那条是<strong>两个原因、同一个错误码</strong>：
+     * 都表示"现在不该有出站或写入"，调用方只按 503 {@code SAFE_MODE} 处理即可。
+     */
+    public static YuejianApiException safeMode(String message) {
+        return new YuejianApiException(ApiErrorCode.SAFE_MODE, message);
+    }
+
     public static YuejianApiException internal(String message, Throwable cause) {
         return new YuejianApiException(ApiErrorCode.INTERNAL_ERROR, message, cause);
     }

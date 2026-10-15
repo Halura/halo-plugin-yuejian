@@ -12,6 +12,7 @@ import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.Metadata;
+import xyz.tuchuan.yuejian.config.SafeMode;
 import xyz.tuchuan.yuejian.config.YuejianConfigService;
 import xyz.tuchuan.yuejian.model.YuejianAnnotation;
 import xyz.tuchuan.yuejian.model.YuejianEntry;
@@ -39,12 +40,13 @@ public class PublicationService {
     private final StateRepository states;
     private final SourceVisibilityGate gate;
     private final YuejianConfigService config;
+    private final SafeMode safeMode;
     private final Clock clock;
 
     public PublicationService(PublicationRepository publications, EntryRepository entries,
                               AnnotationRepository annotations, StatsRepository stats,
                               StateRepository states, SourceVisibilityGate gate,
-                              YuejianConfigService config, Clock clock) {
+                              YuejianConfigService config, SafeMode safeMode, Clock clock) {
         this.publications = publications;
         this.entries = entries;
         this.annotations = annotations;
@@ -52,6 +54,7 @@ public class PublicationService {
         this.states = states;
         this.gate = gate;
         this.config = config;
+        this.safeMode = safeMode;
         this.clock = clock;
     }
 
@@ -430,7 +433,21 @@ public class PublicationService {
         return publications.update(p).onErrorResume(Retries::isConflict, e -> Mono.empty()).then();
     }
 
+    /**
+     * 公开输出总闸：配置开关 <strong>且</strong> 非安全模式。
+     *
+     * <p>安全模式让本方法恒为 false，从而四个公开入口一次到位地关掉：
+     * 列表（books/annotations/summaries）返回空页、详情（books/{id}）走
+     * {@code switchIfEmpty} 变成 404「内容不存在」——与"内容本来就不存在"同形，不向访客泄露插件处于何种模式。
+     *
+     * <p>注意 {@code publicAnnotations} 的父项校验会先调 {@code publicBook}，所以带 publicationId 的
+     * 子路由在公开关闭时一直返回 404——这与本方法引入前"publicEnabled=false + 带父项"的行为完全一致，
+     * 没有为本期新增额外分支。
+     */
     private Mono<Boolean> publicEnabled() {
+        if (safeMode.enabled()) {
+            return Mono.just(false);
+        }
         return config.load().map(settings -> Boolean.TRUE.equals(settings.getPublicEnabled()));
     }
 

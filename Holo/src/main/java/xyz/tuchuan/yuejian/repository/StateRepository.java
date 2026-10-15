@@ -7,7 +7,6 @@ import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.Metadata;
 import run.halo.app.extension.ReactiveExtensionClient;
-import xyz.tuchuan.yuejian.YuejianConstants;
 import xyz.tuchuan.yuejian.model.YuejianState;
 import xyz.tuchuan.yuejian.support.Retries;
 import xyz.tuchuan.yuejian.support.YuejianApiException;
@@ -37,27 +36,12 @@ public class StateRepository {
     }
 
     /**
-     * 取出单例，不存在则创建（不含 schemaVersion，交由初始化器在成功初始化后写入）。
+     * 取出单例，不存在则创建（不含 schemaVersion，交由迁移状态机在成功后写入）。
      *
      * <p>幂等：已存在时<strong>不做任何写入</strong>。
      */
     public Mono<YuejianState> ensureExists() {
         return fetch().switchIfEmpty(Mono.defer(this::create));
-    }
-
-    /** 首次成功初始化后写入 schemaVersion；已是目标版本则原样返回（幂等）。 */
-    public Mono<YuejianState> markInitialized() {
-        return ensureExists().flatMap(state -> {
-            if (state.getSpec() == null) {
-                state.setSpec(newSpec());
-            }
-            Integer current = state.getSpec().getSchemaVersion();
-            if (current != null && current == YuejianConstants.SCHEMA_VERSION) {
-                return Mono.just(state);
-            }
-            state.getSpec().setSchemaVersion(YuejianConstants.SCHEMA_VERSION);
-            return Retries.onConflict(client.update(state));
-        });
     }
 
     /** 已绑定主人的用户名；未绑定返回空。 */
