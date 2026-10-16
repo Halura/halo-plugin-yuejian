@@ -16,7 +16,7 @@
 //
 // 契约来源：`docs/openapi.yaml`（B02 冻结）文件头三组前缀表 + `components.schemas.Error`。
 
-import type { ApiEnvelope, ApiErrorBody, ApiMeta } from "./contract";
+import type { ApiEnvelope, ApiErrorBody, ApiMeta, ContractErrorCode } from "./contract";
 
 /** 三组端点前缀（`docs/openapi.yaml:24-27`）。 */
 export const API_GROUP = {
@@ -30,39 +30,20 @@ export const API_GROUP = {
 
 export type ApiGroup = keyof typeof API_GROUP;
 
-/** schema `Error.code` 的完整枚举（openapi.yaml:1415）。 */
-export type ContractErrorCode =
-  | "VALIDATION_FAILED"
-  | "PAGE_TOKEN_INVALID"
-  | "LOGIN_REQUIRED"
-  | "OWNER_REQUIRED"
-  | "CSRF_REJECTED"
-  | "NOT_FOUND"
-  | "VERSION_CONFLICT"
-  | "SYNC_BUSY"
-  | "SOURCE_CHANGED"
-  | "PUBLICATION_BLOCKED"
-  | "CONTENT_TOO_LARGE"
-  | "CAPABILITY_UNAVAILABLE"
-  | "DATA_LIMIT_EXCEEDED"
-  | "VERSION_REQUIRED"
-  | "RATE_LIMITED"
-  | "INTERNAL_ERROR"
-  | "UPSTREAM_BAD_RESPONSE"
-  | "UPSTREAM_FAILED"
-  | "NOT_CONFIGURED"
-  | "UPSTREAM_AUTH_REQUIRED"
-  | "SKILL_UPGRADE_REQUIRED"
-  | "MIGRATION_REQUIRED"
-  | "SAFE_MODE"
-  | "UPSTREAM_TIMEOUT";
+/**
+ * 契约错误码：定义在 `contract.ts`（它才是冻结 schema 的镜像），这里只做再导出，
+ * 让既有 `from "./http"` 的引用继续可用。
+ */
+export type { ContractErrorCode } from "./contract";
 
 /** 仅由本客户端产生的码，**不会**出现在服务端响应里（端点契约未定义，故不放进 API 文档）。 */
 export type ClientErrorCode =
   /** 网络层失败（fetch 抛错、DNS/断网）。 */
   | "CLIENT_NETWORK"
   /** HTTP 失败但不是插件错误信封（例如 Halo 自己的 403、网关错误页、非 JSON 响应）。 */
-  | "CLIENT_BAD_RESPONSE";
+  | "CLIENT_BAD_RESPONSE"
+  /** 超过本客户端的请求超时（服务端未在预算内响应）；与「调用方主动取消」不同。 */
+  | "CLIENT_TIMEOUT";
 
 export type YuejianErrorCode = ContractErrorCode | ClientErrorCode;
 
@@ -134,6 +115,11 @@ export class RequestSequencer {
   /** 开始一次请求：取消同 key 的在途请求，返回新 token。 */
   begin(key: string): RequestToken {
     this.controllers.get(key)?.abort();
+    // 序号只增（不重号才不会把旧 token 误判成最新）。实际不可能达到 2^53 次请求，
+    // 但真到上限时 `id + 1` 会失去精度；只在确实没有在途请求时归零，才是安全的。
+    if (this.nextId >= Number.MAX_SAFE_INTEGER && this.controllers.size === 0) {
+      this.nextId = 1;
+    }
     const id = this.nextId;
     this.nextId += 1;
     const controller = new AbortController();
@@ -204,6 +190,17 @@ function isLoginRedirect(response: Response): boolean {
   return response.type === "opaqueredirect" || response.status === 0;
 }
 
+/**
+ * 单次请求的默认超时（毫秒）。
+ *
+ * 取值必须**大于**上游同步调用的总预算：`WereadGateway.OPERATION_BUDGET` 是 40 秒，
+ * 而 `O/search`、`O/recommendations`、`O/similar/{entryId}`、`O/catalog-entries`
+ * 与 `O/entries/{entryId}/chapters` 会在**请求内**同步调用微信读书网关。
+ * 超时短于该预算会把合法的慢请求误判成失败；60 秒既留出余量，又能把「一直转圈」
+ * 变成用户可见、可重试的失败态。
+ */
+export const REQUEST_TIMEOUT_MS = 60_000;
+
 async function send(spec: RequestSpec): Promise<Response> {
   const headers = new Headers({ Accept: "application/json" });
   Object.entries(spec.headers ?? {}).forEach(([name, value]) => headers.set(name, value));
@@ -213,6 +210,22 @@ async function send(spec: RequestSpec): Promise<Response> {
     headers.set("Content-Type", "application/json");
     body = JSON.stringify(spec.body);
   }
+
+  // 调用方的取消信号（`RequestSequencer`）与超时信号合并到同一个 controller：
+  // 两者都会 abort `fetch`，但必须区分——「调用方取消」是预期内的过时（静默丢弃），
+  // 「超时」是必须让用户看见并重试的失败。
+  const external = spec.token?.signal;
+  if (external?.aborted) {
+    throw new RequestAbortedError();
+  }
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort();
+  external?.addEventListener("abort", forwardAbort);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
 
   // 注意：`Origin` 是 fetch 的禁止头，浏览器会自动为同源写请求带上；
   // 客户端既不能也不应设置它（写端点的 Origin 校验由浏览器完成）。
@@ -224,11 +237,20 @@ async function send(spec: RequestSpec): Promise<Response> {
       body,
       credentials: "same-origin",
       redirect: "manual",
-      signal: spec.token?.signal,
+      signal: controller.signal,
     });
   } catch (error) {
-    if (spec.token?.signal.aborted) {
+    if (external?.aborted) {
       throw new RequestAbortedError();
+    }
+    if (timedOut) {
+      throw new YuejianApiError({
+        code: "CLIENT_TIMEOUT",
+        status: 0,
+        retryable: true,
+        requestId: null,
+        message: `请求超过 ${REQUEST_TIMEOUT_MS / 1000} 秒没有响应，已取消；请稍后重试`,
+      });
     }
     if (error instanceof DOMException && error.name === "AbortError") {
       throw new RequestAbortedError();
@@ -240,6 +262,9 @@ async function send(spec: RequestSpec): Promise<Response> {
       requestId: null,
       message: "网络请求失败，请检查网络后重试",
     });
+  } finally {
+    clearTimeout(timer);
+    external?.removeEventListener("abort", forwardAbort);
   }
 
   if (isLoginRedirect(response)) {

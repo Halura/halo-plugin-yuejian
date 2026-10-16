@@ -24,11 +24,43 @@ export interface ApiEnvelope<T> {
   meta: ApiMeta;
 }
 
+/**
+ * schema `Error.code` 的完整枚举（openapi.yaml:1655-1690，`components.schemas.Error.properties.code.enum`）。
+ *
+ * 定义放在契约层而不是 HTTP 客户端层：它是**主干声明的取值集合**，
+ * 客户端自己产生的码（网络失败、非插件信封、超时）不属于契约，另在 `http.ts` 里补。
+ */
+export type ContractErrorCode =
+  | "VALIDATION_FAILED"
+  | "PAGE_TOKEN_INVALID"
+  | "LOGIN_REQUIRED"
+  | "OWNER_REQUIRED"
+  | "CSRF_REJECTED"
+  | "NOT_FOUND"
+  | "VERSION_CONFLICT"
+  | "SYNC_BUSY"
+  | "SOURCE_CHANGED"
+  | "PUBLICATION_BLOCKED"
+  | "CONTENT_TOO_LARGE"
+  | "CAPABILITY_UNAVAILABLE"
+  | "DATA_LIMIT_EXCEEDED"
+  | "VERSION_REQUIRED"
+  | "RATE_LIMITED"
+  | "INTERNAL_ERROR"
+  | "UPSTREAM_BAD_RESPONSE"
+  | "UPSTREAM_FAILED"
+  | "NOT_CONFIGURED"
+  | "UPSTREAM_AUTH_REQUIRED"
+  | "SKILL_UPGRADE_REQUIRED"
+  | "MIGRATION_REQUIRED"
+  | "SAFE_MODE"
+  | "UPSTREAM_TIMEOUT";
+
 /** 失败信封（schema `Failure`，openapi.yaml:1432）。 */
 export interface ApiErrorBody {
   error: {
-    /** schema `Error.code`（openapi.yaml:1415）。 */
-    code: string;
+    /** schema `Error.code`（openapi.yaml:1651）。 */
+    code: ContractErrorCode;
     message: string;
     retryable: boolean;
     requestId: string;

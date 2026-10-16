@@ -238,18 +238,18 @@ export const ShelfPage = defineComponent({
       void ok;
     };
 
+    // 首屏与「身份切换」共用同一条路径：`immediate` 让它同时承担初始加载，
+    // 避免再写一次 `void load()`——两处并存时，日后把 watch 改成 immediate 就会双发请求。
     watch(() => props.owner, () => {
       page.value = 1;
       selected.value = null;
       void load();
-    });
+    }, { immediate: true });
 
     onUnmounted(() => {
       sync?.stop();
       sequencer.cancelAll();
     });
-
-    void load();
 
     const renderToolbar = () => {
       const items: VNodeChild[] = [

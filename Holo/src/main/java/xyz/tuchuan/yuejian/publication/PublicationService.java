@@ -88,7 +88,8 @@ public class PublicationService {
     }
 
     public Mono<Preview> preview(String kind, String sourceRef, boolean includeProgress) {
-        return candidate(kind, sourceRef, includeProgress).map(c -> {
+        Mono<Boolean> stateFresh = stateFreshness().cache();
+        return candidate(kind, sourceRef, includeProgress, stateFresh).map(c -> {
             var ephemeral = publication(c, clock.instant());
             Map<String, Object> snapshot = new LinkedHashMap<>(switch (kind) {
                 case YuejianPublication.KIND_BOOK -> PublicProjection.book(ephemeral);
@@ -121,7 +122,8 @@ public class PublicationService {
         String id = StableIds.publicationId(kind, ref);
         return publications.fetch(id).flatMap(ignored -> Mono.<Receipt>error(
                 YuejianApiException.versionConflict("发布记录已存在，请用条件更新")))
-            .switchIfEmpty(Mono.defer(() -> candidate(kind, ref, includeProgress)
+            .switchIfEmpty(Mono.defer(() -> candidate(kind, ref, includeProgress,
+                    stateFreshness().cache())
                 .flatMap(c -> {
                     requireHash(c, expectedHash);
                     return publications.create(publication(c, clock.instant())).map(Receipt::of);
@@ -140,7 +142,8 @@ public class PublicationService {
                 if (!id.equals(StableIds.publicationId(kind, ref))) {
                     return Mono.error(YuejianApiException.validationFailed("发布来源不可变更"));
                 }
-                return candidate(kind, ref, includeProgress).flatMap(c -> {
+                return candidate(kind, ref, includeProgress, stateFreshness().cache())
+                    .flatMap(c -> {
                     requireHash(c, expectedHash);
                     var spec = existing.getSpec();
                     spec.setSnapshot(c.snapshot());
@@ -171,18 +174,18 @@ public class PublicationService {
     }
 
     public Mono<Page<OwnerItem>> ownerList(String kind, String status, int page, int size) {
-        return publications.listAll()
-            .filter(p -> kind == null || kind.equals(p.getSpec().getKind()))
+        // 全量读取改为按已建索引的 spec.kind / spec.status 在库里过滤；状态新鲜度只读一次。
+        Mono<Boolean> stateFresh = stateFreshness().cache();
+        return publications.listFiltered(kind, status)
             .concatMap(p -> {
                 if (YuejianPublication.KIND_BOOK.equals(p.getSpec().getKind())) {
-                    return bookVisible(p).thenReturn(p);
+                    return bookVisible(p, stateFresh).thenReturn(p);
                 }
                 if (YuejianPublication.KIND_ANNOTATION.equals(p.getSpec().getKind())) {
-                    return annotationParent(p).thenReturn(p);
+                    return annotationParent(p, stateFresh).thenReturn(p);
                 }
                 return Mono.just(p);
             })
-            .filter(p -> status == null || status.equals(p.getSpec().getStatus()))
             .sort(Comparator.comparing((YuejianPublication p) -> p.getSpec().getPublishedAt(),
                 Comparator.nullsLast(Comparator.reverseOrder()))
                 .thenComparing(p -> p.getMetadata().getName()))
@@ -192,10 +195,11 @@ public class PublicationService {
     public Mono<Page<Map<String, Object>>> publicBooks(String q, String status, String sort,
                                                        int page, int size) {
         String query = q == null ? null : q.toLowerCase(java.util.Locale.ROOT);
+        Mono<Boolean> stateFresh = stateFreshness().cache();
         return publicEnabled().flatMap(enabled -> enabled
-            ? publications.listAll()
-                .filter(p -> YuejianPublication.KIND_BOOK.equals(p.getSpec().getKind()))
-                .concatMap(p -> bookVisible(p).filter(Boolean::booleanValue).map(v -> p))
+            ? publications.listFiltered(YuejianPublication.KIND_BOOK, null)
+                .concatMap(p -> bookVisible(p, stateFresh)
+                    .filter(Boolean::booleanValue).map(v -> p))
                 .filter(p -> query == null ||
                     Objects.toString(p.getSpec().getSnapshot().getTitle(), "")
                         .toLowerCase(java.util.Locale.ROOT).contains(query))
@@ -209,9 +213,10 @@ public class PublicationService {
         if (id == null || !id.matches("p-[a-f0-9]{64}")) {
             return Mono.error(YuejianApiException.notFound("内容不存在"));
         }
+        Mono<Boolean> stateFresh = stateFreshness().cache();
         return publicEnabled().flatMap(enabled -> enabled ? publications.fetch(id)
             .filter(p -> YuejianPublication.KIND_BOOK.equals(p.getSpec().getKind()))
-            .flatMap(p -> bookVisible(p).filter(Boolean::booleanValue)
+            .flatMap(p -> bookVisible(p, stateFresh).filter(Boolean::booleanValue)
                 .map(v -> PublicProjection.book(p))) : Mono.empty())
             .switchIfEmpty(Mono.error(YuejianApiException.notFound("内容不存在")));
     }
@@ -220,36 +225,37 @@ public class PublicationService {
                                                                int page, int size) {
         // A direct child route must not reveal whether an unpublished parent has children.
         Mono<Void> parentCheck = parentId == null ? Mono.empty() : publicBook(parentId).then();
+        Mono<Boolean> stateFresh = stateFreshness().cache();
         return parentCheck.then(publicEnabled().flatMap(enabled -> enabled
-            ? publications.listAll()
-                .filter(p -> YuejianPublication.KIND_ANNOTATION.equals(p.getSpec().getKind()))
+            ? publications.listFiltered(YuejianPublication.KIND_ANNOTATION, null)
                 .filter(p -> parentId == null || parentId.equals(p.getSpec().getParentBookPublicationId()))
                 .filter(p -> p.getSpec().getSnapshot() != null)
                 .filter(p -> kind == null || kind.equals(p.getSpec().getSnapshot().getSourceKind()))
-                .concatMap(p -> annotationParent(p).map(parent -> PublicProjection.annotation(p, parent)))
+                .concatMap(p -> annotationParent(p, stateFresh)
+                    .map(parent -> PublicProjection.annotation(p, parent)))
                 .collectList().map(all -> slice(all, page, size))
             : Mono.just(new Page<>(List.of(), page, size, 0))));
     }
 
     public Mono<Page<Map<String, Object>>> publicStats(int page, int size) {
         return publicEnabled().flatMap(enabled -> enabled
-            ? publications.listAll()
-                .filter(p -> YuejianPublication.KIND_STATS.equals(p.getSpec().getKind())
-                    && YuejianPublication.STATUS_PUBLISHED.equals(p.getSpec().getStatus()))
+            ? publications.listFiltered(YuejianPublication.KIND_STATS,
+                    YuejianPublication.STATUS_PUBLISHED)
                 .sort(Comparator.comparing((YuejianPublication p) -> p.getSpec().getPublishedAt(),
                     Comparator.nullsLast(Comparator.reverseOrder())))
                 .map(PublicProjection::stats).collectList().map(all -> slice(all, page, size))
             : Mono.just(new Page<>(List.of(), page, size, 0)));
     }
 
-    private Mono<Candidate> candidate(String kind, String ref, boolean progress) {
+    private Mono<Candidate> candidate(String kind, String ref, boolean progress,
+                                      Mono<Boolean> stateFresh) {
         if (ref == null || ref.isBlank() || ref.length() > 253) {
             return Mono.error(YuejianApiException.validationFailed("sourceRef 不合法"));
         }
         return switch (kind) {
             case YuejianPublication.KIND_BOOK -> entries.fetch(ref)
                 .switchIfEmpty(Mono.error(YuejianApiException.notFound("来源不存在")))
-                .flatMap(entry -> bookReady(entry).flatMap(ready -> {
+                .flatMap(entry -> bookReady(entry, stateFresh).flatMap(ready -> {
                     if (!ready) {
                         return Mono.error(blocked());
                     }
@@ -283,7 +289,7 @@ public class PublicationService {
                     String parentId = StableIds.publicationId(YuejianPublication.KIND_BOOK, s.getEntryId());
                     return publications.fetch(parentId)
                         .switchIfEmpty(Mono.error(blocked()))
-                        .flatMap(parent -> bookVisible(parent).flatMap(ready -> {
+                        .flatMap(parent -> bookVisible(parent, stateFresh).flatMap(ready -> {
                             if (!ready) {
                                 return Mono.error(blocked());
                             }
@@ -320,14 +326,14 @@ public class PublicationService {
         };
     }
 
-    private Mono<Boolean> bookVisible(YuejianPublication p) {
+    private Mono<Boolean> bookVisible(YuejianPublication p, Mono<Boolean> stateFresh) {
         if (!YuejianPublication.STATUS_PUBLISHED.equals(p.getSpec().getStatus())
             || !YuejianPublication.KIND_BOOK.equals(p.getSpec().getKind())
             || p.getSpec().getSnapshot() == null || p.getSpec().getSourceRef() == null) {
             return Mono.just(false);
         }
         // A stale complete shelf or closed restart gate is temporary: hide, but do NOT suspend.
-        return freshShelf().flatMap(fresh -> {
+        return freshShelf(stateFresh).flatMap(fresh -> {
             if (!fresh) {
                 return Mono.just(false);
             }
@@ -345,8 +351,8 @@ public class PublicationService {
         });
     }
 
-    private Mono<Boolean> bookReady(YuejianEntry entry) {
-        return freshShelf().map(fresh -> fresh && bookSourceValid(entry));
+    private Mono<Boolean> bookReady(YuejianEntry entry, Mono<Boolean> stateFresh) {
+        return freshShelf(stateFresh).map(fresh -> fresh && bookSourceValid(entry));
     }
 
     private boolean privacyAgeExpired(YuejianEntry entry) {
@@ -372,10 +378,22 @@ public class PublicationService {
             && !checked.isAfter(clock.instant());
     }
 
-    private Mono<Boolean> freshShelf() {
+    /**
+     * 门禁判定：部分是内存开关、部分是库里的状态。
+     *
+     * <p>内存门禁（{@code gate}）<strong>逐条现查</strong>——一次同步在请求进行中开始时必须立刻隐藏，
+     * 缓存它会放过合并中的中间态。库里的状态新鲜度则由调用方预先 {@code cache()} 一次后复用
+     * （见 {@link #stateFreshness()}），把「每条记录各读一次 YuejianState」收敛成「每个请求读一次」。
+     */
+    private Mono<Boolean> freshShelf(Mono<Boolean> stateFresh) {
         if (!gate.isOpen()) {
             return Mono.just(false);
         }
+        return stateFresh;
+    }
+
+    /** 读一次状态资源，判断最近一次完整书架同步是否在 24 小时内且已就绪。 */
+    private Mono<Boolean> stateFreshness() {
         Instant now = clock.instant();
         return states.fetch().map(state -> state.getSpec() != null
             && Boolean.TRUE.equals(state.getSpec().getSourceVisibilityReady())
@@ -385,7 +403,8 @@ public class PublicationService {
             .defaultIfEmpty(false);
     }
 
-    private Mono<YuejianPublication> annotationParent(YuejianPublication p) {
+    private Mono<YuejianPublication> annotationParent(YuejianPublication p,
+                                                      Mono<Boolean> stateFresh) {
         if (!YuejianPublication.STATUS_PUBLISHED.equals(p.getSpec().getStatus())
             || p.getSpec().getSnapshot() == null || p.getSpec().getSourceRef() == null
             || p.getSpec().getParentBookPublicationId() == null) {
@@ -415,7 +434,7 @@ public class PublicationService {
                     || !Objects.equals(parent.getSpec().getSourceRef(), p.getSpec().getEntryId())) {
                     return suspend(p, "PARENT_BOOK_UNAVAILABLE").then(Mono.empty());
                 }
-                return bookVisible(parent).flatMap(visible -> visible ? Mono.just(parent)
+                return bookVisible(parent, stateFresh).flatMap(visible -> visible ? Mono.just(parent)
                     : YuejianPublication.STATUS_SUSPENDED.equals(parent.getSpec().getStatus())
                         || YuejianPublication.STATUS_WITHDRAWN.equals(parent.getSpec().getStatus())
                         ? suspend(p, "PARENT_BOOK_UNAVAILABLE").then(Mono.empty()) : Mono.empty());
@@ -474,7 +493,20 @@ public class PublicationService {
             s.getReadDays(), s.getSourceFetchedAt());
     }
 
-    private static String digest(Object... values) {
+    /**
+     * 把一组字段拼成稳定指纹。
+     *
+     * <p>编码是<strong>长度前缀</strong>形式（{@code value:<长度>:<内容>}，null 为 {@code null:0:}），
+     * 而不是用分隔符直接拼接：字段边界由长度唯一确定，所以内容本身带冒号、数字，
+     * 甚至带 {@code value:} 字面量都不会造成歧义——不同的字段列表拼不出同一个字符串。
+     *
+     * <p>编码格式与哈希算法属于对外契约（已入库的 {@code spec.sourceHash} 都是这么算出来的），
+     * 改动会让存量发布记录的来源哈希对不上，因此<strong>不可随手修改</strong>。
+     *
+     * <p>包内可见而非 {@code private}：这条「无歧义」性质由
+     * {@code PublicationServiceTest#digestEncodingIsUnambiguous} 钉住。
+     */
+    static String digest(Object... values) {
         StringBuilder b = new StringBuilder();
         for (Object value : values) {
             String text = value == null ? "" : value.toString();

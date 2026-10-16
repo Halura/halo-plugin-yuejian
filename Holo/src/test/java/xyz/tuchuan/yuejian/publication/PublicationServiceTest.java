@@ -147,7 +147,8 @@ class PublicationServiceTest {
         when(annotations.fetch(ANNOTATION)).thenAnswer(inv -> Mono.just(annotation(true, "初始📜")));
         var preview = service.preview("ANNOTATION", ANNOTATION, false).block();
         var published = annotationPublication(preview.sourceHash(), "初始📜");
-        when(publications.listAll()).thenAnswer(inv -> Flux.just(published));
+        when(publications.listFiltered("ANNOTATION", null))
+            .thenAnswer(inv -> Flux.just(published));
         assertThat(service.publicAnnotations(null, null, 1, 10).block().total()).isEqualTo(1);
         when(annotations.fetch(ANNOTATION)).thenAnswer(inv -> Mono.just(annotation(true, "上游改变")));
         assertThat(service.publicAnnotations(null, null, 1, 10).block().total()).isZero();
@@ -163,7 +164,7 @@ class PublicationServiceTest {
         var hidden = bookPublication();
         hidden.getMetadata().setName("p-" + "b".repeat(64));
         hidden.getSpec().setStatus(YuejianPublication.STATUS_WITHDRAWN);
-        when(publications.listAll()).thenAnswer(inv -> Flux.just(hidden, visible));
+        when(publications.listFiltered("BOOK", null)).thenAnswer(inv -> Flux.just(hidden, visible));
         assertThat(service.publicBooks(null, null, "published", 1, 1).block().total()).isEqualTo(1);
         assertThat(visible.getSpec().getStatus()).isEqualTo(YuejianPublication.STATUS_PUBLISHED);
         when(config.load()).thenAnswer(inv -> Mono.just(settings(false)));
@@ -171,7 +172,8 @@ class PublicationServiceTest {
         when(config.load()).thenAnswer(inv -> Mono.just(settings(true)));
         gate.close();
         var statsPublication = statsPublication();
-        when(publications.listAll()).thenAnswer(inv -> Flux.just(visible, statsPublication));
+        when(publications.listFiltered("STATS", YuejianPublication.STATUS_PUBLISHED))
+            .thenAnswer(inv -> Flux.just(statsPublication));
         var result = service.publicStats(1, 10).block();
         assertThat(result.total()).isEqualTo(1);
         assertThat(result.items().getFirst()).containsEntry("totalReadSeconds", 4321L)
@@ -184,7 +186,7 @@ class PublicationServiceTest {
         gate.open();
         var published = bookPublication();
         when(publications.fetch(BOOK_PUBLICATION)).thenAnswer(inv -> Mono.just(published));
-        when(publications.listAll()).thenAnswer(inv -> Flux.just(published));
+        when(publications.listFiltered("BOOK", null)).thenAnswer(inv -> Flux.just(published));
 
         // 安全模式关闭时：公开可见（说明数据本身是可见的）
         assertThat(service.publicBooks(null, null, "published", 1, 10).block().total()).isEqualTo(1);
@@ -196,6 +198,24 @@ class PublicationServiceTest {
         assertThat(service.publicAnnotations(null, null, 1, 10).block().total()).isZero();
         assertThat(service.publicStats(1, 10).block().total()).isZero();
         assertCode(ApiErrorCode.NOT_FOUND, () -> service.publicBook(BOOK_PUBLICATION).block());
+    }
+
+    @Test
+    @DisplayName("指纹编码无歧义：字段边界由长度前缀确定，不同字段列表不会撞同一个哈希")
+    void digestEncodingIsUnambiguous() {
+        // 最容易让「用分隔符拼接」写法撞车的几组：内容里自带冒号、数字，
+        // 以及内容本身就是编码前缀字面量。
+        assertThat(PublicationService.digest("a", "b:c"))
+            .isNotEqualTo(PublicationService.digest("a:b", "c"));
+        assertThat(PublicationService.digest("value:1:x"))
+            .isNotEqualTo(PublicationService.digest("value:1:", "x"));
+        assertThat(PublicationService.digest(null, "1:a"))
+            .isNotEqualTo(PublicationService.digest("1:a", null));
+        assertThat(PublicationService.digest("1", "2"))
+            .isNotEqualTo(PublicationService.digest("12"));
+        // 同一组字段必须稳定：这是存量 spec.sourceHash 仍能比对上的前提。
+        assertThat(PublicationService.digest("a", null, "b"))
+            .isEqualTo(PublicationService.digest("a", null, "b"));
     }
 
     private static PublicSettings settings(boolean enabled) {

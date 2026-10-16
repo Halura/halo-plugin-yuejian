@@ -316,10 +316,28 @@ export const NoteEditor = defineComponent({
       },
     );
 
-    // 有组件实例时（真实运行）在卸载时取消在途请求；直接调用 setup() 的单元测试没有实例，
-    // 此时跳过注册，避免产生「onUnmounted called without active instance」的噪音警告。
+    /**
+     * 有未保存修改时拦截页面的刷新/关闭。
+     *
+     * 这里**刻意不落 `localStorage`**：私人笔记正文属于三条红线里的「始终私密」，
+     * 写进浏览器持久化存储会在共用设备上留下痕迹、并跨越会话存活。`beforeunload`
+     * 只做一次即时提醒，不产生任何持久化副本。
+     */
+    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!dirty.value) {
+        return;
+      }
+      event.preventDefault();
+      // 现代浏览器忽略自定义文案、只显示自带提示；但仍需 returnValue 才会触发提示。
+      event.returnValue = "";
+    };
+
+    // 有组件实例时（真实运行）在卸载时取消在途请求并摘掉离开提示；直接调用 setup() 的单元测试
+    // 没有实例，此时跳过注册，避免产生「onUnmounted called without active instance」的噪音警告。
     if (getCurrentInstance()) {
+      window.addEventListener("beforeunload", warnBeforeUnload);
       onUnmounted(() => {
+        window.removeEventListener("beforeunload", warnBeforeUnload);
         sequencer.cancelAll();
       });
     }

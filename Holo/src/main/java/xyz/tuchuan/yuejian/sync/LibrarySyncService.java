@@ -12,7 +12,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 import xyz.tuchuan.yuejian.YuejianConstants;
-import xyz.tuchuan.yuejian.config.PublicSettings;
 import xyz.tuchuan.yuejian.config.YuejianConfigService;
 import xyz.tuchuan.yuejian.model.YuejianState;
 import xyz.tuchuan.yuejian.repository.EntryRepository;
@@ -147,13 +146,12 @@ public class LibrarySyncService {
             }
             return Mono.empty();
         }
-        ZoneId zone = zone();
         return component(state, SyncComponent.PROGRESS, deadline,
                 () -> progress(state, runId, now))
             .then(component(state, SyncComponent.NOTEBOOKS, deadline,
                 () -> notebooks.sync(runId, now)))
             .then(component(state, SyncComponent.STATS, deadline,
-                () -> stats.sync(runId, now, zone)));
+                () -> zone().flatMap(zone -> stats.sync(runId, now, zone))));
     }
 
     private Mono<ComponentOutcome> progress(RunState state, String runId, Instant now) {
@@ -178,16 +176,26 @@ public class LibrarySyncService {
         return action.get().doOnNext(state.outcomes::add).then();
     }
 
-    private ZoneId zone() {
-        try {
-            PublicSettings settings = config.load().block();
-            String timeZone = settings == null ? null : settings.getTimeZone();
-            return timeZone == null || timeZone.isBlank()
-                ? ZoneId.of(YuejianConstants.DEFAULT_TIME_ZONE) : ZoneId.of(timeZone);
-        } catch (RuntimeException e) {
-            log.warn("读取配置时区失败，回退默认时区", e);
-            return ZoneId.of(YuejianConstants.DEFAULT_TIME_ZONE);
-        }
+    /**
+     * 读取配置时区。
+     *
+     * <p>原先用 {@code config.load().block()} 在响应式链里阻塞调用线程；现在改为返回
+     * {@code Mono}，由 STATS 组件在自己的订阅里取用。读取失败或时区字符串非法都回退默认时区，
+     * 与原来的 try/catch 语义一致；{@code config.load()} 契约上不会为空（内部有
+     * {@code defaultIfEmpty}），这里仍兜一层默认时区，避免 STATS 因空配置被静默跳过。
+     */
+    private Mono<ZoneId> zone() {
+        return config.load()
+            .map(settings -> {
+                String timeZone = settings == null ? null : settings.getTimeZone();
+                return timeZone == null || timeZone.isBlank()
+                    ? ZoneId.of(YuejianConstants.DEFAULT_TIME_ZONE) : ZoneId.of(timeZone);
+            })
+            .switchIfEmpty(Mono.fromSupplier(() -> ZoneId.of(YuejianConstants.DEFAULT_TIME_ZONE)))
+            .onErrorResume(RuntimeException.class, e -> {
+                log.warn("读取配置时区失败，回退默认时区", e);
+                return Mono.just(ZoneId.of(YuejianConstants.DEFAULT_TIME_ZONE));
+            });
     }
 
     private static String firstProblem(RunState state) {
