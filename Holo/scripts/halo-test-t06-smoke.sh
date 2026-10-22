@@ -70,12 +70,23 @@ check "GET O/notebooks 200" 200 "$code"
 code="$(curl -s -o "$TMP_DIR/t06-stats.json" -w '%{http_code}' -b "$COOKIES" -H "Origin: $ORIGIN" "$UC_API/stats?mode=weekly")"
 if [ "$code" = "200" ]; then
   ok "GET O/stats?mode=weekly 200（已存在同步统计数据）"
-  mode_val="$(json_get "$TMP_DIR/t06-stats.json" "d.get('data', {}).get('spec', {}).get('mode', '')")"
+  # F02：契约 OkStats.data 是平铺字段；旧实现曾直出 CR 模型（data.spec/data.metadata），
+  # 导致前端 data.periodKey=undefined、发布时报 sourceRef 不合法。以下断言固化了正确形状。
+  mode_val="$(json_get "$TMP_DIR/t06-stats.json" "d.get('data', {}).get('mode', '')")"
   if [ "$mode_val" = "weekly" ]; then
-    ok "stats data.spec.mode 与请求模式一致（实测 weekly，包含真实统计数据）"
+    ok "stats data.mode 与请求模式一致（实测 weekly）"
   else
-    bad "stats data.spec.mode 与期望不符" "$(head -c 200 "$TMP_DIR/t06-stats.json")"
+    bad "stats data.mode 与期望不符" "期望 weekly 实得 ${mode_val}；$(head -c 200 "$TMP_DIR/t06-stats.json")"
   fi
+  period_key="$(json_get "$TMP_DIR/t06-stats.json" "d.get('data', {}).get('periodKey', '')")"
+  case "$period_key" in
+    ""|MISSING|PARSE_ERROR|None)
+      bad "stats data.periodKey 非空（前端用它作发布 sourceRef）" "实测 '${period_key}'；$(head -c 200 "$TMP_DIR/t06-stats.json")" ;;
+    *)
+      ok "stats data.periodKey 非空（实测 ${period_key}）" ;;
+  esac
+  nested="$(json_get "$TMP_DIR/t06-stats.json" "'spec' in d.get('data', {}) or 'metadata' in d.get('data', {})")"
+  check "stats data 不含 spec/metadata（平铺投影，F02）" False "$nested" "$(head -c 200 "$TMP_DIR/t06-stats.json")"
 elif [ "$code" = "404" ]; then
   ok "GET O/stats?mode=weekly 404（未同步空周期）"
   msg="$(json_get "$TMP_DIR/t06-stats.json" "d.get('error', {}).get('message', '')")"

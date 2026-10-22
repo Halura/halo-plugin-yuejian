@@ -11,7 +11,13 @@
 import { ref, shallowRef, type Ref } from "vue";
 
 import { getSyncRun, submitSyncRun, type OwnerContext } from "../../shared/api";
-import type { SyncRunComponent, SyncRunKind, SyncRunState, SyncRunView } from "../../shared/contract";
+import type {
+  SyncComponentName,
+  SyncRunComponent,
+  SyncRunKind,
+  SyncRunState,
+  SyncRunView,
+} from "../../shared/contract";
 import {
   RequestSequencer,
   isRequestAbortedError,
@@ -47,8 +53,13 @@ export interface SyncRunner {
   readonly snapshot: Ref<SyncSnapshot | null>;
   readonly busy: Ref<boolean>;
   readonly errorMessage: Ref<string>;
-  /** 提交一次同步并轮询到终态（或超时）。成功终态返回 true。 */
-  start(kind: SyncRunKind, entryId?: string): Promise<boolean>;
+  /** 提交一次同步并轮询到终态（或超时）。成功终态返回 true。
+   *
+   *  `components` 只在 kind=BOOK 时有意义：F06 的「首次抓取本书笔记」只请求
+   *  `["ANNOTATIONS"]`，不把 DETAIL/PROGRESS 再抓一遍（复用现有契约，不新增接口）。
+   *  缺省保持既有「同步本书」三组件行为，不改其他调用点。
+   */
+  start(kind: SyncRunKind, entryId?: string, components?: SyncComponentName[]): Promise<boolean>;
   /** 停止轮询（组件卸载时调用）。 */
   stop(): void;
 }
@@ -94,7 +105,8 @@ export function createSyncRunner(owner: OwnerContext, sequencer: RequestSequence
     return false;
   };
 
-  const start = async (kind: SyncRunKind, entryId?: string): Promise<boolean> => {
+  const start = async (kind: SyncRunKind, entryId?: string,
+                       components?: SyncComponentName[]): Promise<boolean> => {
     if (busy.value) {
       return false;
     }
@@ -104,7 +116,9 @@ export function createSyncRunner(owner: OwnerContext, sequencer: RequestSequence
     const token = sequencer.begin(key);
     try {
       const created = await submitSyncRun(
-        kind === "BOOK" ? { kind, entryId, components: ["DETAIL", "PROGRESS", "ANNOTATIONS"] } : { kind },
+        kind === "BOOK"
+          ? { kind, entryId, components: components ?? ["DETAIL", "PROGRESS", "ANNOTATIONS"] }
+          : { kind },
         owner,
         token,
       );

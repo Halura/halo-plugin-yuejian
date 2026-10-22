@@ -15,6 +15,7 @@ import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.endpoint.CustomEndpoint;
 import run.halo.app.extension.GroupVersion;
 import xyz.tuchuan.yuejian.model.YuejianEntry;
+import xyz.tuchuan.yuejian.model.YuejianReadingStats;
 import xyz.tuchuan.yuejian.query.AnnotationQueryService;
 import xyz.tuchuan.yuejian.query.DiscoveryService;
 import xyz.tuchuan.yuejian.query.EntryDetailService;
@@ -167,7 +168,7 @@ public class QueryEndpoint implements CustomEndpoint {
                 .orElseThrow(() -> YuejianApiException.validationFailed(
                     "缺少必填参数 mode（weekly/monthly/annually/overall）"));
             return statsQuery.current(mode)
-                .flatMap(stats -> ApiResponses.ok(exchange, stats));
+                .flatMap(stats -> ApiResponses.ok(exchange, StatsView.of(stats)));
         }));
     }
 
@@ -346,5 +347,65 @@ public class QueryEndpoint implements CustomEndpoint {
             return new DiscoveryItemView(item.bookId(), item.title(), item.author(),
                 item.coverUrl(), item.ratingPercent(), item.entryId(), item.inShelf());
         }
+    }
+
+    /**
+     * 阅读统计视图（F02）：{@code GET O/stats} 的 {@code OkStats.data}。
+     *
+     * <p>冻结契约要求 data 是**平铺**对象，而 {@link YuejianReadingStats} 是 Halo CR 模型
+     * （{@code metadata}/{@code spec} 嵌套）。这里做局部显式投影：只输出 OkStats 声明过的
+     * 字段，不把 metadata、apiVersion、kind、requestBaseTime 等内部字段序列化给前端。
+     * 不改 {@link StatsQueryService} 的返回类型与周期语义。
+     */
+    public record StatsView(String mode, String periodKey, String periodStart, String periodEnd,
+                            Long totalReadSeconds, Integer readDays, Long dayAverageReadSeconds,
+                            String fetchedAt, List<StatsBucketView> buckets,
+                            List<StatsReadSummaryView> readSummary,
+                            List<StatsCategoryView> categories) {
+
+        public static StatsView of(YuejianReadingStats stats) {
+            var spec = stats.getSpec();
+            if (spec == null) {
+                throw new IllegalStateException("统计记录缺少 spec");
+            }
+            return new StatsView(
+                spec.getMode(),
+                spec.getPeriodKey(),
+                iso(spec.getPeriodStart()),
+                iso(spec.getPeriodEnd()),
+                spec.getTotalReadSeconds(),
+                spec.getReadDays(),
+                spec.getDayAverageReadSeconds(),
+                iso(spec.getFetchedAt()),
+                mapOrNull(spec.getBuckets(), bucket -> new StatsBucketView(bucket.getKey(),
+                    bucket.getReadSeconds(), bucket.getReadCount())),
+                mapOrNull(spec.getReadSummary(), summary -> new StatsReadSummaryView(
+                    summary.getEntryId(), summary.getTitle(), summary.getAuthor(),
+                    summary.getCoverUrl(), summary.getReadSeconds(), summary.getProgressPercent())),
+                mapOrNull(spec.getCategories(), category -> new StatsCategoryView(
+                    category.getCategory(), category.getReadSeconds(), category.getReadCount())));
+        }
+
+        private static String iso(java.time.Instant value) {
+            return value == null ? null : value.toString();
+        }
+
+        private static <T, R> List<R> mapOrNull(List<T> source,
+                                                java.util.function.Function<T, R> mapper) {
+            return source == null ? null : source.stream().map(mapper).toList();
+        }
+    }
+
+    /** 统计分桶（OkStats.data.buckets[]；只保留契约声明的三个字段）。 */
+    public record StatsBucketView(String key, Long readSeconds, Integer readCount) {
+    }
+
+    /** 阅读摘要（OkStats.data.readSummary[]；白名单字段，不含正文与私人笔记）。 */
+    public record StatsReadSummaryView(String entryId, String title, String author, String coverUrl,
+                                       Long readSeconds, Integer progressPercent) {
+    }
+
+    /** 分类占比（OkStats.data.categories[]）。 */
+    public record StatsCategoryView(String category, Long readSeconds, Integer readCount) {
     }
 }

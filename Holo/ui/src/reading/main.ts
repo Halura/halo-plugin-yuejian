@@ -1,16 +1,19 @@
-// 前台阅读栏目入口（T08 页面基础层 + B08/T09 接线）。
+// 前台阅读栏目入口（T08 页面基础层 + B08/T09 接线 + F04 独立详情路由）。
 //
 // 本文件的职责边界：
 // - 挂载页面壳到服务端模板（src/main/resources/templates/yuejian.html）提供的
 //   [data-yuejian-root] 容器上；样式限定在 .yuejian-root 作用域内。
 // - **路由骨架**：地址栏 `?tab=` 白名单校验（复用 `READING_TAB_KEYS`），非法/越权
 //   回落合法默认值；访客身份下绝不落到主人标签。
+// - **独立详情路由（F04）**：支持 `/reading?tab=shelf&entry=<entryId>` 与
+//   `/reading?tab=shelf&publication=<publicationId>` 独立全页视图。
+//   标签切换清除 entry/publication 详情参数；popstate 重新解析完整路由。
 // - **身份**：只经 `probeReadingIdentity()`（`GET O/session`）判定；探测完成前只渲染
 //   `VISITOR_TABS`，绝不先渲染主人标签再由前端隐藏。
-// - 具体页面内容与数据展示属 t3；本文件仍是「无数据骨架 + 身份/标签接线」。
 import { createApp, h, ref, shallowRef } from "vue";
 
 import type { ReadingTab } from "./components/tab-nav";
+import { parseReadingRoute, type ReadingRoute } from "./features/book-detail-page";
 import { ReadingPanel } from "./features/panel";
 import { ReadingShell } from "./layout/reading-shell";
 import { resolveReadingTabKey, VISITOR_TABS, OWNER_TABS } from "./tabs";
@@ -30,9 +33,11 @@ export { StatePanel } from "./components/state-panel";
 export { TabNav } from "./components/tab-nav";
 export { ReadingShell } from "./layout/reading-shell";
 export { OWNER_TABS, READING_TAB_KEYS, VISITOR_TABS } from "./tabs";
+export { BookDetailPage, buildBookDetailUrl, isValidIdentifier, parseReadingRoute } from "./features/book-detail-page";
 export type { ReadingTab } from "./components/tab-nav";
 export type { StatePanelVariant } from "./components/state-panel";
 export type { ChartBar } from "./components/bar-chart";
+export type { ReadingRoute } from "./features/book-detail-page";
 
 /**
  * 身份结论的唯一来源暴露给页面层：页面层不得自行读 Cookie/全局变量判定身份，
@@ -56,18 +61,17 @@ function readTabFromLocation(): string | null {
 
 /**
  * 把当前标签写回地址栏，保证「刷新后仍停在同一标签」。
- * 用 `replaceState` 而不是 `pushState`：切标签不该在浏览器历史里堆条目，
- * 否则用户按返回键会被困在标签切换历史里。
+ * 用 `replaceState` 而不是 `pushState`：切标签不该在浏览器历史里堆条目。
+ * 切换标签时同时清除不适用的详情参数（entry / publication），符合 F04 §6.1 契约。
  */
 function writeTabToLocation(key: string): void {
   if (typeof window === "undefined") {
     return;
   }
   const url = new URL(window.location.href);
-  if (url.searchParams.get(TAB_QUERY_KEY) === key) {
-    return;
-  }
   url.searchParams.set(TAB_QUERY_KEY, key);
+  url.searchParams.delete("entry");
+  url.searchParams.delete("publication");
   window.history.replaceState(window.history.state, "", url);
 }
 
@@ -95,6 +99,9 @@ function mountReadingPage(element: HTMLElement): void {
   // 探测完成前：只可能是访客集合。
   const tabs = shallowRef<ReadingTab[]>(VISITOR_TABS);
   const active = ref(resolveReadingTabKey(readTabFromLocation(), VISITOR_TABS));
+  const currentRoute = ref<ReadingRoute>(
+    parseReadingRoute(typeof window !== "undefined" ? window.location.search : ""),
+  );
   // 会话结论：null（未探测完成）= 访客视图；探测完成后交给页面面板。
   const session = shallowRef<ReadingSession | null>(null);
   const sequencer = new RequestSequencer();
@@ -104,6 +111,9 @@ function mountReadingPage(element: HTMLElement): void {
     const resolved = resolveReadingTabKey(key, tabs.value);
     active.value = resolved;
     writeTabToLocation(resolved);
+    currentRoute.value = parseReadingRoute(
+      typeof window !== "undefined" ? window.location.search : `tab=${resolved}`,
+    );
   };
 
   createApp({
@@ -116,15 +126,27 @@ function mountReadingPage(element: HTMLElement): void {
           "onUpdate:active": select,
         },
         {
-          // 六个选项卡页面的路由与数据接线（t3）：面板只接收探测结果，不自己探测身份。
-          default: () => h(ReadingPanel, { active: active.value, session: session.value }),
+          // 页面路由与独立详情视图接线（F04）：面板接收探测结果与当前路由。
+          default: () =>
+            h(ReadingPanel, {
+              active: active.value,
+              session: session.value,
+              route: currentRoute.value,
+              onNavigate: (nextRoute: ReadingRoute) => {
+                currentRoute.value = nextRoute;
+                active.value = resolveReadingTabKey(nextRoute.tab, tabs.value);
+              },
+            }),
         },
       ),
   }).mount(element);
 
-  // 浏览器前进/后退：重新解析地址栏（仍受当前身份集合约束）。
+  // 浏览器前进/后退：重新解析地址栏与完整路由（仍受当前身份集合约束）。
   window.addEventListener("popstate", () => {
     active.value = resolveReadingTabKey(readTabFromLocation(), tabs.value);
+    currentRoute.value = parseReadingRoute(
+      typeof window !== "undefined" ? window.location.search : "",
+    );
   });
 
   const token = sequencer.begin(IDENTITY_KEY);
@@ -143,6 +165,9 @@ function mountReadingPage(element: HTMLElement): void {
       tabs.value = OWNER_TABS;
       // 主人标签此刻才允许生效（例如访客访问 ?tab=notes 时探测前落在「书架」）。
       active.value = resolveReadingTabKey(readTabFromLocation(), OWNER_TABS);
+      currentRoute.value = parseReadingRoute(
+        typeof window !== "undefined" ? window.location.search : "",
+      );
     })
     .catch(() => {
       // 取消（页面离开/被新探测取代）或异常：保持访客视图。

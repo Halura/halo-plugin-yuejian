@@ -1,17 +1,17 @@
-// 页面 1/6：书架（Branch B08 / T09）。
+// 页面 1/6：书架（Branch B08 / T09 / F04）。
 //
 // 身份无关的外壳，数据源按身份分叉（这是「访客不调 O 组」的落点）：
 // - 主人：`GET O/shelf`（docs/openapi.yaml:276-312）+ 同步作业入口（`POST O/sync-runs`）
-//   + 开书详情 `GET O/entries/{entryId}`（:314-345）与按需章节目录（:347-390）
-//   + 该书私人笔记（复用 `NoteEditor`，走 O 组 private-notes）。
-// - 访客：**只**调 `GET P/books`（:1223-1258）、`GET P/books/{publicationId}`（:1259-1285）、
-//   `GET P/books/{publicationId}/annotations`（:1286-1322）。
+// - 访客：**只**调 `GET P/books`（:1223-1258）
 //
-// 四态：加载 / 空 / 失败（可重试）/ 有数据；失败一律可见，不静默空白。
+// F04 改动：移除侧边抽屉，点击卡片用新浏览器标签页打开详情（/reading?tab=shelf&entry=... 或 publication=...）。
+// 列表页保持原状不卸载、不跳转。
 
 import {
   defineComponent,
+  getCurrentInstance,
   h,
+  onMounted,
   onUnmounted,
   ref,
   shallowRef,
@@ -20,25 +20,67 @@ import {
   type VNodeChild,
 } from "vue";
 
-import { AppDrawer } from "../components/app-drawer";
 import { BookCard } from "../components/book-card";
 import { StatePanel } from "../components/state-panel";
 import {
-  getEntry,
-  getPublicBook,
-  listChapters,
-  listPublicBookAnnotations,
   listPublicBooks,
   listShelf,
   type OwnerContext,
 } from "../../shared/api";
-import type { EntryDetailData, PublicBook, PublicAnnotation, ShelfItem } from "../../shared/contract";
-import { RequestSequencer, isRequestAbortedError, isYuejianApiError } from "../../shared/http";
+import type { PublicBook, ShelfItem } from "../../shared/contract";
+import { RequestSequencer } from "../../shared/http";
+import { buildBookDetailUrl } from "./book-detail-page";
 import { createLoader, pageSummary, renderLoadState } from "./loadable";
-import { NoteEditor } from "./note-editor";
 import { createSyncRunner, syncStateLabel } from "./sync-run";
 
-const PAGE_SIZE = 20;
+export const SHELF_GRID_MIN_CARD_WIDTH = 160;
+export const SHELF_GRID_GAP = 12;
+export const DEFAULT_SHELF_COLUMNS = 2; // 默认三行两列
+export const MAX_SHELF_PAGE_SIZE = 100;
+
+export function computeGridColumns(
+  containerWidth: number,
+  minCardWidth = SHELF_GRID_MIN_CARD_WIDTH,
+  gap = SHELF_GRID_GAP,
+): number {
+  if (containerWidth <= 0) {
+    return DEFAULT_SHELF_COLUMNS;
+  }
+  if (containerWidth < minCardWidth) {
+    return 1;
+  }
+  const cols = Math.floor((containerWidth + gap) / (minCardWidth + gap));
+  return Math.max(1, cols);
+}
+
+export function computePageSize(columns: number, maxPageSize = MAX_SHELF_PAGE_SIZE): number {
+  const safeCols = Math.max(1, columns);
+  return Math.min(maxPageSize, safeCols * 3);
+}
+
+export function readGridMetricsFromElement(element: HTMLElement | null): {
+  minCardWidth: number;
+  gap: number;
+} {
+  if (!element || typeof window === "undefined" || !window.getComputedStyle) {
+    return { minCardWidth: SHELF_GRID_MIN_CARD_WIDTH, gap: SHELF_GRID_GAP };
+  }
+  const style = window.getComputedStyle(element);
+  const minCardStr = style.getPropertyValue("--yuejian-shelf-min-card-width");
+  const gapStr =
+    style.getPropertyValue("--yuejian-shelf-grid-gap") ||
+    style.gap ||
+    style.gridGap;
+  const parsedMinCard = parseFloat(minCardStr);
+  const parsedGap = parseFloat(gapStr);
+  return {
+    minCardWidth:
+      Number.isFinite(parsedMinCard) && parsedMinCard > 0
+        ? parsedMinCard
+        : SHELF_GRID_MIN_CARD_WIDTH,
+    gap: Number.isFinite(parsedGap) && parsedGap >= 0 ? parsedGap : SHELF_GRID_GAP,
+  };
+}
 
 /** 卡片行的统一形状（两种契约来源归一到这里，只在展示层做映射，不发明字段语义）。 */
 interface ShelfRow {
@@ -83,28 +125,6 @@ function publicRow(item: PublicBook): ShelfRow {
   };
 }
 
-/**
- * 取条目的来源类型。
- * 实测：`GET O/entries/{entryId}` 的 `data.entry` 是**完整资源对象**（字段在 `spec`），
- * 而契约描述写的是「本地条目 spec」——两种形状都兼容，避免显示占位符「—」（T5-F4）。
- */
-function sourceTypeOf(entry: Record<string, unknown>): string {
-  const spec = entry["spec"];
-  const nested =
-    spec && typeof spec === "object"
-      ? (spec as Record<string, unknown>)["sourceType"]
-      : undefined;
-  const value = nested ?? entry["sourceType"];
-  return typeof value === "string" && value.length > 0 ? value : "—";
-}
-
-function kv(label: string, value: string | null | undefined): VNodeChild {
-  return h("p", { class: "yuejian-feature__kv" }, [
-    h("span", { class: "yuejian-feature__k" }, label),
-    h("span", {}, value === null || value === undefined || value === "" ? "—" : value),
-  ]);
-}
-
 export const ShelfPage = defineComponent({
   name: "YuejianShelfPage",
   props: {
@@ -116,22 +136,23 @@ export const ShelfPage = defineComponent({
   setup(props) {
     const sequencer = new RequestSequencer();
     const page = ref(1);
+    const columns = ref(DEFAULT_SHELF_COLUMNS);
+    const pageSize = ref(computePageSize(DEFAULT_SHELF_COLUMNS));
+    const paginationNotice = ref<string>("");
+    const rootRef = shallowRef<HTMLElement | null>(null);
+    const gridRef = shallowRef<HTMLElement | null>(null);
+
     const rows = createLoader<RowPage>(sequencer, (data) => data.items.length === 0);
     const sync = props.owner ? createSyncRunner(props.owner, sequencer) : null;
 
-    const selected = shallowRef<ShelfRow | null>(null);
-    const entryDetail = createLoader<EntryDetailData>(sequencer, () => false);
-    const publicDetail = createLoader<PublicBook>(sequencer, () => false);
-    const sideExtra = shallowRef<string>("");
-    const sideExtraBusy = ref(false);
-    const sideExtraError = ref("");
-
     const load = async () => {
       const owner = props.owner;
+      const currentSize = pageSize.value;
+      const currentPage = page.value;
       if (owner) {
-        await rows.load(`shelf:${page.value}`, async (token) => {
+        await rows.load(`shelf:${currentPage}:${currentSize}`, async (token) => {
           const { data } = await listShelf(
-            { page: page.value, size: PAGE_SIZE, sort: "title" },
+            { page: currentPage, size: currentSize, sort: "title" },
             owner,
             token,
           );
@@ -147,8 +168,11 @@ export const ShelfPage = defineComponent({
         });
         return;
       }
-      await rows.load(`public-books:${page.value}`, async (token) => {
-        const { data } = await listPublicBooks({ page: page.value, size: PAGE_SIZE }, token);
+      await rows.load(`public-books:${currentPage}:${currentSize}`, async (token) => {
+        const { data } = await listPublicBooks(
+          { page: currentPage, size: currentSize },
+          token,
+        );
         return {
           items: data.items.map(publicRow),
           page: data.page,
@@ -159,72 +183,77 @@ export const ShelfPage = defineComponent({
       });
     };
 
-    /** 打开一本书：「开书」——主人取本地详情与能力，访客取公开投影。 */
-    const openBook = (row: ShelfRow) => {
-      selected.value = row;
-      sideExtra.value = "";
-      sideExtraError.value = "";
-      const owner = props.owner;
-      if (owner) {
-        void entryDetail.load(`entry:${row.key}`, async (token) => {
-          const { data } = await getEntry(row.key, owner, token);
-          return data;
-        });
-      } else {
-        void publicDetail.load(`public-book:${row.key}`, async (token) => {
-          const { data } = await getPublicBook(row.key, token);
-          return data;
-        });
+    let resizeObserver: ResizeObserver | null = null;
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const measureAndApply = (isInitial: boolean) => {
+      const el = gridRef.value ?? rootRef.value;
+      if (!el) {
+        return;
+      }
+      const width = el.clientWidth;
+      if (width <= 0) {
+        return;
+      }
+
+      const metrics = readGridMetricsFromElement(el);
+      const newCols = computeGridColumns(width, metrics.minCardWidth, metrics.gap);
+      const newPageSize = computePageSize(newCols);
+
+      if (newCols !== columns.value) {
+        const oldCols = columns.value;
+        columns.value = newCols;
+        pageSize.value = newPageSize;
+        page.value = 1;
+        paginationNotice.value = isInitial
+          ? `网格已自适应为 ${newCols} 列，每页显示 ${newPageSize} 本（3 行）。`
+          : `网格宽度已变更（由 ${oldCols} 列调整为 ${newCols} 列），每页显示 ${newPageSize} 本，已返回第 1 页。`;
+        void load();
       }
     };
 
-    /** 章节目录（主人，按需）与公开摘录（访客，按需）。 */
-    const loadSideExtra = async () => {
-      const row = selected.value;
-      if (!row || sideExtraBusy.value) {
-        return;
-      }
-      sideExtraBusy.value = true;
-      sideExtraError.value = "";
-      const owner = props.owner;
-      const key = owner ? `chapters:${row.key}` : `public-annotations:${row.key}`;
-      const token = sequencer.begin(key);
-      try {
-        if (owner) {
-          const { data } = await listChapters(row.key, owner, token);
-          if (!sequencer.isCurrent(key, token)) {
-            return;
+    if (getCurrentInstance()) {
+      onMounted(() => {
+        measureAndApply(true);
+        if (typeof ResizeObserver !== "undefined") {
+          resizeObserver = new ResizeObserver((entries) => {
+            if (!entries.length) return;
+            if (resizeTimer) clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(() => {
+              measureAndApply(false);
+            }, 150);
+          });
+          const target = rootRef.value;
+          if (target) {
+            resizeObserver.observe(target);
           }
-          sequencer.finish(key, token);
-          const titles = data.chapters
-            .slice(0, 5)
-            .map((chapter) => chapter.title ?? "(未命名章节)")
-            .join("、");
-          sideExtra.value = `共 ${data.chapters.length} 章：${titles}${data.chapters.length > 5 ? "…" : ""}`;
-        } else {
-          const { data } = await listPublicBookAnnotations(row.key, { size: 100 }, token);
-          if (!sequencer.isCurrent(key, token)) {
-            return;
+        }
+      });
+
+      onUnmounted(() => {
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeObserver?.disconnect();
+        sync?.stop();
+        sequencer.cancelAll();
+      });
+    }
+
+    /**
+     * 点击书卡打开详情：按 F04 要求使用新浏览器标签页打开（带 rel="noopener"），
+     * 绝不通过 window.opener 暴露原页面；原书架列表页保持原状不卸载、不跳转。
+     */
+    const openBook = (row: ShelfRow) => {
+      const target = props.owner ? { entry: row.key } : { publication: row.key };
+      const url = buildBookDetailUrl(target);
+      if (typeof window !== "undefined") {
+        const opened = window.open(url, "_blank", "noopener,noreferrer");
+        if (opened) {
+          try {
+            opened.opener = null;
+          } catch {
+            // 防御不同环境
           }
-          sequencer.finish(key, token);
-          const items: PublicAnnotation[] = data.items;
-          sideExtra.value =
-            items.length === 0
-              ? "该书暂无公开摘录"
-              : `公开摘录 ${items.length} 条：${items
-                  .slice(0, 3)
-                  .map((item) => item.text.slice(0, 20))
-                  .join(" / ")}`;
         }
-      } catch (error) {
-        if (isRequestAbortedError(error) || !sequencer.isCurrent(key, token)) {
-          return;
-        }
-        sideExtraError.value = isYuejianApiError(error)
-          ? `${error.message}（${error.code}）`
-          : "加载失败，请稍后重试。";
-      } finally {
-        sideExtraBusy.value = false;
       }
     };
 
@@ -233,23 +262,19 @@ export const ShelfPage = defineComponent({
         return;
       }
       const ok = await sync.start("LIBRARY");
-      // 同步结束后刷新可见数据（无论成败都刷新，让部分成功的结果也能看到）。
       await load();
       void ok;
     };
 
-    // 首屏与「身份切换」共用同一条路径：`immediate` 让它同时承担初始加载，
-    // 避免再写一次 `void load()`——两处并存时，日后把 watch 改成 immediate 就会双发请求。
-    watch(() => props.owner, () => {
-      page.value = 1;
-      selected.value = null;
-      void load();
-    }, { immediate: true });
-
-    onUnmounted(() => {
-      sync?.stop();
-      sequencer.cancelAll();
-    });
+    watch(
+      () => props.owner,
+      () => {
+        page.value = 1;
+        paginationNotice.value = "";
+        void load();
+      },
+      { immediate: true },
+    );
 
     const renderToolbar = () => {
       const items: VNodeChild[] = [
@@ -294,116 +319,20 @@ export const ShelfPage = defineComponent({
           );
         }
       }
+      if (paginationNotice.value) {
+        items.push(
+          h(
+            "span",
+            { class: "yuejian-feature__hint is-info" },
+            paginationNotice.value,
+          ),
+        );
+      }
       return h("div", { class: "yuejian-feature__toolbar" }, items);
     };
 
-    const renderDrawer = () => {
-      const row = selected.value;
-      if (!row) {
-        return null;
-      }
-      const owner = props.owner;
-      const body: VNodeChild[] = [];
-
-      if (owner) {
-        const detail = entryDetail.state.value;
-        body.push(
-          renderLoadState(detail, {
-            empty: "条目不存在",
-            onRetry: () => openBook(row),
-            render: (data) => {
-              const flags = Object.entries(data.capabilities)
-                .filter(([, enabled]) => enabled === true)
-                .map(([name]) => name)
-                .join("、");
-              return h("div", {}, [
-                kv("类型", sourceTypeOf(data.entry)),
-                kv("能力", flags || "—"),
-                kv(
-                  "组件状态",
-                  Object.entries(data.components)
-                    .map(([name, state]) => `${name}:${state.state}`)
-                    .join(" · ") || "—",
-                ),
-              ]);
-            },
-          }),
-        );
-        body.push(
-          h(
-            "button",
-            {
-              type: "button",
-              class: "yuejian-feature__button",
-              disabled: sideExtraBusy.value,
-              onClick: () => void loadSideExtra(),
-            },
-            "载入章节目录",
-          ),
-        );
-        // T5-F1 第一道防线：`key` 让切换书目时重建编辑器实例（第二道防线在 NoteEditor 内部的 watch）。
-        body.push(
-          h(NoteEditor, {
-            key: row.key,
-            entryId: row.key,
-            owner,
-            bookTitle: row.title,
-            onSaved: () => void load(),
-          }),
-        );
-      } else {
-        body.push(
-          renderLoadState(publicDetail.state.value, {
-            empty: "内容不存在",
-            onRetry: () => openBook(row),
-            render: (data) =>
-              h("div", {}, [
-                kv("分类", data.category),
-                kv("出版方", data.publisher),
-                kv("简介", data.intro),
-                kv("发布时间", data.publishedAt),
-              ]),
-          }),
-        );
-        body.push(
-          h(
-            "button",
-            {
-              type: "button",
-              class: "yuejian-feature__button",
-              disabled: sideExtraBusy.value,
-              onClick: () => void loadSideExtra(),
-            },
-            "载入公开摘录",
-          ),
-        );
-      }
-
-      if (sideExtraError.value) {
-        body.push(
-          h("div", { class: "yuejian-feature__notice is-error", role: "alert" }, sideExtraError.value),
-        );
-      }
-      if (sideExtra.value) {
-        body.push(h("p", { class: "yuejian-feature__hint" }, sideExtra.value));
-      }
-
-      return h(
-        AppDrawer,
-        {
-          open: true,
-          title: row.title,
-          size: "lg",
-          onClose: () => {
-            selected.value = null;
-          },
-        },
-        { default: () => body },
-      );
-    };
-
     return () =>
-      h("div", { class: "yuejian-feature" }, [
+      h("div", { class: "yuejian-feature", ref: rootRef }, [
         renderToolbar(),
         renderLoadState(rows.state.value, {
           empty: props.owner ? "书架还没有书" : "还没有公开的书目",
@@ -414,9 +343,20 @@ export const ShelfPage = defineComponent({
           onRetry: () => void load(),
           render: (data) =>
             h("div", {}, [
+              paginationNotice.value
+                ? h(
+                    "div",
+                    {
+                      class: "yuejian-feature__notice is-info",
+                      role: "status",
+                      style: { marginBottom: "8px" },
+                    },
+                    paginationNotice.value,
+                  )
+                : null,
               h(
                 "div",
-                { class: "yuejian-feature__grid" },
+                { class: "yuejian-feature__grid", ref: gridRef },
                 data.items.map((row) =>
                   h(BookCard, {
                     key: row.key,
@@ -425,7 +365,7 @@ export const ShelfPage = defineComponent({
                     coverUrl: row.coverUrl,
                     progressPercent: row.progressPercent,
                     stateLabel: row.stateLabel,
-                    active: selected.value?.key === row.key,
+                    active: false,
                     onOpen: () => openBook(row),
                   }),
                 ),
@@ -462,8 +402,13 @@ export const ShelfPage = defineComponent({
               ]),
             ]),
         }),
-        props.owner ? null : h(StatePanel, { variant: "info", title: "访客视图", description: "只读取公开接口（P 组）。" }),
-        renderDrawer(),
+        props.owner
+          ? null
+          : h(StatePanel, {
+              variant: "info",
+              title: "访客视图",
+              description: "只读取公开接口（P 组）。",
+            }),
       ]);
   },
 });

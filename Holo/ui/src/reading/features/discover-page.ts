@@ -7,7 +7,15 @@
 // 不是 page/size 分页——因此本页不做页码控件，只做「加载更多」。
 // 主干的 `POST O/catalog-entries`（建立本地条目）本页不使用（T09 闭环不需要），故不封装调用。
 
-import { defineComponent, h, ref, shallowRef, type PropType, type VNodeChild } from "vue";
+import {
+  defineComponent,
+  h,
+  ref,
+  shallowRef,
+  watch,
+  type PropType,
+  type VNodeChild,
+} from "vue";
 
 import { listRecommendations, searchBooks, type OwnerContext } from "../../shared/api";
 import type { DiscoveryItem, DiscoveryPageData } from "../../shared/contract";
@@ -16,27 +24,119 @@ import { createLoader, renderLoadState } from "./loadable";
 import { createSyncRunner, syncStateLabel } from "./sync-run";
 import { renderOwnerOnly } from "./note-editor";
 
-function renderItem(item: DiscoveryItem, actions: VNodeChild[]): VNodeChild {
-  return h("li", { key: item.bookId, class: "yuejian-feature__list-item" }, [
-    h("span", { class: "yuejian-feature__list-title" }, item.title),
-    h(
-      "span",
-      { class: "yuejian-feature__list-meta" },
-      [
-        item.author ?? "",
-        item.ratingPercent === null || item.ratingPercent === undefined
-          ? "评分未知"
-          : `推荐值 ${item.ratingPercent}%`,
-        item.inShelf ? "已在书架" : "未在书架",
-        item.entryId ? `条目 ${item.entryId.slice(0, 10)}…` : "未建条目",
-      ]
-        .filter(Boolean)
-        .join(" · "),
-    ),
-    item.inShelf && item.entryId
-      ? h("div", { class: "yuejian-feature__actions" }, actions)
-      : null,
-  ]);
+/**
+ * 严格校验仅允许 http: / https: 绝对协议，杜绝 javascript:/data:/ftp: 或畸形字符串（F07 契约 §9.3）。
+ */
+export function isHttpUrl(url: string | null | undefined): boolean {
+  if (!url || typeof url !== "string") {
+    return false;
+  }
+  const trimmed = url.trim();
+  if (!trimmed) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 发现页小型书籍封面组件（推荐与搜索共用）。
+ * - 固定宽高比（3:4），object-fit: contain；
+ * - 原生 loading="lazy" 与 decoding="async"；
+ * - 缺图/坏图/404/非法协议稳定回退占位，布局不塌陷；
+ * - 仅在 URL 变化时重置失败标记，避免在同一 URL 上无限重试。
+ */
+export const DiscoverCover = defineComponent({
+  name: "YuejianDiscoverCover",
+  props: {
+    coverUrl: {
+      type: String as PropType<string | null | undefined>,
+      default: null,
+    },
+    title: {
+      type: String,
+      default: "",
+    },
+  },
+  setup(props) {
+    const failed = ref(false);
+
+    // 仅在 URL 变化时重置失败标记，避免在同一 URL 上无限重试
+    watch(
+      () => props.coverUrl,
+      () => {
+        failed.value = false;
+      },
+      { flush: "sync" },
+    );
+
+    return () => {
+      const valid = isHttpUrl(props.coverUrl);
+      const showImage = valid && !failed.value;
+
+      return h(
+        "div",
+        {
+          class: "yuejian-feature__discover-cover",
+          "aria-hidden": "true",
+        },
+        [
+          showImage
+            ? h("img", {
+                class: "yuejian-feature__discover-cover-image",
+                src: props.coverUrl!,
+                alt: props.title ? `《${props.title}》封面` : "",
+                loading: "lazy",
+                decoding: "async",
+                onError: () => {
+                  failed.value = true;
+                },
+              })
+            : h(
+                "span",
+                {
+                  class: "yuejian-feature__discover-cover-fallback",
+                },
+                "📖",
+              ),
+        ],
+      );
+    };
+  },
+});
+
+export function renderItem(item: DiscoveryItem, actions: VNodeChild[]): VNodeChild {
+  return h(
+    "li",
+    { key: item.bookId, class: "yuejian-feature__list-item yuejian-feature__discover-item" },
+    [
+      h(DiscoverCover, { coverUrl: item.coverUrl, title: item.title }),
+      h("div", { class: "yuejian-feature__discover-content" }, [
+        h("span", { class: "yuejian-feature__list-title" }, item.title),
+        h(
+          "span",
+          { class: "yuejian-feature__list-meta" },
+          [
+            item.author ?? "",
+            item.ratingPercent === null || item.ratingPercent === undefined
+              ? "评分未知"
+              : `推荐值 ${item.ratingPercent}%`,
+            item.inShelf ? "已在书架" : "未在书架",
+            item.entryId ? `条目 ${item.entryId.slice(0, 10)}…` : "未建条目",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        ),
+        item.inShelf && item.entryId
+          ? h("div", { class: "yuejian-feature__actions" }, actions)
+          : null,
+      ]),
+    ],
+  );
 }
 
 export const DiscoverPage = defineComponent({

@@ -114,8 +114,9 @@ export const NoteEditor = defineComponent({
   },
   emits: {
     saved: () => true,
+    dirtyChange: (dirty: boolean) => typeof dirty === "boolean",
   },
-  setup(props, { emit }) {
+  setup(props, { emit, expose }) {
     const sequencer = new RequestSequencer();
     const loader = createLoader<NoteDetail>(sequencer, () => false);
 
@@ -128,6 +129,16 @@ export const NoteEditor = defineComponent({
     const busy = ref(false);
     const outcome = shallowRef<SaveOutcome | null>(null);
     const exportMessage = ref("");
+
+    watch(dirty, (val) => {
+      emit("dirtyChange", val);
+    });
+
+    if (expose) {
+      expose({
+        isDirty: () => dirty.value,
+      });
+    }
 
     const seed = (detail: NoteDetail) => {
       title.value = detail.title;

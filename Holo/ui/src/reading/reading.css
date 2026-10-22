@@ -32,6 +32,9 @@
   --yuejian-gap: 1rem;
   --yuejian-transition: 200ms ease;
 
+  --yuejian-shelf-min-card-width: 160px;
+  --yuejian-shelf-grid-gap: 12px;
+
   color: var(--yuejian-text);
   /* 容器宽度与内边距交给主题内容容器（§6.1：约 1,000px，以实际 Jyf 测量为准），
      这里只保证自身不超出可用宽度。 */
@@ -112,7 +115,8 @@
 }
 
 @media (min-width: 1024px) {
-  .yuejian-root .yuejian-shell__body {
+  .yuejian-root .yuejian-shell--has-aside .yuejian-shell__body,
+  .yuejian-root .yuejian-shell__body--has-aside {
     grid-template-columns: minmax(0, 1fr) minmax(240px, 20rem);
   }
 }

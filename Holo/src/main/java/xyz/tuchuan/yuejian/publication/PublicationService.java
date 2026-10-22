@@ -255,26 +255,9 @@ public class PublicationService {
         return switch (kind) {
             case YuejianPublication.KIND_BOOK -> entries.fetch(ref)
                 .switchIfEmpty(Mono.error(YuejianApiException.notFound("来源不存在")))
-                .flatMap(entry -> bookReady(entry, stateFresh).flatMap(ready -> {
-                    if (!ready) {
-                        return Mono.error(blocked());
-                    }
-                    var s = entry.getSpec();
-                    var snapshot = new YuejianPublication.PublicationSnapshot();
-                    snapshot.setTitle(s.getTitle());
-                    snapshot.setAuthor(s.getAuthor());
-                    snapshot.setCoverUrl(s.getCoverUrl());
-                    snapshot.setCategory(s.getCategory());
-                    snapshot.setIntro(s.getIntro());
-                    snapshot.setPublisher(s.getPublisher());
-                    snapshot.setSourceFetchedAt(s.getFetchedAt());
-                    if (progress) {
-                        snapshot.setReadingState(s.getReadingState());
-                        snapshot.setProgressPercent(s.getProgressPercent());
-                    }
-                    return Mono.just(new Candidate(kind, ref, hashBook(snapshot), ref, null,
-                        snapshot, s.getFetchedAt()));
-                }));
+                .flatMap(entry -> bookReady(entry, stateFresh).flatMap(ready -> ready
+                    ? Mono.just(candidateOf(entry, progress))
+                    : bookBlocked(entry, stateFresh).flatMap(reason -> Mono.<Candidate>error(reason))));
             case YuejianPublication.KIND_ANNOTATION -> annotations.fetch(ref)
                 .switchIfEmpty(Mono.error(YuejianApiException.notFound("来源不存在")))
                 .flatMap(a -> {
@@ -284,23 +267,21 @@ public class PublicationService {
                         || s.getSourceId() == null || s.getEntryId() == null
                         || !ref.equals(StableIds.annotationId(s.getSourceKind(), s.getEntryId(), s.getSourceId()))
                         || s.getSourceHash() == null || s.getText() == null) {
-                        return Mono.error(blocked());
+                        return Mono.error(blocked(BLOCKED_ANNOTATION_INCOMPLETE));
                     }
                     String parentId = StableIds.publicationId(YuejianPublication.KIND_BOOK, s.getEntryId());
                     return publications.fetch(parentId)
-                        .switchIfEmpty(Mono.error(blocked()))
-                        .flatMap(parent -> bookVisible(parent, stateFresh).flatMap(ready -> {
-                            if (!ready) {
-                                return Mono.error(blocked());
-                            }
-                            var snapshot = new YuejianPublication.PublicationSnapshot();
-                            snapshot.setSourceKind(s.getSourceKind());
-                            snapshot.setText(s.getText());
-                            snapshot.setAbstractText(s.getAbstractText());
-                            snapshot.setChapterTitle(s.getChapterTitle());
-                            return Mono.just(new Candidate(kind, ref, hashAnnotation(snapshot),
-                                s.getEntryId(), parentId, snapshot, a.getSpec().getCreatedAt()));
-                        }));
+                        .switchIfEmpty(Mono.error(blocked(BLOCKED_PARENT_MISSING)))
+                        .flatMap(parent -> requireParentVisible(parent, stateFresh)
+                            .then(Mono.defer(() -> {
+                                var snapshot = new YuejianPublication.PublicationSnapshot();
+                                snapshot.setSourceKind(s.getSourceKind());
+                                snapshot.setText(s.getText());
+                                snapshot.setAbstractText(s.getAbstractText());
+                                snapshot.setChapterTitle(s.getChapterTitle());
+                                return Mono.just(new Candidate(kind, ref, hashAnnotation(snapshot),
+                                    s.getEntryId(), parentId, snapshot, a.getSpec().getCreatedAt()));
+                            })));
                 });
             case YuejianPublication.KIND_STATS -> stats.fetch(StableIds.statsId(ref))
                 .switchIfEmpty(Mono.error(YuejianApiException.notFound("来源不存在")))
@@ -310,7 +291,7 @@ public class PublicationService {
                         || spec.getFetchedAt() == null || spec.getTotalReadSeconds() == null
                         || (!YuejianReadingStats.MODE_OVERALL.equals(spec.getMode())
                             && (spec.getPeriodStart() == null || spec.getPeriodEnd() == null))) {
-                        return Mono.error(blocked());
+                        return Mono.error(blocked(BLOCKED_STATS_INCOMPLETE));
                     }
                     var snapshot = new YuejianPublication.PublicationSnapshot();
                     snapshot.setMode(spec.getMode());
@@ -324,6 +305,76 @@ public class PublicationService {
                 });
             default -> Mono.error(YuejianApiException.validationFailed("不允许发布该来源类型"));
         };
+    }
+
+    /** BOOK 候选快照（{@code includeProgress=false} 时不写进度字段，匿名输出也就没有它们）。 */
+    private static Candidate candidateOf(YuejianEntry entry, boolean progress) {
+        var s = entry.getSpec();
+        var snapshot = new YuejianPublication.PublicationSnapshot();
+        snapshot.setTitle(s.getTitle());
+        snapshot.setAuthor(s.getAuthor());
+        snapshot.setCoverUrl(s.getCoverUrl());
+        snapshot.setCategory(s.getCategory());
+        snapshot.setIntro(s.getIntro());
+        snapshot.setPublisher(s.getPublisher());
+        snapshot.setSourceFetchedAt(s.getFetchedAt());
+        if (progress) {
+            snapshot.setReadingState(s.getReadingState());
+            snapshot.setProgressPercent(s.getProgressPercent());
+        }
+        return new Candidate(YuejianPublication.KIND_BOOK, entry.getMetadata().getName(),
+            hashBook(snapshot), entry.getMetadata().getName(), null, snapshot, s.getFetchedAt());
+    }
+
+    /**
+     * F01：父书必须已发布且此刻可见；不可见时给出**可操作**的分支原因。
+     * 仍然只报同一个错误码 409 PUBLICATION_BLOCKED，不加机器字段（契约不变）。
+     */
+    private Mono<Void> requireParentVisible(YuejianPublication parent, Mono<Boolean> stateFresh) {
+        if (!YuejianPublication.STATUS_PUBLISHED.equals(parent.getSpec().getStatus())) {
+            return Mono.error(blocked(BLOCKED_PARENT_NOT_VISIBLE));
+        }
+        return bookVisible(parent, stateFresh).flatMap(visible -> visible
+            ? Mono.empty()
+            : parentBlockedReason(parent, stateFresh)
+                .flatMap(reason -> Mono.<Void>error(blocked(reason))));
+    }
+
+    /** 已发布的父书为何不可见：门禁/新鲜度 → 条目本身。 */
+    private Mono<String> parentBlockedReason(YuejianPublication parent, Mono<Boolean> stateFresh) {
+        if (!gate.isOpen()) {
+            return Mono.just(BLOCKED_STALE_OR_GATE_CLOSED);
+        }
+        String ref = parent.getSpec().getSourceRef();
+        return stateFresh.flatMap(fresh -> fresh && ref != null
+            ? entries.fetch(ref).map(PublicationService::bookEntryBlockReason)
+                .switchIfEmpty(Mono.just(BLOCKED_PARENT_NOT_VISIBLE))
+            : Mono.just(BLOCKED_STALE_OR_GATE_CLOSED));
+    }
+
+    /** BOOK 为何不能发布：先分门禁/新鲜度，再分条目本身（私密/移出 vs 核查过期）。 */
+    private Mono<YuejianApiException> bookBlocked(YuejianEntry entry, Mono<Boolean> stateFresh) {
+        if (!gate.isOpen()) {
+            return Mono.just(blocked(BLOCKED_STALE_OR_GATE_CLOSED));
+        }
+        return stateFresh.map(fresh -> blocked(fresh
+            ? bookEntryBlockReason(entry)
+            : BLOCKED_STALE_OR_GATE_CLOSED));
+    }
+
+    /** 书架已新鲜时，条目本身的阻断原因（与 bookSourceValid 的条件一一对应）。 */
+    private static String bookEntryBlockReason(YuejianEntry entry) {
+        var s = entry.getSpec();
+        if (s == null || entry.getMetadata() == null || !"BOOK".equals(s.getSourceType())
+            || s.getSourceId() == null
+            || !Objects.equals(entry.getMetadata().getName(), StableIds.entryId("BOOK", s.getSourceId()))) {
+            return BLOCKED_GENERIC;
+        }
+        if (!Boolean.TRUE.equals(s.getInShelf()) || !Boolean.FALSE.equals(s.getSourceSecret())) {
+            return BLOCKED_SOURCE_PRIVATE_OR_REMOVED;
+        }
+        // 走到这里说明剩下的是「隐私核查缺失/过期/时间在未来」。
+        return BLOCKED_STALE_OR_GATE_CLOSED;
     }
 
     private Mono<Boolean> bookVisible(YuejianPublication p, Mono<Boolean> stateFresh) {
@@ -521,9 +572,29 @@ public class PublicationService {
         }
     }
 
-    private static YuejianApiException blocked() {
-        return new YuejianApiException(ApiErrorCode.PUBLICATION_BLOCKED,
-            "来源未通过公开核查，请先核查或重新发布");
+    /**
+     * F01：仍只报同一个错误码 409 {@code PUBLICATION_BLOCKED}，但不同阻断分支给**可操作**的 message。
+     *
+     * <p>这些文案只出现在主人发布端点（preview/create/update）的错误体里；匿名只读响应体不变。
+     * 不新增错误码、不增加机器可判定的 reason 字段（那属契约变更，需另提 CCP）。
+     */
+    static final String BLOCKED_PARENT_MISSING =
+        "父书尚未发布：请先在本页确认并发布父书，然后重新预览并发布这条摘录。";
+    static final String BLOCKED_PARENT_NOT_VISIBLE =
+        "父书发布当前不可见（已撤回/已挂起，或其书籍记录已不存在）：请重新发布父书（需重新预览确认），再发布这条摘录。";
+    static final String BLOCKED_SOURCE_PRIVATE_OR_REMOVED =
+        "来源当前为私密或已移出书架：请到书架页确认该书在架且非私密；必要时执行一次「同步书架」后重新预览。";
+    static final String BLOCKED_STALE_OR_GATE_CLOSED =
+        "隐私核查已过期或完整书架核查未完成（例如插件刚重启）：请到书架页执行「同步书架」，等作业成功后再重新预览发布。";
+    static final String BLOCKED_ANNOTATION_INCOMPLETE =
+        "标注来源信息不完整（正文或来源哈希缺失）：请先「抓取本书笔记」补齐缓存，再重新预览发布。";
+    static final String BLOCKED_STATS_INCOMPLETE =
+        "统计周期数据不完整：请先在阅读足迹页同步阅读数据，再重新预览发布。";
+    static final String BLOCKED_GENERIC =
+        "来源未通过公开核查：请检查来源是否仍在书架、父书是否已发布，以及完整书架核查是否已成功。";
+
+    private static YuejianApiException blocked(String message) {
+        return new YuejianApiException(ApiErrorCode.PUBLICATION_BLOCKED, message);
     }
 
     private static YuejianPublication publication(Candidate c, Instant now) {

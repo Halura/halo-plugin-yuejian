@@ -120,14 +120,60 @@ class AnnotationQueryServiceTest {
     }
 
     @Test
-    @DisplayName("同步过但本地无条目 → FRESH + COMPLETE（成功空列表≠UNFETCHED）")
-    void freshWithCompleteEmptyList() {
+    @DisplayName("远端计数明确为 0（NOTebooks 已写 0）→ FRESH + COMPLETE：这是真空，不是未抓")
+    void freshWhenCountsProveEmpty() {
         stubEntry(entry("e-1", "r-1", 0, 0, 0));
         Mockito.when(annotations.listByEntry("e-1")).thenReturn(Flux.empty());
         var page = service.list("e-1", "HIGHLIGHT", 1, 10).block();
         assertThat(page.state()).isEqualTo("FRESH");
         assertThat(page.completeness()).isEqualTo("COMPLETE");
         assertThat(page.remoteTotal()).isEqualTo(0);
+    }
+
+    @Test
+    @DisplayName("F06：lastSeenRun 非空但正文未抓（计数>0、本地 0 条）→ UNFETCHED + PARTIAL，不假 FRESH")
+    void shelfSyncAloneIsNotFresh() {
+        // lastSeenRun 由整架 NOTEBOOKS 写入（只写计数，不抓正文）——不能据此声称正文 FRESH。
+        stubEntry(entry("e-1", "r-1", 2, 0, 0));
+        Mockito.when(annotations.listByEntry("e-1")).thenReturn(Flux.empty());
+        var page = service.list("e-1", "HIGHLIGHT", 1, 10).block();
+        assertThat(page.state()).isEqualTo("UNFETCHED");
+        assertThat(page.completeness()).isEqualTo("PARTIAL");
+        assertThat(page.remoteTotal()).isEqualTo(2);
+        assertThat(page.items()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("F06：lastSeenRun 非空但计数未知且本地 0 条 → UNFETCHED、completeness=null（没证据就说不知道）")
+    void unknownCountsWithoutCacheIsUnfetched() {
+        stubEntry(entry("e-1", "r-1", null, null, null));
+        Mockito.when(annotations.listByEntry("e-1")).thenReturn(Flux.empty());
+        var page = service.list("e-1", "HIGHLIGHT", 1, 10).block();
+        assertThat(page.state()).isEqualTo("UNFETCHED");
+        assertThat(page.completeness()).isNull();
+        assertThat(page.remoteTotal()).isNull();
+    }
+
+    @Test
+    @DisplayName("F06：本地已有条目即 FRESH，即使远端计数未知——有内容就先显示，不重同步")
+    void cachedItemsAlwaysFreshEvenWithoutCounts() {
+        stubEntry(entry("e-1", null, null, null, null));
+        Mockito.when(annotations.listByEntry("e-1")).thenReturn(Flux.just(
+            annotation("a-1", "HIGHLIGHT", "c1", Instant.EPOCH)));
+        var page = service.list("e-1", "HIGHLIGHT", 1, 10).block();
+        assertThat(page.state()).isEqualTo("FRESH");
+        assertThat(page.completeness()).isNull();
+        assertThat(page.items()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("F06：BOOKMARK 无计数 → UNFETCHED（不把“没有计数”说成 FRESH）")
+    void bookmarkWithoutCountsIsUnfetched() {
+        stubEntry(entry("e-1", "r-1", 0, 0, null));
+        var page = service.list("e-1", "BOOKMARK", 1, 10).block();
+        assertThat(page.state()).isEqualTo("UNFETCHED");
+        assertThat(page.completeness()).isNull();
+        Mockito.verifyNoInteractions(annotations);
     }
 
     @Test

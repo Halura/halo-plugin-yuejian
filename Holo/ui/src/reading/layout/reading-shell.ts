@@ -19,33 +19,58 @@ export const ReadingShell = defineComponent({
     "update:active": (key: string) => typeof key === "string" && key.length > 0,
   },
   setup(props, { emit, slots }) {
-    return () =>
-      h("div", { class: SHELL_CLASS }, [
-        h(TabNav, {
-          tabs: props.tabs,
-          active: props.active,
-          "onUpdate:active": (key: string) => emit("update:active", key),
-        }),
-        h("div", { class: `${SHELL_CLASS}__body` }, [
+    return () => {
+      const asideNodes = slots.aside?.();
+      const hasAside = Boolean(asideNodes && asideNodes.length > 0);
+      return h(
+        "div",
+        {
+          class: [
+            SHELL_CLASS,
+            hasAside ? `${SHELL_CLASS}--has-aside` : null,
+          ]
+            .filter(Boolean)
+            .join(" "),
+        },
+        [
+          h(TabNav, {
+            tabs: props.tabs,
+            active: props.active,
+            "onUpdate:active": (key: string) => emit("update:active", key),
+          }),
           h(
             "div",
             {
-              class: `${SHELL_CLASS}__main`,
-              role: "tabpanel",
-              id: `yuejian-panel-${props.active}`,
-              "aria-labelledby": `yuejian-tab-${props.active}`,
-              tabindex: "-1",
+              class: [
+                `${SHELL_CLASS}__body`,
+                hasAside ? `${SHELL_CLASS}__body--has-aside` : null,
+              ]
+                .filter(Boolean)
+                .join(" "),
             },
-            slots.default?.(),
+            [
+              h(
+                "div",
+                {
+                  class: `${SHELL_CLASS}__main`,
+                  role: "tabpanel",
+                  id: `yuejian-panel-${props.active}`,
+                  "aria-labelledby": `yuejian-tab-${props.active}`,
+                  tabindex: "-1",
+                },
+                slots.default?.(),
+              ),
+              hasAside
+                ? h(
+                    "aside",
+                    { class: `${SHELL_CLASS}__aside`, "aria-label": props.asideLabel },
+                    asideNodes,
+                  )
+                : null,
+            ],
           ),
-          slots.aside
-            ? h(
-                "aside",
-                { class: `${SHELL_CLASS}__aside`, "aria-label": props.asideLabel },
-                slots.aside(),
-              )
-            : null,
-        ]),
-      ]);
+        ],
+      );
+    };
   },
 });

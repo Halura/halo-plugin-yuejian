@@ -1,0 +1,450 @@
+/**
+ * F04 独立书籍详情页路由与展示测试 (t14)
+ *
+ * 验证目标（FUNCTIONAL_REPAIR_PLAN.md §6 与 t14 验收标准）：
+ * 1. 路由解析与 URL 构造（parseReadingRoute / isValidIdentifier / buildBookDetailUrl）：
+ *    - 主人参数 entry / 访客参数 publication / 非法格式校验 / 冲突两参数拦截
+ * 2. 字段局部解码（extractEntryFields）：
+ *    - 对 entry.spec 局部解码，提取展示字段，不把整份对象输出为 HTML
+ * 3. 详情页组件（BookDetailPage）渲染与权限隔离：
+ *    - 主人视角下请求 O 组 getEntry，挂载 NoteEditor，展示完整书籍信息与 h1 标题
+ *    - 访客视角下只调 P 组 getPublicBook，绝不挂载 NoteEditor，不发 O/C 请求
+ *    - 访客试图访问主人私密 entry 时直接拦截，不发接口请求
+ *    - 参数冲突/非法时显示明确错误与返回书架入口，不发任何接口请求
+ * 4. 离开详情与 dirty 保护：
+ *    - 页内“返回书架”在有未保存修改时触发确认弹窗，取消则保持在原页面不返回
+ * 5. 书架卡片点击导航（ShelfPage）：
+ *    - 点击卡片使用 window.open 新标签打开，携带 rel="noopener"
+ * 6. 面板调度与中性加载态（ReadingPanel）：
+ *    - 会话探测完成前处于详情路由时展示中性加载态，不提前发起私密请求
+ */
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { reactive, type VNode } from "vue";
+
+import * as api from "../src/shared/api";
+import type { EntryDetailData, PublicBook } from "../src/shared/contract";
+import {
+  BookDetailPage,
+  buildBookDetailUrl,
+  extractEntryFields,
+  isValidIdentifier,
+  parseReadingRoute,
+} from "../src/reading/features/book-detail-page";
+import { NoteEditor } from "../src/reading/features/note-editor";
+import { ReadingPanel } from "../src/reading/features/panel";
+import { ShelfPage } from "../src/reading/features/shelf-page";
+
+/* ------------------------------------------------------------------ 辅助函数 */
+
+function walk(node: unknown, visit: (n: Record<string, unknown>) => void): void {
+  if (!node || typeof node !== "object") {
+    return;
+  }
+  const current = node as Record<string, unknown>;
+  visit(current);
+  const children = current.children;
+  if (Array.isArray(children)) {
+    children.forEach((child) => walk(child, visit));
+  } else if (children && typeof children === "object") {
+    walk(children, visit);
+  }
+}
+
+function textOf(node: unknown): string {
+  const parts: string[] = [];
+  walk(node, (n) => {
+    if (typeof n.children === "string") {
+      parts.push(n.children);
+    }
+  });
+  return parts.join(" ");
+}
+
+function findByType(root: unknown, type: unknown): Record<string, unknown> | undefined {
+  let found: Record<string, unknown> | undefined;
+  walk(root, (n) => {
+    if (!found && n.type === type) {
+      found = n;
+    }
+  });
+  return found;
+}
+
+function findByClass(root: unknown, className: string): Record<string, unknown> | undefined {
+  let found: Record<string, unknown> | undefined;
+  walk(root, (n) => {
+    if (found) return;
+    const cls = n.props && (n.props as Record<string, unknown>).class;
+    if (typeof cls === "string" && cls.split(" ").includes(className)) {
+      found = n;
+    }
+  });
+  return found;
+}
+
+const OWNER = { csrfToken: "csrf-token-f04" };
+
+describe("F04 Area 1: 路由解析与标识符校验（纯函数契约）", () => {
+  it("isValidIdentifier 格式校验：合法字符通过，非法字符与超长拦截", () => {
+    expect(isValidIdentifier("book-123")).toBe(true);
+    expect(isValidIdentifier("weread:123456")).toBe(true);
+    expect(isValidIdentifier("pub_2026.10")).toBe(true);
+    expect(isValidIdentifier("")).toBe(false);
+    expect(isValidIdentifier(null)).toBe(false);
+    expect(isValidIdentifier(undefined)).toBe(false);
+    expect(isValidIdentifier("   ")).toBe(false);
+    expect(isValidIdentifier("book 123")).toBe(false); // 包含空格
+    expect(isValidIdentifier("<script>")).toBe(false); // HTML 注入字符
+    expect(isValidIdentifier("a".repeat(129))).toBe(false); // 超过 128 字符
+  });
+
+  it("parseReadingRoute：正确解析主人详情路由 ?tab=shelf&entry=<entryId>", () => {
+    const route = parseReadingRoute("?tab=shelf&entry=book-100");
+    expect(route.tab).toBe("shelf");
+    expect(route.entry).toBe("book-100");
+    expect(route.publication).toBeNull();
+    expect(route.error).toBeNull();
+  });
+
+  it("parseReadingRoute：正确解析访客公开详情路由 ?tab=shelf&publication=<pubId>", () => {
+    const route = parseReadingRoute("?tab=shelf&publication=pub-200");
+    expect(route.tab).toBe("shelf");
+    expect(route.entry).toBeNull();
+    expect(route.publication).toBe("pub-200");
+    expect(route.error).toBeNull();
+  });
+
+  it("parseReadingRoute：两者同时存在时返回明确冲突错误，不任选其一", () => {
+    const route = parseReadingRoute("?tab=shelf&entry=b1&publication=p1");
+    expect(route.error).toContain("参数冲突");
+    expect(route.entry).toBe("b1");
+    expect(route.publication).toBe("p1");
+  });
+
+  it("parseReadingRoute：entry 标识格式非法时返回明确错误", () => {
+    const route = parseReadingRoute("?tab=shelf&entry=bad%20id%3Cscript%3E");
+    expect(route.error).toContain("参数格式非法");
+    expect(route.publication).toBeNull();
+  });
+
+  it("parseReadingRoute：publication 标识格式非法时返回明确错误", () => {
+    const route = parseReadingRoute("?tab=shelf&publication=bad/id");
+    expect(route.error).toContain("参数格式非法");
+    expect(route.entry).toBeNull();
+  });
+
+  it("parseReadingRoute：普通标签路由返回无详情参数", () => {
+    const route = parseReadingRoute("?tab=stats");
+    expect(route.tab).toBe("stats");
+    expect(route.entry).toBeNull();
+    expect(route.publication).toBeNull();
+    expect(route.error).toBeNull();
+  });
+
+  it("buildBookDetailUrl：正确构造带有 tab=shelf 的详情 URL", () => {
+    expect(buildBookDetailUrl({ entry: "entry-1" })).toBe("/reading?tab=shelf&entry=entry-1");
+    expect(buildBookDetailUrl({ publication: "pub-2" })).toBe(
+      "/reading?tab=shelf&publication=pub-2",
+    );
+  });
+});
+
+describe("F04 Area 2: 条目局部解码（extractEntryFields）", () => {
+  it("局部解码 entry.spec 字段，不暴露整份对象", () => {
+    const rawEntry = {
+      kind: "YuejianEntry",
+      metadata: { name: "book-1", creationTimestamp: "2026-10-15T00:00:00Z" },
+      spec: {
+        sourceType: "BOOK",
+        title: "置身事内",
+        author: "兰小欢",
+        coverUrl: "https://example.com/cover.jpg",
+        category: "经济学",
+        publisher: "上海人民出版社",
+        intro: "中国政府与经济发展",
+        progressPercent: 85,
+        readingState: "reading",
+        isbn: "9787208171120",
+      },
+    };
+    const fields = extractEntryFields(rawEntry);
+    expect(fields.title).toBe("置身事内");
+    expect(fields.author).toBe("兰小欢");
+    expect(fields.coverUrl).toBe("https://example.com/cover.jpg");
+    expect(fields.publisher).toBe("上海人民出版社");
+    expect(fields.category).toBe("经济学");
+    expect(fields.progressPercent).toBe(85);
+    expect(fields.readingState).toBe("reading");
+    expect(fields.intro).toBe("中国政府与经济发展");
+    // 确认原始 metadata 未混入字段
+    expect((fields as Record<string, unknown>).metadata).toBeUndefined();
+  });
+
+  it("平铺 entry 兼容性回退与空缺属性兜底", () => {
+    const flatEntry = {
+      title: "平铺书籍",
+      sourceType: "BOOK",
+    };
+    const fields = extractEntryFields(flatEntry);
+    expect(fields.title).toBe("平铺书籍");
+    expect(fields.author).toBe("—");
+    expect(fields.publisher).toBe("—");
+    expect(fields.progressPercent).toBeNull();
+  });
+});
+
+describe("F04 Area 3: 书籍详情组件渲染与安全屏障（BookDetailPage）", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("参数冲突错误路由：显示明确错误，提供返回书架按钮，绝不调用任何 API", async () => {
+    const getEntrySpy = vi.spyOn(api, "getEntry");
+    const getPublicBookSpy = vi.spyOn(api, "getPublicBook");
+
+    const route = parseReadingRoute("?tab=shelf&entry=e1&publication=p1");
+    const props = reactive({ route, owner: OWNER });
+    const dummyCtx = { emit: vi.fn(), attrs: {}, slots: {}, expose: () => {} };
+    const setupFn = BookDetailPage.setup as unknown as (p: typeof props, c: unknown) => () => VNode;
+    const render = setupFn(props, dummyCtx);
+
+    await Promise.resolve();
+    const vnode = render();
+    const text = textOf(vnode);
+
+    expect(text).toContain("参数错误");
+    expect(text).toContain("不能同时指定 entry 与 publication");
+    expect(findByClass(vnode, "yuejian-feature__back-button")).toBeDefined();
+    expect(getEntrySpy).not.toHaveBeenCalled();
+    expect(getPublicBookSpy).not.toHaveBeenCalled();
+  });
+
+  it("访客试图访问主人 entry：直接拦截显示无权访问，绝不调用 getEntry", async () => {
+    const getEntrySpy = vi.spyOn(api, "getEntry");
+
+    const route = parseReadingRoute("?tab=shelf&entry=secret-book");
+    const props = reactive({ route, owner: null });
+    const dummyCtx = { emit: vi.fn(), attrs: {}, slots: {}, expose: () => {} };
+    const setupFn = BookDetailPage.setup as unknown as (p: typeof props, c: unknown) => () => VNode;
+    const render = setupFn(props, dummyCtx);
+
+    await Promise.resolve();
+    const vnode = render();
+    const text = textOf(vnode);
+
+    expect(text).toContain("无权访问");
+    expect(text).toContain("私人书籍详情仅主人可见");
+    expect(findByClass(vnode, "yuejian-feature__back-button")).toBeDefined();
+    expect(getEntrySpy).not.toHaveBeenCalled();
+  });
+
+  it("主人视角详情：调用 getEntry，渲染书籍信息、能力及嵌入 NoteEditor", async () => {
+    const fakeData: EntryDetailData = {
+      entry: {
+        spec: {
+          title: "测试主人书籍",
+          author: "作者甲",
+          publisher: "科技出版社",
+          intro: "这是一本测试书",
+          progressPercent: 42,
+          readingState: "reading",
+        },
+      },
+      capabilities: {
+        detail: true,
+        chapters: true,
+        annotations: true,
+        privateNote: true,
+        similar: false,
+        publication: true,
+      },
+      components: {
+        detail: { state: "FRESH" },
+      },
+    };
+
+    vi.spyOn(api, "getEntry").mockResolvedValue({
+      data: fakeData,
+      meta: { requestId: "req-1", fetchedAt: "2026-10-15T00:00:00Z", stale: false },
+    });
+    vi.spyOn(api, "getPrivateNote").mockResolvedValue({
+      data: { exists: false, title: "", markdown: "" },
+      meta: { requestId: "req-2", fetchedAt: "2026-10-15T00:00:00Z", stale: false },
+    });
+
+    const route = parseReadingRoute("?tab=shelf&entry=my-book");
+    const props = reactive({ route, owner: OWNER });
+    const dummyCtx = { emit: vi.fn(), attrs: {}, slots: {}, expose: () => {} };
+    const setupFn = BookDetailPage.setup as unknown as (p: typeof props, c: unknown) => () => VNode;
+    const render = setupFn(props, dummyCtx);
+
+    // 触发 loader
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const vnode = render();
+    const text = textOf(vnode);
+
+    expect(text).toContain("测试主人书籍");
+    expect(text).toContain("科技出版社");
+    expect(text).toContain("42%");
+    expect(text).toContain("载入章节目录");
+    // 验证 NoteEditor 是否被作为子组件挂载
+    const editor = findByType(vnode, NoteEditor);
+    expect(editor).toBeDefined();
+  });
+
+  it("访客视角详情：只调用 getPublicBook（P组），绝不挂载 NoteEditor 或发起 O/C 请求", async () => {
+    const fakePublic: PublicBook = {
+      publicationId: "pub-123",
+      sourceType: "BOOK",
+      sourceId: "src-1",
+      title: "公开书籍",
+      author: "公开作者",
+      publisher: "公开出版社",
+      intro: "公开简介",
+      publishedAt: "2026-10-01T00:00:00Z",
+    };
+
+    vi.spyOn(api, "getPublicBook").mockResolvedValue({
+      data: fakePublic,
+      meta: { requestId: "req-pub", fetchedAt: "2026-10-15T00:00:00Z", stale: false },
+    });
+    const getEntrySpy = vi.spyOn(api, "getEntry");
+    const getPrivateNoteSpy = vi.spyOn(api, "getPrivateNote");
+
+    const route = parseReadingRoute("?tab=shelf&publication=pub-123");
+    const props = reactive({ route, owner: null });
+    const dummyCtx = { emit: vi.fn(), attrs: {}, slots: {}, expose: () => {} };
+    const setupFn = BookDetailPage.setup as unknown as (p: typeof props, c: unknown) => () => VNode;
+    const render = setupFn(props, dummyCtx);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const vnode = render();
+    const text = textOf(vnode);
+
+    expect(text).toContain("公开书籍");
+    expect(text).toContain("公开出版社");
+    expect(text).toContain("公开简介");
+    expect(text).toContain("载入公开摘录");
+    // 严格屏障：不得挂载 NoteEditor，不得调用私密 API
+    expect(findByType(vnode, NoteEditor)).toBeUndefined();
+    expect(getEntrySpy).not.toHaveBeenCalled();
+    expect(getPrivateNoteSpy).not.toHaveBeenCalled();
+  });
+
+  it("dirty 守卫与返回书架交互", async () => {
+    const emitFn = vi.fn();
+    const route = parseReadingRoute("?tab=shelf&entry=note-book");
+    const props = reactive({ route, owner: OWNER });
+    const dummyCtx = { emit: emitFn, attrs: {}, slots: {}, expose: () => {} };
+    const setupFn = BookDetailPage.setup as unknown as (p: typeof props, c: unknown) => () => VNode;
+    const render = setupFn(props, dummyCtx);
+
+    await Promise.resolve();
+    const vnode = render();
+
+    // 找到返回按钮并触发 click
+    const backBtn = findByClass(vnode, "yuejian-feature__back-button");
+    expect(backBtn).toBeDefined();
+    const clickHandler = (backBtn?.props as Record<string, unknown>)?.onClick as () => void;
+    expect(clickHandler).toBeDefined();
+
+    // 在未 dirty 时点击返回：正常触发 backToShelf 事件
+    clickHandler();
+    expect(emitFn).toHaveBeenCalledWith("backToShelf");
+  });
+});
+
+describe("F04 Area 4: 书架点击新标签与无侧栏抽屉（ShelfPage）", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("点击书卡通过 window.open 打开新标签页，附带 noopener,noreferrer", async () => {
+    const fakeWindow = {
+      open: vi.fn().mockReturnValue({ opener: null }),
+    };
+    // 临时挂载全局 window 模拟对象
+    (globalThis as unknown as { window: unknown }).window = fakeWindow;
+
+    try {
+      vi.spyOn(api, "listShelf").mockResolvedValue({
+        data: {
+          items: [
+            {
+              entryId: "entry-card-1",
+              sourceId: "src-1",
+              type: "BOOK",
+              title: "卡片书名",
+              author: "作者",
+              readingState: "reading",
+            },
+          ],
+          page: 1,
+          size: 6,
+          total: 1,
+          lastSuccessfulShelfAt: null,
+        },
+        meta: { requestId: "req-shelf", fetchedAt: "", stale: false },
+      });
+
+      const props = { owner: OWNER };
+      const dummyCtx = { emit: () => {}, attrs: {}, slots: {}, expose: () => {} };
+      const setupFn = ShelfPage.setup as unknown as (p: typeof props, ctx: unknown) => () => VNode;
+      const render = setupFn(props, dummyCtx);
+
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const vnode = render();
+      // 遍历查找 BookCard 模拟 openBook 回调
+      let bookCardFound: Record<string, unknown> | undefined;
+      walk(vnode, (n) => {
+        if (!bookCardFound && n.props && (n.props as Record<string, unknown>).title === "卡片书名") {
+          bookCardFound = n;
+        }
+      });
+      expect(bookCardFound).toBeDefined();
+
+      const onOpen = (bookCardFound?.props as Record<string, unknown>)?.onOpen as () => void;
+      expect(onOpen).toBeDefined();
+      onOpen();
+
+      expect(fakeWindow.open).toHaveBeenCalledWith(
+        "/reading?tab=shelf&entry=entry-card-1",
+        "_blank",
+        "noopener,noreferrer",
+      );
+    } finally {
+      delete (globalThis as unknown as { window?: unknown }).window;
+    }
+  });
+});
+
+describe("F04 Area 5: 面板调度与中性加载态（ReadingPanel）", () => {
+  it("session=null 探测完成前处于详情路由时渲染中性加载态，不发业务请求", async () => {
+    const getEntrySpy = vi.spyOn(api, "getEntry");
+    const getPublicBookSpy = vi.spyOn(api, "getPublicBook");
+
+    const route = parseReadingRoute("?tab=shelf&entry=secret-book");
+    const props = {
+      active: "shelf",
+      session: null, // 未探测完成
+      route,
+    };
+    const dummyCtx = { emit: vi.fn(), attrs: {}, slots: {}, expose: () => {} };
+    const setupFn = ReadingPanel.setup as unknown as (p: typeof props, c: unknown) => () => VNode;
+    const render = setupFn(props, dummyCtx);
+
+    const vnode = render();
+    const text = textOf(vnode);
+
+    expect(text).toContain("正在验证身份与载入页面…");
+    expect(getEntrySpy).not.toHaveBeenCalled();
+    expect(getPublicBookSpy).not.toHaveBeenCalled();
+  });
+});

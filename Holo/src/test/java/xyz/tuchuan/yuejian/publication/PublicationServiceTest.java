@@ -201,6 +201,102 @@ class PublicationServiceTest {
     }
 
     @Test
+    @DisplayName("F01：同一错误码下按分支给可操作 message（父书/来源/核查/标注）")
+    void blockedMessagesAreBranchSpecific() {
+        // 1) 插件刚重启（内存门禁关）
+        assertBlocked(PublicationService.BLOCKED_STALE_OR_GATE_CLOSED,
+            () -> service.preview("BOOK", BOOK, false).block());
+
+        gate.open();
+        // 2) 来源私密 / 已移出书架
+        when(entries.fetch(BOOK)).thenAnswer(inv -> Mono.just(book(true, true)));
+        assertBlocked(PublicationService.BLOCKED_SOURCE_PRIVATE_OR_REMOVED,
+            () -> service.preview("BOOK", BOOK, false).block());
+        when(entries.fetch(BOOK)).thenAnswer(inv -> Mono.just(book(false, false)));
+        assertBlocked(PublicationService.BLOCKED_SOURCE_PRIVATE_OR_REMOVED,
+            () -> service.preview("BOOK", BOOK, false).block());
+
+        // 3) 隐私核查过期
+        var expired = book(false, true);
+        expired.getSpec().setPrivacyCheckedAt(NOW.minusSeconds(25 * 3600));
+        when(entries.fetch(BOOK)).thenAnswer(inv -> Mono.just(expired));
+        assertBlocked(PublicationService.BLOCKED_STALE_OR_GATE_CLOSED,
+            () -> service.preview("BOOK", BOOK, false).block());
+
+        // 4) 完整书架核查过期
+        when(entries.fetch(BOOK)).thenAnswer(inv -> Mono.just(book(false, true)));
+        when(states.fetch()).thenAnswer(inv -> Mono.just(state(NOW.minusSeconds(86401))));
+        assertBlocked(PublicationService.BLOCKED_STALE_OR_GATE_CLOSED,
+            () -> service.preview("BOOK", BOOK, false).block());
+        when(states.fetch()).thenAnswer(inv -> Mono.just(state(NOW)));
+
+        // 5) 标注来源不完整（sourcePresent=false）
+        when(annotations.fetch(ANNOTATION)).thenAnswer(inv -> Mono.just(annotation(false, "x")));
+        assertBlocked(PublicationService.BLOCKED_ANNOTATION_INCOMPLETE,
+            () -> service.preview("ANNOTATION", ANNOTATION, false).block());
+
+        // 6) 父书尚未发布（发布记录不存在）
+        when(annotations.fetch(ANNOTATION)).thenAnswer(inv -> Mono.just(annotation(true, "逐字内容")));
+        assertBlocked(PublicationService.BLOCKED_PARENT_MISSING,
+            () -> service.preview("ANNOTATION", ANNOTATION, false).block());
+
+        // 7) 父书已撤回 / 已挂起
+        var withdrawn = bookPublication();
+        withdrawn.getSpec().setStatus(YuejianPublication.STATUS_WITHDRAWN);
+        when(publications.fetch(BOOK_PUBLICATION)).thenAnswer(inv -> Mono.just(withdrawn));
+        assertBlocked(PublicationService.BLOCKED_PARENT_NOT_VISIBLE,
+            () -> service.preview("ANNOTATION", ANNOTATION, false).block());
+
+        // 8) 父书本身仍 PUBLISHED，但它的书籍源已私密：报告来源原因而不是“父书未发布”
+        var published = bookPublication();
+        when(publications.fetch(BOOK_PUBLICATION)).thenAnswer(inv -> Mono.just(published));
+        when(entries.fetch(BOOK)).thenAnswer(inv -> Mono.just(book(true, true)));
+        assertBlocked(PublicationService.BLOCKED_SOURCE_PRIVATE_OR_REMOVED,
+            () -> service.preview("ANNOTATION", ANNOTATION, false).block());
+
+        // 9) 统计周期数据不完整
+        var incomplete = new YuejianReadingStats();
+        var meta = new Metadata();
+        meta.setName(StableIds.statsId("2026-W40"));
+        incomplete.setMetadata(meta);
+        var spec = new YuejianReadingStats.YuejianReadingStatsSpec();
+        spec.setMode(YuejianReadingStats.MODE_WEEKLY);
+        spec.setPeriodKey("2026-W40");
+        incomplete.setSpec(spec);
+        when(stats.fetch(StableIds.statsId("2026-W40"))).thenAnswer(inv -> Mono.just(incomplete));
+        assertBlocked(PublicationService.BLOCKED_STATS_INCOMPLETE,
+            () -> service.preview("STATS", "2026-W40", false).block());
+    }
+
+    @Test
+    @DisplayName("F01：includeProgress 关闭时快照不含进度字段，开启时公开进度")
+    void includeProgressControlsPublicSnapshot() {
+        gate.open();
+        var withProgress = book(false, true);
+        withProgress.getSpec().setReadingState("READING");
+        withProgress.getSpec().setProgressPercent(42);
+        when(entries.fetch(BOOK)).thenAnswer(inv -> Mono.just(withProgress));
+
+        var hidden = service.preview("BOOK", BOOK, false).block();
+        assertThat(hidden).isNotNull();
+        assertThat(hidden.snapshot()).doesNotContainKeys("readingState", "progressPercent");
+
+        var shown = service.preview("BOOK", BOOK, true).block();
+        assertThat(shown).isNotNull();
+        assertThat(shown.snapshot()).containsEntry("readingState", "READING")
+            .containsEntry("progressPercent", 42);
+
+        // 取消勾选后入库的快照也不含进度：匿名投影同样不会输出这两个字段。
+        when(publications.create(any())).thenAnswer(inv -> Mono.just(inv.getArgument(0)));
+        service.create("BOOK", BOOK, false, hidden.sourceHash()).block();
+        var captor = org.mockito.ArgumentCaptor.forClass(YuejianPublication.class);
+        verify(publications).create(captor.capture());
+        var stored = captor.getValue().getSpec().getSnapshot();
+        assertThat(stored.getReadingState()).isNull();
+        assertThat(stored.getProgressPercent()).isNull();
+    }
+
+    @Test
     @DisplayName("指纹编码无歧义：字段边界由长度前缀确定，不同字段列表不会撞同一个哈希")
     void digestEncodingIsUnambiguous() {
         // 最容易让「用分隔符拼接」写法撞车的几组：内容里自带冒号、数字，
@@ -314,5 +410,15 @@ class PublicationServiceTest {
     private static void assertCode(ApiErrorCode code, Runnable action) {
         assertThatThrownBy(action::run).isInstanceOf(YuejianApiException.class)
             .extracting(e -> ((YuejianApiException) e).code()).isEqualTo(code);
+    }
+
+    /** F01：错误码仍是 409 PUBLICATION_BLOCKED，但 message 必须是对应分支的可操作说明。 */
+    private static void assertBlocked(String expectedMessage, Runnable action) {
+        assertThatThrownBy(action::run).isInstanceOf(YuejianApiException.class)
+            .satisfies(error -> {
+                var api = (YuejianApiException) error;
+                assertThat(api.code()).isEqualTo(ApiErrorCode.PUBLICATION_BLOCKED);
+                assertThat(api.getMessage()).isEqualTo(expectedMessage);
+            });
     }
 }

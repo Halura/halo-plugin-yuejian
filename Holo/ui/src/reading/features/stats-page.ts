@@ -10,7 +10,7 @@ import { defineComponent, h, ref, shallowRef, type PropType, type VNodeChild } f
 
 import { BarChart, type ChartBar } from "../components/bar-chart";
 import { StatePanel } from "../components/state-panel";
-import { getStats, listPublicSummaries, type OwnerContext } from "../../shared/api";
+import { getStats, listPublicSummaries, statsDataIssue, type OwnerContext } from "../../shared/api";
 import type {
   PublicationOwnerItem,
   PublicStats,
@@ -114,6 +114,13 @@ export const StatsPage = defineComponent({
       const owner = props.owner;
       const current = stats.state.value;
       if (!owner || actionBusy.value || current.status !== "ready" || !current.data) {
+        return;
+      }
+      // F02 第二道防线：即使状态已是 ready，也在发写请求前再校验一次形状。
+      // 缺 periodKey / 非法 mode 时直接阻断，不发预览与发布请求（不拿 undefined 当 sourceRef）。
+      const issue = statsDataIssue(current.data, mode.value);
+      if (issue) {
+        actionError.value = `统计响应结构不合法：${issue}。已阻止发布，请刷新或检查服务端版本。`;
         return;
       }
       actionBusy.value = true;

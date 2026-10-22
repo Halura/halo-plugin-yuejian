@@ -28,6 +28,7 @@ import type {
   PublicationKind,
   PublicationOptions,
   PublicationOwnerItem,
+  PublicationPreview,
   PublicationReceipt,
 } from "../../shared/contract";
 import type { RequestToken } from "../../shared/http";
@@ -90,13 +91,43 @@ export async function publishSource(
   existing: PublicationOwnerItem | undefined,
   token?: RequestToken,
 ): Promise<PublishOutcome> {
-  const preview = await previewPublication({ kind, sourceRef, options }, owner, token);
+  const preview = await previewSource(kind, sourceRef, options, owner, token);
+  return commitPublish(kind, sourceRef, options, preview, owner, existing, token);
+}
+
+/**
+ * 预览（不落盘）：取 `sourceHash` 与**逐字段快照**，供确认界面列出“将公开什么”。
+ *
+ * F01：发布必须“先预览、用户确认、再提交”，所以把原来的 preview+commit 拆开，
+ * 确认界面展示的就是服务端真实快照（含 progressPercent/readingState 是否在列）。
+ */
+export async function previewSource(
+  kind: PublicationKind,
+  sourceRef: string,
+  options: PublicationOptions,
+  owner: OwnerContext,
+  token?: RequestToken,
+): Promise<PublicationPreview> {
+  const { data } = await previewPublication({ kind, sourceRef, options }, owner, token);
+  return data;
+}
+
+/** 提交已预览过的发布：首次创建 / 条件更新（回填预览的 sourceHash）。不自动重试 409。 */
+export async function commitPublish(
+  kind: PublicationKind,
+  sourceRef: string,
+  options: PublicationOptions,
+  preview: PublicationPreview,
+  owner: OwnerContext,
+  existing: PublicationOwnerItem | undefined,
+  token?: RequestToken,
+): Promise<PublishOutcome> {
   const plan = planPublish(existing);
   const shared = {
     kind,
     sourceRef,
     options,
-    expectedSourceHash: preview.data.sourceHash,
+    expectedSourceHash: preview.sourceHash,
   };
   const created =
     plan.action === "create"
@@ -107,7 +138,56 @@ export async function publishSource(
           owner,
           token,
         );
-  return { receipt: created.data, action: plan.action, warning: preview.data.warning };
+  return { receipt: created.data, action: plan.action, warning: preview.warning };
+}
+
+/** BOOK 发布时可选的“进度”字段：勾选与取消直接影响匿名响应是否包含它们。 */
+export const BOOK_PROGRESS_PUBLIC_FIELDS = ["progressPercent", "readingState"] as const;
+
+const PUBLIC_FIELD_LABELS: Record<string, string> = {
+  title: "书名",
+  author: "作者",
+  coverUrl: "封面地址",
+  category: "分类",
+  intro: "简介",
+  publisher: "出版方",
+  sourceFetchedAt: "来源抓取时间",
+  publishedAt: "发布时间",
+  readingState: "阅读状态",
+  progressPercent: "阅读进度（%）",
+  kind: "类型",
+  text: "正文",
+  abstract: "摘要",
+  chapterTitle: "章节",
+  mode: "周期类型",
+  periodStart: "周期开始",
+  periodEnd: "周期结束",
+  totalReadSeconds: "总阅读秒数",
+  readDays: "阅读天数",
+};
+
+/** 字段中文名；未登记的新字段直接显示原键名，避免确认界面漏字段。 */
+export function publicFieldLabel(key: string): string {
+  return PUBLIC_FIELD_LABELS[key] ?? key;
+}
+
+/** 把预览快照压成「字段 → 展示值」列表，用于发布确认界面逐项列出将公开的内容。 */
+export function describePublicSnapshot(
+  snapshot: Record<string, unknown>,
+): Array<{ key: string; label: string; value: string }> {
+  return Object.entries(snapshot).map(([key, value]) => ({
+    key,
+    label: publicFieldLabel(key),
+    value: formatPublicValue(value),
+  }));
+}
+
+function formatPublicValue(value: unknown): string {
+  if (value === null || value === undefined) {
+    return "（空）";
+  }
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  return text.length > 80 ? `${text.slice(0, 80)}…` : text;
 }
 
 /** 撤回发布（204，不删记录）。 */
@@ -120,14 +200,36 @@ export async function withdrawPublished(
   await withdrawPublication(publicationId, revision, owner, token);
 }
 
-/** 拉取主人发布索引（页面用；`kind` 为 undefined 时取全部）。 */
+/** 发布索引每页条数（服务端 size 上限 100）。 */
+const PUBLICATION_INDEX_PAGE_SIZE = 100;
+/** 分页读全的防御性上限（1800 条）；超过说明数据异常，不静默当成“读完了”。 */
+const PUBLICATION_INDEX_MAX_PAGES = 18;
+
+/** 拉取主人发布索引（页面用；`kind` 为 undefined 时取全部）。
+ *
+ * F01：必须**分页读全**。旧实现只读 `size: 100` 的第一页，发布记录超过 100 条时，
+ * 第 101 条以后会被当成“不存在”而走首次发布 → 必然 409 VERSION_CONFLICT。
+ */
 export async function loadPublicationIndex(
   owner: OwnerContext,
   kind: PublicationKind | undefined,
   token?: RequestToken,
 ): Promise<Map<string, PublicationOwnerItem>> {
-  const { data } = await listOwnerPublications({ kind, size: 100 }, owner, token);
-  return buildPublicationIndex(data.items);
+  const items: PublicationOwnerItem[] = [];
+  let page = 1;
+  for (let guard = 0; guard < PUBLICATION_INDEX_MAX_PAGES; guard += 1) {
+    const { data } = await listOwnerPublications(
+      { kind, page, size: PUBLICATION_INDEX_PAGE_SIZE },
+      owner,
+      token,
+    );
+    items.push(...data.items);
+    if (data.items.length === 0 || items.length >= data.total) {
+      break;
+    }
+    page += 1;
+  }
+  return buildPublicationIndex(items);
 }
 
 /**
@@ -146,7 +248,9 @@ export async function loadPublicAnnotationIds(token?: RequestToken): Promise<Set
 export function publicationErrorHint(code: string | null): string {
   switch (code) {
     case "PUBLICATION_BLOCKED":
-      return "来源未通过公开核查：发布摘录前，必须先发布它所属的书籍（父书发布需可见）。";
+      // F01：不再把所有阻断都归因为“父书未发布”。具体原因看服务端 message
+      // （“先发布父书”只是其中一种），这里只指向通用操作区，不解析任何中文文本做业务判断。
+      return "具体原因见上方服务端消息。可到「发布操作区」检查：父书是否已发布、来源是否仍在书架且非私密、完整书架核查是否已成功且未过期。";
     case "NOT_FOUND":
       return "来源不存在：请先同步书架/笔记后再试。";
     case "VERSION_CONFLICT":

@@ -72,6 +72,10 @@
   color: #b42318;
 }
 
+.yuejian-feature__hint.is-info {
+  color: var(--yuejian-link, inherit);
+}
+
 .yuejian-feature__field {
   display: flex;
   flex-direction: column;
@@ -102,8 +106,12 @@
 
 .yuejian-feature__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(min(100%, var(--yuejian-shelf-min-card-width, 160px)), 1fr)
+  );
+  gap: var(--yuejian-shelf-grid-gap, 12px);
+  justify-content: start;
 }
 
 .yuejian-feature__grid > * {
@@ -149,6 +157,51 @@
   font-size: 0.8125rem;
   color: var(--yuejian-text-secondary, inherit);
   overflow-wrap: anywhere;
+}
+
+/* 发现页书籍列表项：带封面布局 */
+.yuejian-feature__discover-item {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 12px;
+  cursor: default;
+}
+
+.yuejian-feature__discover-cover {
+  flex: 0 0 54px;
+  width: 54px;
+  aspect-ratio: 3 / 4;
+  border-radius: 4px;
+  background: var(--yuejian-surface, rgba(15, 23, 42, 0.05));
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+
+.yuejian-feature__discover-cover-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.yuejian-feature__discover-cover-fallback {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  color: var(--yuejian-text-secondary, inherit);
+  font-size: 1.25rem;
+  user-select: none;
+}
+
+.yuejian-feature__discover-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .yuejian-feature__pager {
@@ -200,6 +253,10 @@
 
 .yuejian-feature__notice.is-ok {
   border-left-color: #1b7f3b;
+}
+
+.yuejian-feature__notice.is-info {
+  border-left-color: var(--yuejian-link, #1d4ed8);
 }
 
 .yuejian-feature__notice.is-error {
@@ -322,6 +379,118 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* F04 独立书籍详情页 */
+.yuejian-feature__detail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.yuejian-feature__detail-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.yuejian-feature__back-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.yuejian-feature__back-button:focus-visible {
+  outline: 2px solid var(--yuejian-focus, #2563eb);
+  outline-offset: 2px;
+}
+
+.yuejian-feature__detail-content {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.yuejian-feature__detail-card {
+  display: flex;
+  flex-direction: row;
+  gap: 20px;
+  border: 1px solid var(--yuejian-border, currentColor);
+  border-radius: 8px;
+  padding: 16px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.yuejian-feature__detail-cover {
+  width: 140px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1);
+  aspect-ratio: 3 / 4;
+  background-color: var(--yuejian-bg-subtle, #f3f4f6);
+}
+
+.yuejian-feature__detail-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.yuejian-feature__detail-cover.is-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 2.5rem;
+  color: var(--yuejian-text-secondary, #9ca3af);
+}
+
+.yuejian-feature__detail-info {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.yuejian-feature__detail-title {
+  margin: 0 0 6px;
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+@media (max-width: 640px) {
+  .yuejian-feature__detail-card {
+    flex-direction: column;
+    align-items: center;
+    text-align: left;
+  }
+
+  .yuejian-feature__detail-cover {
+    width: 120px;
+    margin: 0 auto;
+  }
+
+  .yuejian-feature__detail-info {
+    width: 100%;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

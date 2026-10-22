@@ -228,19 +228,98 @@ export function listNotebooks(
   });
 }
 
+/** 四周期统计的合法 mode（contract.ts:277）。 */
+const STATS_MODES: readonly StatsMode[] = ["weekly", "monthly", "annually", "overall"];
+
+/**
+ * F02：校验 `GET O/stats` 的 data 形状，返回第一个问题描述（`null` = 通过）。
+ *
+ * 背景：服务端曾把 Halo CR 模型直接交给统一信封，data 变成 `{metadata,spec}`；
+ * 前端读 `data.periodKey` 得到 `undefined`，发布时 `sourceRef` 被 JSON.stringify 丢弃，
+ * 服务端回 400 `sourceRef 不合法`。这里做**局部**运行时校验，不用类型断言放行，
+ * 也不改成读 `data.spec`（那会把服务端违约固化下来）。
+ */
+export function statsDataIssue(data: unknown, expectedMode?: StatsMode): string | null {
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+    return "缺少 data 对象";
+  }
+  const record = data as Record<string, unknown>;
+  if ("spec" in record || "metadata" in record) {
+    return "data 仍是 {metadata,spec} 嵌套结构，不是契约要求的平铺字段";
+  }
+  const mode = record.mode;
+  if (typeof mode !== "string" || !STATS_MODES.includes(mode as StatsMode)) {
+    return `data.mode 非法（${String(mode)}）`;
+  }
+  if (expectedMode !== undefined && mode !== expectedMode) {
+    return `data.mode（${mode}）与请求的周期 ${expectedMode} 不一致`;
+  }
+  const periodKey = record.periodKey;
+  if (typeof periodKey !== "string" || periodKey.trim() === "") {
+    return "data.periodKey 缺失或不是非空字符串";
+  }
+  for (const key of ["totalReadSeconds", "readDays", "dayAverageReadSeconds"] as const) {
+    const value = record[key];
+    if (value !== undefined && value !== null && !Number.isInteger(value)) {
+      return `data.${key} 必须是整数或 null`;
+    }
+  }
+  for (const key of ["periodStart", "periodEnd", "fetchedAt"] as const) {
+    const value = record[key];
+    if (value !== undefined && value !== null && typeof value !== "string") {
+      return `data.${key} 必须是字符串或 null`;
+    }
+  }
+  for (const key of ["buckets", "readSummary", "categories"] as const) {
+    const value = record[key];
+    if (value !== undefined && value !== null && !Array.isArray(value)) {
+      return `data.${key} 必须是数组或 null`;
+    }
+  }
+  if (Array.isArray(record.buckets)) {
+    for (const bucket of record.buckets) {
+      if (bucket === null || typeof bucket !== "object") {
+        return "data.buckets[] 必须是对象";
+      }
+      const item = bucket as Record<string, unknown>;
+      if (typeof item.key !== "string") {
+        return "data.buckets[].key 必须是字符串";
+      }
+      for (const key of ["readSeconds", "readCount"] as const) {
+        const value = item[key];
+        if (value !== undefined && value !== null && !Number.isInteger(value)) {
+          return `data.buckets[].${key} 必须是整数或 null`;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 /** `GET O/stats`（docs/openapi.yaml:465-501）——mode 必填；该周期未同步时 404。 */
-export function getStats(
+export async function getStats(
   mode: StatsMode,
   owner: OwnerContext,
   token?: RequestToken,
 ): Promise<ApiEnvelope<ReadingStatsData>> {
-  return request<ReadingStatsData>({
+  const envelope = await request<ReadingStatsData>({
     group: "owner",
     path: "/stats",
     query: { mode },
     headers: csrfHeaders(owner),
     token,
   });
+  const issue = statsDataIssue(envelope.data, mode);
+  if (issue) {
+    throw new YuejianApiError({
+      code: "CLIENT_BAD_RESPONSE",
+      status: 200,
+      retryable: false,
+      requestId: null,
+      message: `统计响应结构不合法：${issue}。已禁用「发布本期统计」，请刷新或检查服务端版本。`,
+    });
+  }
+  return envelope;
 }
 
 /* ============================================================ O 组：发现 */
