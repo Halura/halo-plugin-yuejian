@@ -11,7 +11,7 @@
 
 | 层 | 包 | 职责 | 状态 |
 |---|---|---|---|
-| **L0 底座** | `xyz.tuchuan.yuejian.support`（11 类） | 与业务无关的公共能力：响应包装、错误码、字段合并、revision、稳定 ID、校验、Bean 反射 | ✅ 完整 |
+| **L0 底座** | `xyz.tuchuan.yuejian.support`（11 类；2026-10-23 T6.6 删除 `WhitelistMapper` 后为 10 类） | 与业务无关的公共能力：响应包装、错误码、字段合并、revision、稳定 ID、校验、Bean 反射 | ✅ 完整 |
 | **L0 底座** | `xyz.tuchuan.yuejian.model`（8 类） | 七个 CR 模型 + `ModelSchemes` 注册/索引 | ✅ 完整 |
 | **L0 常量** | `YuejianConstants`、`YuejianPlugin` | 跨模块常量；Halo 插件入口 | ✅ 完整 |
 | **L1 数据访问** | `repository`（7 类） | 模型读写闸门：字段白名单合并、版本检查、保留策略 | ✅ 完整 |
@@ -248,7 +248,7 @@ Console（console.api 组，requireConsoleAccess）
 文件内 line 8-9 与 line 15 仍写着「发布、公开页属 T07—T10 **尚未实现**，此处不写占位定义」，而对应端点（`PublicationOwnerEndpoint` 9761 B、`PublicationPublicEndpoint` 5141 B、`publication/PublicationService` 27280 B）早已落盘。
 → **这是 Phase 0 / B02 必须最先处理的契约缺口**（见 `BRANCH_PLAN.md` B02、`CLEANUP_PLAN.md` C 类第 1 项）。
 
-**其他已实测的文档数字偏差**：`docs/versions.md` line 29 写「`gradle.lockfile` 锁定，254 条」，实测 `wc -l` = **256**；`docs/progress.md` line 116 写「`support/` 9 个类」却同句列出 11 个类名，实际 `support/*.java` = **11 个**（881 行）。
+**其他已实测的文档数字偏差**：`docs/versions.md` line 29 写「`gradle.lockfile` 锁定，254 条」，实测 `wc -l` = **256**；`docs/progress.md` line 116 写「`support/` 9 个类」却同句列出 11 个类名，实际 `support/*.java` = **11 个**（881 行；2026-10-23 T6.6 删除 `WhitelistMapper` 后为 10 个）。
 
 ### 4.4 前后端职责边界
 
@@ -265,7 +265,7 @@ Console（console.api 组，requireConsoleAccess）
 
 ## 5. 公共模块
 
-### 5.1 `support/`（11 类，零工程内依赖）
+### 5.1 `support/`（11 类，零工程内依赖；T6.6 后为 10 类）
 
 | 类 | 被引用（编译期 import 文件数） | 作用 |
 |---|---|---|
@@ -279,7 +279,7 @@ Console（console.api 组，requireConsoleAccess）
 | `Validations` | 4 | 写接口字段校验（长度/枚举/范围/字节数） |
 | `FieldMerge` | 2 | 按字段白名单合并（字段名写错直接抛） |
 | `ApiEnvelope` | 1 | 仅被 `ApiResponses` 使用 |
-| `WhitelistMapper` | **0** | **全工程 0 引用，未接线**（技术债，见 `PROJECT_STATE.md` P7） |
+| `WhitelistMapper`（**已删除**） | **0** | 原「全工程 0 引用、未接线」（技术债，`PROJECT_STATE.md` P7）。**已删除**（2026-10-23，T6.6，用户决定 4A；源码可从 `76e784f` 找回） |
 
 ### 5.2 `security/`（5 类）
 
@@ -382,8 +382,8 @@ Console（console.api 组，requireConsoleAccess）
 |---|---|---|
 | R1 | **`YuejianConstants` 是上帝类** | 28 个文件引用，横跨所有层；任何新增常量都往这里塞会造成持续耦合。建议后续按用途拆分（API/上限/缓存/时区），但**属重构，不在本轮范围**。 |
 | R2 | **两处非自然依赖边** | `weread → config`、`weread → model`；改配置层或 `YuejianState` 常量名会波及上游客户端。 |
-| R3 | **`WhitelistMapper` 未接线** | `support/WhitelistMapper.java`（50 行）**零代码引用且无 Bean 注解**；实际公开投影走 `publication/PublicProjection` 的显式逐字段赋值。两者职责重叠，需确认保留待用还是删除（→ `CLEANUP_PLAN.md` B1）。 |
-| R4 | **`RequestCoalescer` 未接线** | `sync/RequestCoalescer.java`（40 行）**零代码引用且无 Bean 注解**；但 `DECISIONS.md` 的 DEC-015 已把"请求合并"写成已确定决策，`DEVELOPMENT_PLAN.md` §4.4 也要求该能力。**即 DEC-015 目前只有一半落地**（互斥有，合并无）。需确认接线计划或修订决策（→ `CLEANUP_PLAN.md` B2）。 |
+| R3 | ~~**`WhitelistMapper` 未接线**~~ **已解决** | 原记：`support/WhitelistMapper.java`（50 行）零代码引用、无 Bean 注解，公开投影走 `PublicProjection` 显式逐字段赋值，职责重叠。**处置：已删除**（2026-10-23，用户决定 4A，T6.6；源码可从 `76e784f` 找回）。 |
+| R4 | ~~**`RequestCoalescer` 未接线**~~ **已解决** | 原记：`sync/RequestCoalescer.java`（40 行）零代码引用、无 Bean 注解，而 DEC-015 把「请求合并」写成已确定决策。**处置：已删除**（2026-10-23，用户决定 4A，T6.6；源码可从 `76e784f` 找回），并在 `DECISIONS.md` 的 DEC-015 下追加了带日期的补充说明（请求合并未落地）。互斥 `SyncMutex` 与三重门禁不受影响。 |
 | R5 | **`docs/openapi.yaml` 与实现脱节 16 条路由** | 见 §4.3；这是接手者最可能被误导的契约文件。 |
 | R6 | **`docs/data-model.md` 停留在 T02** | 是接手者最可能被误导的文件，必须先修（B01）。 |
 | R7 | **发布链未验收** | `publication/` 是唯一的对外写路径，也是最需要独立安全审查的部分。 |
