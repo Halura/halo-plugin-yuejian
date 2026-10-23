@@ -15,6 +15,8 @@ import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.Metadata;
@@ -270,6 +272,30 @@ class PublicationServiceTest {
         when(stats.fetch(StableIds.statsId("2026-W40"))).thenAnswer(inv -> Mono.just(incomplete));
         assertBlocked(PublicationService.BLOCKED_STATS_INCOMPLETE,
             () -> service.preview("STATS", "2026-W40", false).block());
+    }
+
+    @ParameterizedTest
+    @MethodSource("genericBlockedEntries")
+    @DisplayName("F01：通用兜底阻断（BLOCKED_GENERIC）：sourceType≠BOOK 或 稳定 ID 不符")
+    void blockedGenericWhenSourceTypeNotBookOrIdMismatch(YuejianEntry entry) {
+        gate.open();
+        when(states.fetch()).thenAnswer(inv -> Mono.just(state(NOW)));
+        when(entries.fetch(BOOK)).thenAnswer(inv -> Mono.just(entry));
+
+        assertBlocked(PublicationService.BLOCKED_GENERIC,
+            () -> service.preview("BOOK", BOOK, false).block());
+    }
+
+    static java.util.stream.Stream<YuejianEntry> genericBlockedEntries() {
+        // 1) sourceType ≠ BOOK (例如 MP 公众号文章)
+        var nonBook = book(false, true);
+        nonBook.getSpec().setSourceType("MP");
+
+        // 2) 稳定 ID 不符 (name 与 StableIds.entryId("BOOK", sourceId) 不一致)
+        var idMismatch = book(false, true);
+        idMismatch.getSpec().setSourceId("different-source-id");
+
+        return java.util.stream.Stream.of(nonBook, idMismatch);
     }
 
     @Test
