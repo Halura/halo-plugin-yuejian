@@ -137,6 +137,68 @@ public class TombstoneAwareWriter {
         });
     }
 
+    /** 单次 nudge 的结果（启动清扫与写路径共用同一套判定）。 */
+    public enum NudgeOutcome {
+        /** 已 nudge，对象仍是墓碑（GC 还没处理）。 */
+        NUDGED,
+        /** nudge 后对象已消失（404）。 */
+        GONE,
+        /** 带本次令牌复活，已重新 DELETE 并熔断 nudge。 */
+        REVIVED_REDELETED,
+        /** 不带令牌的同名新对象，不是复活（未删除）。 */
+        NEW_OBJECT,
+        /** nudge 因并发冲突失败（视为 GC 正在处理，跳过不重试）。 */
+        CONFLICT,
+        /** nudge 因其它异常失败。 */
+        FAILED,
+        /** nudge 已被熔断，未尝试。 */
+        DISABLED
+    }
+
+    /**
+     * 只做 nudge + 复活防御，不写业务字段（启动清扫用）。
+     *
+     * <p>判定与 {@link #upsert} 里墓碑分支完全一致：只加 {@value #GC_PROBE_ANNOTATION} annotation，
+     * {@code deletionTimestamp} / {@code version} / {@code finalizers} 原样保留。
+     */
+    public <E extends Extension> Mono<NudgeOutcome> nudge(Class<E> type, String name, E tombstone) {
+        if (!nudgeEnabled.get()) {
+            return Mono.just(NudgeOutcome.DISABLED);
+        }
+        String token = UUID.randomUUID().toString();
+        E probe = withProbe(tombstone, token);
+        return client.update(probe)
+            .then(rawFetch(type, name))
+            .map(now -> {
+                if (now.isEmpty()) {
+                    return NudgeOutcome.GONE;
+                }
+                E entity = now.get();
+                if (entity.getMetadata().getDeletionTimestamp() != null) {
+                    return NudgeOutcome.NUDGED;
+                }
+                if (token.equals(probeTokenOf(entity))) {
+                    return NudgeOutcome.REVIVED_REDELETED;
+                }
+                return NudgeOutcome.NEW_OBJECT;
+            })
+            .flatMap(outcome -> outcome == NudgeOutcome.REVIVED_REDELETED
+                ? reDeleteRevived(type, name, tombstone)
+                    .thenReturn(NudgeOutcome.REVIVED_REDELETED)
+                    .onErrorResume(error -> {
+                        log.error("复活对象再 DELETE 失败，按墓碑处理：{} name={} 原因={}",
+                            type.getSimpleName(), name, error.getClass().getSimpleName());
+                        return Mono.just(NudgeOutcome.FAILED);
+                    })
+                : Mono.just(outcome))
+            .onErrorResume(Retries::isConflict, error -> Mono.just(NudgeOutcome.CONFLICT))
+            .onErrorResume(error -> {
+                log.warn("nudge 失败：{} name={} 原因={}", type.getSimpleName(), name,
+                    error.getClass().getSimpleName());
+                return Mono.just(NudgeOutcome.FAILED);
+            });
+    }
+
     /** nudge 是否仍启用（复活一次后本进程内关闭）。 */
     public boolean nudgeEnabled() {
         return nudgeEnabled.get();
@@ -182,6 +244,17 @@ public class TombstoneAwareWriter {
         log.info("nudge 后读到同名新建对象（不带本次令牌），按存活对象写入、不删除：{} name={}",
             type.getSimpleName(), name);
         return updater.apply(entity).map(Result::written);
+    }
+
+    /** 复活处置：熔断 nudge、打 WARN（含前后摘要）、再 DELETE 一次。 */
+    private <E extends Extension> Mono<Void> reDeleteRevived(Class<E> type, String name, E before) {
+        nudgeEnabled.set(false);
+        log.warn("nudge 触发复活，已熔断 nudge：{} name={} before={}（复核发现 deletionTimestamp 被清空）",
+            type.getSimpleName(), name, summary(before));
+        // 用最新读到的对象做 DELETE（旧引用可能版本已过期）
+        return rawFetch(type, name)
+            .flatMap(now -> now.<Mono<Void>>map(entity -> client.delete(entity).then())
+                .orElseGet(Mono::empty));
     }
 
     private <E extends Extension> Mono<Result<E>> onRevived(Class<E> type, String name, E before,

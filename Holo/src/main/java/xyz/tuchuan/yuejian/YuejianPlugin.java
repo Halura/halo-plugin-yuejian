@@ -6,6 +6,7 @@ import org.springframework.stereotype.Component;
 import reactor.core.scheduler.Schedulers;
 import run.halo.app.plugin.BasePlugin;
 import run.halo.app.plugin.PluginContext;
+import xyz.tuchuan.yuejian.gc.StartupTombstoneSweeper;
 import xyz.tuchuan.yuejian.migration.YuejianInitializer;
 import xyz.tuchuan.yuejian.model.ModelSchemes;
 import xyz.tuchuan.yuejian.sync.SyncRuntime;
@@ -41,13 +42,16 @@ public class YuejianPlugin extends BasePlugin {
     private final ModelSchemes modelSchemes;
     private final YuejianInitializer initializer;
     private final SyncRuntime syncRuntime;
+    private final StartupTombstoneSweeper tombstoneSweeper;
 
     public YuejianPlugin(PluginContext pluginContext, ModelSchemes modelSchemes,
-        YuejianInitializer initializer, SyncRuntime syncRuntime) {
+        YuejianInitializer initializer, SyncRuntime syncRuntime,
+        StartupTombstoneSweeper tombstoneSweeper) {
         super(pluginContext);
         this.modelSchemes = modelSchemes;
         this.initializer = initializer;
         this.syncRuntime = syncRuntime;
+        this.tombstoneSweeper = tombstoneSweeper;
     }
 
     @Override
@@ -61,6 +65,9 @@ public class YuejianPlugin extends BasePlugin {
                     // 初始化成功；日志由 YuejianInitializer 输出
                 },
                 throwable -> log.error("阅间插件初始化失败，插件仍可启动但数据未就绪", throwable));
+        // T4.5：启动后延迟异步清扫本插件残留墓碑（T2 证明 Halo 的重启补扫会因索引未就绪而漏掉）。
+        // 不阻塞启动、异常只记日志；判定与实现细节见 StartupTombstoneSweeper。
+        tombstoneSweeper.scheduleAfterStartup();
     }
 
     @Override

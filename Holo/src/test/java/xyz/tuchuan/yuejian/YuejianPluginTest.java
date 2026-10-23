@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import reactor.core.publisher.Mono;
 import run.halo.app.plugin.PluginContext;
+import xyz.tuchuan.yuejian.gc.StartupTombstoneSweeper;
 import xyz.tuchuan.yuejian.migration.YuejianInitializer;
 import xyz.tuchuan.yuejian.model.ModelSchemes;
 import xyz.tuchuan.yuejian.sync.SyncRuntime;
@@ -33,7 +34,8 @@ class YuejianPluginTest {
         SyncRuntime syncRuntime = mock(SyncRuntime.class);
         when(initializer.initialize()).thenReturn(Mono.just(new YuejianState()));
 
-        YuejianPlugin plugin = new YuejianPlugin(context, modelSchemes, initializer, syncRuntime);
+        YuejianPlugin plugin = new YuejianPlugin(context, modelSchemes, initializer, syncRuntime,
+            mock(StartupTombstoneSweeper.class));
         plugin.start();
 
         InOrder order = inOrder(modelSchemes, initializer);
@@ -49,7 +51,8 @@ class YuejianPluginTest {
         SyncRuntime syncRuntime = mock(SyncRuntime.class);
         when(initializer.initialize()).thenReturn(Mono.just(new YuejianState()));
 
-        YuejianPlugin plugin = new YuejianPlugin(context, modelSchemes, initializer, syncRuntime);
+        YuejianPlugin plugin = new YuejianPlugin(context, modelSchemes, initializer, syncRuntime,
+            mock(StartupTombstoneSweeper.class));
         plugin.start();
         plugin.stop();
 
@@ -66,7 +69,8 @@ class YuejianPluginTest {
         SyncRuntime syncRuntime = mock(SyncRuntime.class);
         when(initializer.initialize()).thenReturn(Mono.just(new YuejianState()));
 
-        new YuejianPlugin(context, modelSchemes, initializer, syncRuntime).start();
+        new YuejianPlugin(context, modelSchemes, initializer, syncRuntime,
+            mock(StartupTombstoneSweeper.class)).start();
 
         InOrder order = inOrder(modelSchemes, syncRuntime, initializer);
         order.verify(modelSchemes).registerAll();
@@ -82,7 +86,8 @@ class YuejianPluginTest {
         YuejianInitializer initializer = mock(YuejianInitializer.class);
         SyncRuntime syncRuntime = mock(SyncRuntime.class);
 
-        new YuejianPlugin(context, modelSchemes, initializer, syncRuntime).stop();
+        new YuejianPlugin(context, modelSchemes, initializer, syncRuntime,
+            mock(StartupTombstoneSweeper.class)).stop();
 
         InOrder order = inOrder(syncRuntime, initializer);
         order.verify(syncRuntime).stop();
@@ -100,7 +105,8 @@ class YuejianPluginTest {
         when(initializer.initialize())
             .thenReturn(Mono.error(new IllegalStateException("database unavailable")));
 
-        YuejianPlugin plugin = new YuejianPlugin(context, modelSchemes, initializer, syncRuntime);
+        YuejianPlugin plugin = new YuejianPlugin(context, modelSchemes, initializer, syncRuntime,
+            mock(StartupTombstoneSweeper.class));
 
         assertDoesNotThrow(plugin::start);
         verify(modelSchemes).registerAll();
