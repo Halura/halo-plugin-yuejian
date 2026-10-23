@@ -7,7 +7,7 @@
 # 不使用任何默认账号密码，也不打印口令。
 #
 # 用法：
-#   scripts/halo-test-api.sh login
+#   scripts/halo-test-api.sh login [username] [password] [cookies_file]
 #   scripts/halo-test-api.sh plugin-list
 #   scripts/halo-test-api.sh plugin-install build/libs/plugin-yuejian-1.0.0-alpha.1.jar
 #   scripts/halo-test-api.sh plugin-upgrade plugin-yuejian build/libs/plugin-yuejian-1.0.0-alpha.1.jar
@@ -50,9 +50,13 @@ require_session() {
 }
 
 cmd_login() {
+  local user="${1:-$HALO_TEST_ADMIN_USER}"
+  local pass="${2:-$HALO_TEST_ADMIN_PASSWORD}"
+  local cookies="${3:-$JAR_COOKIES}"
+
   local page="$TMP_DIR/login.html"
-  rm -f "$JAR_COOKIES"
-  curl -s -c "$JAR_COOKIES" -o "$page" "$BASE/login"
+  rm -f "$cookies"
+  curl -s -c "$cookies" -o "$page" "$BASE/login"
 
   local csrf public_key pem enc code
   csrf="$(grep -oE 'name="_csrf" value="[^"]+"' "$page" | head -1 | sed -E 's/.*value="([^"]+)".*/\1/')"
@@ -61,14 +65,14 @@ cmd_login() {
   echo "$public_key" | base64 -d > "$TMP_DIR/login-pub.der"
   openssl rsa -pubin -inform DER -in "$TMP_DIR/login-pub.der" -out "$TMP_DIR/login-pub.pem" 2>/dev/null
   # Halo 前端用 JSEncrypt（RSAES-PKCS1-v1_5）加密口令后提交，这里用 openssl 复现同一算法
-  enc="$(printf '%s' "$HALO_TEST_ADMIN_PASSWORD" \
+  enc="$(printf '%s' "$pass" \
         | openssl pkeyutl -encrypt -pubin -inkey "$TMP_DIR/login-pub.pem" -pkeyopt rsa_padding_mode:pkcs1 \
         | base64 | tr -d '\n')"
 
-  code="$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR_COOKIES" -c "$JAR_COOKIES" \
+  code="$(curl -s -o /dev/null -w '%{http_code}' -b "$cookies" -c "$cookies" \
         -X POST "$BASE/login" \
         --data-urlencode "_csrf=$csrf" \
-        --data-urlencode "username=$HALO_TEST_ADMIN_USER" \
+        --data-urlencode "username=$user" \
         --data-urlencode "password=$enc")"
   echo "login -> HTTP $code"
   [ "$code" = "302" ] || { echo "登录失败" >&2; exit 1; }
@@ -140,7 +144,7 @@ cmd_asset() {
 }
 
 case "${1:-}" in
-  login)            cmd_login ;;
+  login)            cmd_login "${2:-}" "${3:-}" "${4:-}" ;;
   plugin-list)      cmd_plugin_list ;;
   plugin-install)   cmd_plugin_install "$2" ;;
   plugin-upgrade)   cmd_plugin_upgrade "$2" "$3" ;;
