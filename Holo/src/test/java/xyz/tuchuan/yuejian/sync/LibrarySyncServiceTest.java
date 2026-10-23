@@ -26,6 +26,7 @@ import reactor.core.publisher.Mono;
 import xyz.tuchuan.yuejian.YuejianConstants;
 import xyz.tuchuan.yuejian.config.PublicSettings;
 import xyz.tuchuan.yuejian.config.YuejianConfigService;
+import xyz.tuchuan.yuejian.config.YuejianZoneResolver;
 import xyz.tuchuan.yuejian.model.YuejianEntry;
 import xyz.tuchuan.yuejian.model.YuejianState;
 import xyz.tuchuan.yuejian.repository.EntryRepository;
@@ -94,7 +95,7 @@ class LibrarySyncServiceTest {
 
     private LibrarySyncService service() {
         return new LibrarySyncService(api, credentials, states, gate, shelfMerge, progressRefresh,
-            notebooks, stats, entries, config, clock);
+            notebooks, stats, entries, new YuejianZoneResolver(config), clock);
     }
 
     @Test
@@ -222,7 +223,7 @@ class LibrarySyncServiceTest {
             @Override public Instant instant() { return tick.get(); }
         };
         LibrarySyncService svc = new LibrarySyncService(api, credentials, states, gate, shelfMerge,
-            progressRefresh, notebooks, stats, entries, config, lateClock);
+            progressRefresh, notebooks, stats, entries, new YuejianZoneResolver(config), lateClock);
 
         RunResult result = svc.run("run-budget", NOW).block();
 

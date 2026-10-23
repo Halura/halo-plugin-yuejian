@@ -11,6 +11,7 @@ import reactor.core.publisher.Mono;
 import xyz.tuchuan.yuejian.model.YuejianEntry;
 import xyz.tuchuan.yuejian.model.YuejianPrivateNote;
 import xyz.tuchuan.yuejian.repository.EntryRepository;
+import xyz.tuchuan.yuejian.config.YuejianZoneResolver;
 import xyz.tuchuan.yuejian.repository.NoteRepository;
 import xyz.tuchuan.yuejian.support.Revisions;
 import xyz.tuchuan.yuejian.support.Validations;
@@ -35,10 +36,13 @@ public class PrivateNoteService {
 
     private final NoteRepository notes;
     private final EntryRepository entries;
+    private final YuejianZoneResolver zones;
 
-    public PrivateNoteService(NoteRepository notes, EntryRepository entries) {
+    public PrivateNoteService(NoteRepository notes, EntryRepository entries,
+        YuejianZoneResolver zones) {
         this.notes = notes;
         this.entries = entries;
+        this.zones = zones;
     }
 
     /** 读取：未创建返回 exists=false 骨架（不是 404）。 */
@@ -75,10 +79,12 @@ public class PrivateNoteService {
 
     /** 单篇导出仅针对已保存的笔记；未创建的内存草稿由前端自行导出。 */
     public Mono<MarkdownExport.ExportFile> export(String entryId) {
+        // T6：导出头部的"最后更新"按插件设置时区格式化（修复前硬编码 Asia/Shanghai）。
         return entries.require(entryId)
             .flatMap(entry -> supported(entry).then(notes.fetch(entryId)
                 .switchIfEmpty(Mono.error(YuejianApiException.notFound("笔记尚未保存")))
-                .map(note -> MarkdownExport.format(note, entry))));
+                .flatMap(note -> zones.resolve()
+                    .map(zone -> MarkdownExport.format(note, entry, zone)))));
     }
 
     private static Mono<Void> supported(YuejianEntry entry) {

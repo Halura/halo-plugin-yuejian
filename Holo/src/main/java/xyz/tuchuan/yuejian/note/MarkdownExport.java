@@ -22,8 +22,8 @@ public final class MarkdownExport {
     /** 导出头部与正文之间的分隔线（正文为空也存在，保证格式稳定）。 */
     static final String SEPARATOR = "\n\n---\n\n";
 
-    private static final DateTimeFormatter EXPORT_TIME =
-        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.of("Asia/Shanghai"));
+    /** 时间格式固定；时区由调用方按插件设置传入（T6，修复前硬编码 Asia/Shanghai）。 */
+    private static final String EXPORT_TIME_PATTERN = "yyyy-MM-dd HH:mm:ss";
 
     private MarkdownExport() {
     }
@@ -35,13 +35,25 @@ public final class MarkdownExport {
      * @param entry 关联条目（可为 null：书名/作者显示"未知"）
      */
     public static ExportFile format(YuejianPrivateNote note, YuejianEntry entry) {
+        return format(note, entry, ZoneId.of(xyz.tuchuan.yuejian.YuejianConstants.DEFAULT_TIME_ZONE));
+    }
+
+    /**
+     * 生成导出文件（按指定时区格式化"最后更新"时间）。
+     *
+     * @param zone 插件设置里解析出的时区；为 {@code null} 时回退默认时区
+     */
+    public static ExportFile format(YuejianPrivateNote note, YuejianEntry entry, ZoneId zone) {
+        DateTimeFormatter exportTime = DateTimeFormatter.ofPattern(EXPORT_TIME_PATTERN)
+            .withZone(zone == null
+                ? ZoneId.of(xyz.tuchuan.yuejian.YuejianConstants.DEFAULT_TIME_ZONE) : zone);
         String noteTitle = note != null && note.getSpec() != null
             ? note.getSpec().getTitle() : null;
         String markdown = note != null && note.getSpec() != null
             ? note.getSpec().getMarkdown() : "";
         String updatedAt = note != null && note.getSpec() != null
             && note.getSpec().getUpdatedAt() != null
-            ? EXPORT_TIME.format(note.getSpec().getUpdatedAt()) : "未知";
+            ? exportTime.format(note.getSpec().getUpdatedAt()) : "未知";
 
         String bookTitle = entry != null && entry.getSpec() != null
             && entry.getSpec().getTitle() != null ? entry.getSpec().getTitle() : "未知";

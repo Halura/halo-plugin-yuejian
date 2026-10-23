@@ -3,6 +3,7 @@ package xyz.tuchuan.yuejian.note;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Instant;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import run.halo.app.extension.Metadata;
 import xyz.tuchuan.yuejian.model.YuejianEntry;
@@ -142,5 +143,29 @@ class MarkdownExportTest {
         assertThat(value).endsWith(".md");
         assertThat(MarkdownExport.contentDisposition("plain.md"))
             .isEqualTo("attachment; filename=\"export.md\"; filename*=UTF-8''plain.md");
+    }
+
+    @Test
+    @DisplayName("T6：导出头部时间按传入时区格式化（修复前硬编码 Asia/Shanghai）")
+    void exportTimeUsesGivenZone() {
+        java.time.Instant updatedAt = java.time.Instant.parse("2026-10-25T16:30:00Z");
+        var note = note("标题", "正文", updatedAt);
+        var entry = entry("书名", "作者");
+
+        var shanghai = MarkdownExport.format(note, entry, java.time.ZoneId.of("Asia/Shanghai"));
+        var utc = MarkdownExport.format(note, entry, java.time.ZoneId.of("UTC"));
+        var la = MarkdownExport.format(note, entry,
+            java.time.ZoneId.of("America/Los_Angeles"));
+
+        // 上海 2026-10-26 00:30:00 / UTC 2026-10-25 16:30:00 / 洛杉矶 2026-10-25 09:30:00
+        org.assertj.core.api.Assertions.assertThat(shanghai.content())
+            .contains("2026-10-26 00:30:00");
+        org.assertj.core.api.Assertions.assertThat(utc.content())
+            .contains("2026-10-25 16:30:00");
+        org.assertj.core.api.Assertions.assertThat(la.content())
+            .contains("2026-10-25 09:30:00");
+        // 不传时区时保持原有默认（Asia/Shanghai）行为
+        org.assertj.core.api.Assertions.assertThat(MarkdownExport.format(note, entry).content())
+            .isEqualTo(shanghai.content());
     }
 }

@@ -12,7 +12,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 import xyz.tuchuan.yuejian.YuejianConstants;
-import xyz.tuchuan.yuejian.config.YuejianConfigService;
+import xyz.tuchuan.yuejian.config.YuejianZoneResolver;
 import xyz.tuchuan.yuejian.model.YuejianState;
 import xyz.tuchuan.yuejian.repository.EntryRepository;
 import xyz.tuchuan.yuejian.repository.StateRepository;
@@ -48,13 +48,13 @@ public class LibrarySyncService {
     private final NotebooksSyncService notebooks;
     private final StatsSyncService stats;
     private final EntryRepository entries;
-    private final YuejianConfigService config;
+    private final YuejianZoneResolver zones;
     private final Clock clock;
 
     public LibrarySyncService(WereadApi api, WereadCredentials credentials, StateRepository states,
         SourceVisibilityGate gate, ShelfMergeService shelfMerge,
         ProgressRefreshService progressRefresh, NotebooksSyncService notebooks,
-        StatsSyncService stats, EntryRepository entries, YuejianConfigService config,
+        StatsSyncService stats, EntryRepository entries, YuejianZoneResolver zones,
         Clock clock) {
         this.api = api;
         this.credentials = credentials;
@@ -65,7 +65,7 @@ public class LibrarySyncService {
         this.notebooks = notebooks;
         this.stats = stats;
         this.entries = entries;
-        this.config = config;
+        this.zones = zones;
         this.clock = clock;
     }
 
@@ -185,17 +185,8 @@ public class LibrarySyncService {
      * {@code defaultIfEmpty}），这里仍兜一层默认时区，避免 STATS 因空配置被静默跳过。
      */
     private Mono<ZoneId> zone() {
-        return config.load()
-            .map(settings -> {
-                String timeZone = settings == null ? null : settings.getTimeZone();
-                return timeZone == null || timeZone.isBlank()
-                    ? ZoneId.of(YuejianConstants.DEFAULT_TIME_ZONE) : ZoneId.of(timeZone);
-            })
-            .switchIfEmpty(Mono.fromSupplier(() -> ZoneId.of(YuejianConstants.DEFAULT_TIME_ZONE)))
-            .onErrorResume(RuntimeException.class, e -> {
-                log.warn("读取配置时区失败，回退默认时区", e);
-                return Mono.just(ZoneId.of(YuejianConstants.DEFAULT_TIME_ZONE));
-            });
+        // T6：时区解析收敛到 YuejianZoneResolver，与读取侧（StatsQueryService / MarkdownExport）同源。
+        return zones.resolve();
     }
 
     private static String firstProblem(RunState state) {

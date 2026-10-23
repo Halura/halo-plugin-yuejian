@@ -17,7 +17,7 @@ spec:
           name: timeZone
           label: 展示时区
           value: Asia/Shanghai
-          help: "仅影响展示与统计周期切分。数据一律以 UTC 存储。"
+          help: "影响周期统计的切分与笔记导出的时间展示（读写两侧都用它；为空或非法时回退 Asia/Shanghai）。数据一律以 UTC 存储。"
         # 用 `secret` 组件而不是 `text`：Halo 2.26.1 没有独立的 Secret 管理页，
         # 「新建密钥」入口只由 `secret` 表单组件提供（官方「敏感数据与出站请求」要求敏感数据用它）。
         # 保存值仍是 Secret 资源**名称**字符串，与既有 ConfigMap 数据向后兼容。

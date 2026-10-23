@@ -12,6 +12,9 @@ import org.mockito.Mockito;
 import reactor.core.publisher.Flux;
 import run.halo.app.extension.Metadata;
 import xyz.tuchuan.yuejian.model.YuejianReadingStats;
+import xyz.tuchuan.yuejian.config.PublicSettings;
+import xyz.tuchuan.yuejian.config.YuejianConfigService;
+import xyz.tuchuan.yuejian.config.YuejianZoneResolver;
 import xyz.tuchuan.yuejian.repository.StatsRepository;
 import xyz.tuchuan.yuejian.support.ApiErrorCode;
 import xyz.tuchuan.yuejian.support.YuejianApiException;
@@ -26,7 +29,15 @@ class StatsQueryServiceTest {
     private static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
 
     private final StatsRepository stats = Mockito.mock(StatsRepository.class);
-    private final StatsQueryService service = new StatsQueryService(stats, CLOCK);
+    private final StatsQueryService service = service(CLOCK, "Asia/Shanghai");
+
+    private StatsQueryService service(Clock clock, String timeZone) {
+        var config = Mockito.mock(YuejianConfigService.class);
+        var settings = new PublicSettings();
+        settings.setTimeZone(timeZone);
+        Mockito.when(config.load()).thenReturn(reactor.core.publisher.Mono.just(settings));
+        return new StatsQueryService(stats, new YuejianZoneResolver(config), clock);
+    }
 
     private static YuejianReadingStats stat(String mode, String periodKey, Instant fetchedAt,
                                             Long totalReadSeconds) {

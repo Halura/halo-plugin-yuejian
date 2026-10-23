@@ -41,7 +41,11 @@ class PrivateNoteServiceTest {
     void setUp() {
         notes = mock(NoteRepository.class);
         entries = mock(EntryRepository.class);
-        service = new PrivateNoteService(notes, entries);
+        var config = mock(xyz.tuchuan.yuejian.config.YuejianConfigService.class);
+        when(config.load()).thenReturn(Mono.just(
+            xyz.tuchuan.yuejian.config.PublicSettings.defaults()));
+        service = new PrivateNoteService(notes, entries,
+            new xyz.tuchuan.yuejian.config.YuejianZoneResolver(config));
     }
 
     private static YuejianEntry entry(String name, String sourceId, String title, String author,
