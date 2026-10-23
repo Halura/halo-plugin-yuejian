@@ -44,7 +44,6 @@ import { createLoader, pageSummary, renderLoadState } from "./loadable";
 import {
   BOOK_PROGRESS_PUBLIC_FIELDS,
   commitPublish,
-  describePublicSnapshot,
   loadPublicAnnotationIds,
   loadPublicationIndex,
   previewSource,
@@ -54,6 +53,7 @@ import {
   withdrawPublished,
 } from "./publication";
 import type { PublicationPreview } from "../../shared/contract";
+import { renderPublishConfirmPanel } from "./publication-confirm-panel";
 import { NoteEditor, renderOwnerOnly } from "./note-editor";
 import { createSyncRunner, describeSync } from "./sync-run";
 
@@ -894,7 +894,6 @@ export const AnnotationsPage = defineComponent({
         if (!item) {
           return null;
         }
-        const fields = describePublicSnapshot(item.preview.snapshot);
         const progressFields = BOOK_PROGRESS_PUBLIC_FIELDS.filter(
           (key) => key in item.preview.snapshot,
         );
@@ -911,76 +910,24 @@ export const AnnotationsPage = defineComponent({
                 h("span", {}, "同时公开阅读进度（progressPercent / readingState）"),
               ])
             : null;
-        return h(
-          "section",
-          {
-            class: "yuejian-feature__notice",
-            role: "dialog",
-            "aria-label": `确认发布：${item.label}`,
-          },
-          [
-            h("h3", {}, `确认发布：${item.label}`),
-            h(
-              "p",
-              { class: "yuejian-feature__hint" },
-              "以下字段将公开给匿名访客（来自服务端预览，逐字段列出；未列出的字段不会公开）：",
-            ),
-            h(
-              "ul",
-              { class: "yuejian-feature__list" },
-              fields.map((field) =>
-                h("li", { key: field.key, class: "yuejian-feature__list-item" }, [
-                  h("span", { class: "yuejian-feature__list-title" }, field.label),
-                  h("span", { class: "yuejian-feature__list-meta" }, field.value),
-                ]),
-              ),
-            ),
-            progressNode,
-            item.kind === "BOOK"
-              ? h(
-                  "p",
-                  { class: "yuejian-feature__hint" },
-                  progressFields.length > 0
-                    ? `将公开的进度字段：${progressFields.join("、")}。取消勾选会重新预览，匿名响应就不再包含它们。`
-                    : "当前预览未包含进度字段：取消勾选后匿名响应不含 progressPercent/readingState。",
-                )
-              : null,
-            item.preview.parentBookPublicationId
-              ? h(
-                  "p",
-                  { class: "yuejian-feature__hint" },
-                  `依赖父书发布：${item.preview.parentBookPublicationId}（父书已发布才可能成功）`,
-                )
-              : null,
-            h(
-              "p",
-              { class: "yuejian-feature__notice is-error", role: "status" },
-              item.preview.warning,
-            ),
-            h("div", { class: "yuejian-feature__actions" }, [
-              h(
-                "button",
-                {
-                  type: "button",
-                  class: "yuejian-feature__button is-primary",
-                  disabled: actionBusy.value,
-                  onClick: () => void confirmPending(),
-                },
-                "确认发布",
-              ),
-              h(
-                "button",
-                {
-                  type: "button",
-                  class: "yuejian-feature__button",
-                  disabled: actionBusy.value,
-                  onClick: () => cancelPending(),
-                },
-                "取消",
-              ),
-            ]),
-          ],
-        );
+        const progressHint =
+          item.kind === "BOOK"
+            ? h(
+                "p",
+                { class: "yuejian-feature__hint" },
+                progressFields.length > 0
+                  ? `将公开的进度字段：${progressFields.join("、")}。取消勾选会重新预览，匿名响应就不再包含它们。`
+                  : "当前预览未包含进度字段：取消勾选后匿名响应不含 progressPercent/readingState。",
+              )
+            : null;
+        return renderPublishConfirmPanel({
+          label: item.label,
+          preview: item.preview,
+          busy: actionBusy.value,
+          onConfirm: () => void confirmPending(),
+          onCancel: () => cancelPending(),
+          extra: [progressNode, progressHint],
+        });
       };
 
       return h("div", { class: "yuejian-feature" }, [

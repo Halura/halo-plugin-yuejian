@@ -11,20 +11,17 @@ import { defineComponent, h, ref, shallowRef, type PropType, type VNodeChild } f
 import { BarChart, type ChartBar } from "../components/bar-chart";
 import { StatePanel } from "../components/state-panel";
 import { getStats, listPublicSummaries, statsDataIssue, type OwnerContext } from "../../shared/api";
-import type {
-  PublicationOwnerItem,
-  PublicStats,
-  ReadingStatsData,
-  StatsMode,
-} from "../../shared/contract";
+import type { PublicationOwnerItem, PublicStats, ReadingStatsData, StatsMode, PublicationPreview } from "../../shared/contract";
 import { RequestSequencer, isRequestAbortedError, isYuejianApiError } from "../../shared/http";
 import { createLoader, pageSummary, renderLoadState } from "./loadable";
+import { renderPublishConfirmPanel } from "./publication-confirm-panel";
 import {
   loadPublicationIndex,
   publicationErrorHint,
   publicationKey,
   publicationStatusLabel,
-  publishSource,
+  commitPublish,
+  previewSource,
   withdrawPublished,
 } from "./publication";
 
@@ -75,6 +72,12 @@ export const StatsPage = defineComponent({
     const actionBusy = ref(false);
     const actionMessage = ref("");
     const actionError = ref("");
+    /** T6.5：待确认的发布（预览结果）。null = 没有待确认动作，此时不会发任何提交请求。 */
+    const pending = ref<{
+      sourceRef: string;
+      preview: PublicationPreview;
+    } | null>(null);
+    const previewBusy = ref(false);
 
     const loadOwnerStats = async () => {
       const owner = props.owner;
@@ -110,10 +113,15 @@ export const StatsPage = defineComponent({
       publications.value = await loadPublicationIndex(owner, "STATS").catch(() => publications.value);
     };
 
-    const publishCurrent = async () => {
+    /**
+     * 第一步：预览（不落盘）。T6.5（Q17 决策 3A）：统计发布与 BOOK / 摘录一样，
+     * 必须先拿到服务端逐字段快照、由用户确认后才提交；预览被拒时只显示服务端文案，不进入确认步。
+     */
+    const beginPublishCurrent = async () => {
       const owner = props.owner;
       const current = stats.state.value;
-      if (!owner || actionBusy.value || current.status !== "ready" || !current.data) {
+      if (!owner || previewBusy.value || actionBusy.value || current.status !== "ready"
+        || !current.data) {
         return;
       }
       // F02 第二道防线：即使状态已是 ready，也在发写请求前再校验一次形状。
@@ -123,32 +131,90 @@ export const StatsPage = defineComponent({
         actionError.value = `统计响应结构不合法：${issue}。已阻止发布，请刷新或检查服务端版本。`;
         return;
       }
-      actionBusy.value = true;
+      previewBusy.value = true;
       actionMessage.value = "";
       actionError.value = "";
+      pending.value = null;
       const sourceRef = current.data.periodKey;
-      const key = `publish:STATS:${sourceRef}`;
+      const key = `preview:STATS:${sourceRef}`;
       const token = sequencer.begin(key);
       try {
-        const existing = publications.value.get(publicationKey("STATS", sourceRef));
-        const outcome = await publishSource("STATS", sourceRef, {}, owner, existing, token);
+        const preview = await previewSource("STATS", sourceRef, {}, owner, token);
         if (!sequencer.isCurrent(key, token)) {
           return;
         }
         sequencer.finish(key, token);
+        pending.value = { sourceRef, preview };
+      } catch (error) {
+        if (isRequestAbortedError(error)) {
+          return;
+        }
+        // 预览被拒（PUBLICATION_BLOCKED / NOT_FOUND 等）：显示服务端文案，不进入确认步。
+        pending.value = null;
+        actionError.value = isYuejianApiError(error)
+          ? `预览失败：${error.message}（${error.code}）${publicationErrorHint(error.code)}`
+          : "预览失败，请稍后重试。";
+        await refreshPublications();
+      } finally {
+        previewBusy.value = false;
+      }
+    };
+
+    /** 第二步：用户点「确认发布」才真正提交；来源已变（409/SOURCE_CHANGED）提示重新预览，不自动重试。 */
+    const confirmPublishCurrent = async () => {
+      const owner = props.owner;
+      const item = pending.value;
+      if (!owner || !item || actionBusy.value) {
+        return;
+      }
+      actionBusy.value = true;
+      actionMessage.value = "";
+      actionError.value = "";
+      const key = `publish:STATS:${item.sourceRef}`;
+      const token = sequencer.begin(key);
+      try {
+        const existing = publications.value.get(publicationKey("STATS", item.sourceRef));
+        const outcome = await commitPublish(
+          "STATS",
+          item.sourceRef,
+          {},
+          item.preview,
+          owner,
+          existing,
+          token,
+        );
+        if (!sequencer.isCurrent(key, token)) {
+          return;
+        }
+        sequencer.finish(key, token);
+        pending.value = null;
         actionMessage.value = `统计发布${outcome.action === "create" ? "成功" : "更新成功"}：版本 ${outcome.receipt.revision}。提示：${outcome.warning}`;
         await refreshPublications();
       } catch (error) {
         if (isRequestAbortedError(error)) {
           return;
         }
-        actionError.value = isYuejianApiError(error)
-          ? `发布失败：${error.message}（${error.code}）${publicationErrorHint(error.code)}`
-          : "发布失败，请稍后重试。";
+        const code = isYuejianApiError(error) ? error.code : null;
+        if (code === "SOURCE_CHANGED" || code === "VERSION_CONFLICT") {
+          // 来源已变：必须重新预览（不自动重试、不静默覆盖），所以关掉确认面板。
+          pending.value = null;
+          actionError.value = isYuejianApiError(error)
+            ? `发布未完成：${error.message}（${error.code}）来源已在预览后变化，请重新预览后再确认。`
+            : "发布未完成：来源已在预览后变化，请重新预览后再确认。";
+        } else {
+          actionError.value = isYuejianApiError(error)
+            ? `发布失败：${error.message}（${error.code}）${publicationErrorHint(error.code)}`
+            : "发布失败，请稍后重试。";
+        }
         await refreshPublications();
       } finally {
         actionBusy.value = false;
       }
+    };
+
+    /** 用户取消：只清掉待确认状态，不发任何请求。 */
+    const cancelPending = () => {
+      pending.value = null;
     };
 
     const withdrawStats = async (publicationId: string, revision: string) => {
@@ -250,8 +316,8 @@ export const StatsPage = defineComponent({
           {
             type: "button",
             class: "yuejian-feature__button is-primary",
-            disabled: actionBusy.value || periodKey === null,
-            onClick: () => void publishCurrent(),
+            disabled: actionBusy.value || previewBusy.value || periodKey === null,
+            onClick: () => void beginPublishCurrent(),
           },
           publication ? "更新发布本期统计" : "发布本期统计",
         ),
@@ -285,6 +351,16 @@ export const StatsPage = defineComponent({
           : null,
         actionMessage.value
           ? h("div", { class: "yuejian-feature__notice is-ok", role: "status" }, actionMessage.value)
+          : null,
+        // T6.5：确认面板与 BOOK / 摘录共用同一个组件（字段清单来自服务端预览快照）
+        pending.value
+          ? renderPublishConfirmPanel({
+              label: "发布本期统计",
+              preview: pending.value.preview,
+              busy: actionBusy.value,
+              onConfirm: () => void confirmPublishCurrent(),
+              onCancel: () => cancelPending(),
+            })
           : null,
         renderLoadState(current, {
           empty: "该周期还没有同步数据",

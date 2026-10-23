@@ -82,19 +82,6 @@ export interface PublishOutcome {
   warning: string;
 }
 
-/** 发布流程：预览（取 sourceHash）→ 首次发布 / 条件更新。 */
-export async function publishSource(
-  kind: PublicationKind,
-  sourceRef: string,
-  options: PublicationOptions,
-  owner: OwnerContext,
-  existing: PublicationOwnerItem | undefined,
-  token?: RequestToken,
-): Promise<PublishOutcome> {
-  const preview = await previewSource(kind, sourceRef, options, owner, token);
-  return commitPublish(kind, sourceRef, options, preview, owner, existing, token);
-}
-
 /**
  * 预览（不落盘）：取 `sourceHash` 与**逐字段快照**，供确认界面列出“将公开什么”。
  *
