@@ -51,13 +51,19 @@ public class StatsSyncService {
             .switchIfEmpty(Mono.error(xyz.tuchuan.yuejian.weread.WereadException
                 .badResponse("统计接口未返回 " + mode + " 数据")))
             .flatMap(reading -> stats.upsert(name, toSpec(period, baseTime, reading, now))
-                .then(Mono.defer(() -> stats.pruneToKeep(mode,
-                    YuejianConstants.READING_STATS_KEEP_PER_MODE)))
-                .thenReturn(new ModeResult(mode, period.periodKey(), true, null, 1)))
-            .defaultIfEmpty(new ModeResult(mode, period.periodKey(), false,
-                "上游未返回数据（不写入，保留旧统计）", 0))
-            .onErrorResume(throwable -> Mono.just(new ModeResult(mode, period.periodKey(), false,
-                ComponentOutcome.describe(throwable), 0)));
+                .flatMap(result -> {
+                    if (result.isSkipped()) {
+                        // T4：name 还是墓碑 → 本次不写，记为「组件未更新」（沿用部分成功机制）
+                        return Mono.just(ModeResult.skipped(mode, period.periodKey(),
+                            "统计记录正在删除（墓碑未释放），本次未更新"));
+                    }
+                    return stats.pruneToKeep(mode, YuejianConstants.READING_STATS_KEEP_PER_MODE)
+                        .thenReturn(ModeResult.succeeded(mode, period.periodKey(), 1));
+                }))
+            .defaultIfEmpty(ModeResult.failed(mode, period.periodKey(),
+                "上游未返回数据（不写入，保留旧统计）"))
+            .onErrorResume(throwable -> Mono.just(ModeResult.failed(mode, period.periodKey(),
+                ComponentOutcome.describe(throwable))));
     }
 
     private YuejianReadingStats.YuejianReadingStatsSpec toSpec(StatsPeriod period, Long baseTime,
@@ -186,11 +192,29 @@ public class StatsSyncService {
             return ComponentOutcome.succeeded(SyncComponent.STATS, ok,
                 "四份统计均已刷新：" + keys);
         }
+        boolean allSkipped = results.stream().allMatch(ModeResult::skipped);
+        if (allSkipped) {
+            // 全是墓碑未释放：不是上游失败，记为「组件未更新」（沿用部分成功机制里的跳过态）
+            return ComponentOutcome.skipped(SyncComponent.STATS,
+                "统计记录正在删除（墓碑未释放），本次未更新：" + String.join("；", problems));
+        }
         return ComponentOutcome.failed(SyncComponent.STATS, ok,
             "部分统计未刷新（保留旧数据）：" + String.join("；", problems));
     }
 
     private record ModeResult(String mode, String periodKey, boolean ok, String message,
-        int itemCount) {
+        int itemCount, boolean skipped) {
+
+        static ModeResult succeeded(String mode, String periodKey, int itemCount) {
+            return new ModeResult(mode, periodKey, true, null, itemCount, false);
+        }
+
+        static ModeResult skipped(String mode, String periodKey, String message) {
+            return new ModeResult(mode, periodKey, false, message, 0, true);
+        }
+
+        static ModeResult failed(String mode, String periodKey, String message) {
+            return new ModeResult(mode, periodKey, false, message, 0, false);
+        }
     }
 }

@@ -3,6 +3,8 @@ package xyz.tuchuan.yuejian.repository;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.function.Consumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.Metadata;
@@ -25,10 +27,17 @@ import xyz.tuchuan.yuejian.support.YuejianApiException;
 @Component
 public class StateRepository {
 
-    private final ReactiveExtensionClient client;
+    private static final Logger log = LoggerFactory.getLogger(StateRepository.class);
 
-    public StateRepository(ReactiveExtensionClient client) {
+    /** 单例正在删除时的对外文案（不新增枚举）。 */
+    public static final String TOMBSTONE_MESSAGE = "状态单例正在删除，请稍后重试";
+
+    private final ReactiveExtensionClient client;
+    private final TombstoneAwareWriter writer;
+
+    public StateRepository(ReactiveExtensionClient client, TombstoneAwareWriter writer) {
         this.client = client;
+        this.writer = writer;
     }
 
     /** 读路径：只读获取；不存在或已删除（墓碑）返回空。 */
@@ -48,8 +57,21 @@ public class StateRepository {
      * <p>幂等：已存在时<strong>不做任何写入</strong>。
      */
     public Mono<YuejianState> ensureExists() {
-        // 写路径：墓碑也算"已存在"，否则会在墓碑上 create 而撞 409。
-        return fetchIncludingDeleted().switchIfEmpty(Mono.defer(this::create));
+        // 写侧保护（T4）：存活 → 直接用；不存在 → create；墓碑 → nudge + 短轮询，
+        // 超时则打 WARN 并跳过（调用方拿到空，按"正在删除"报错）。
+        return writer.upsert(YuejianState.class, YuejianState.SINGLETON_NAME,
+                Mono::just,
+                this::newEntity,
+                TombstoneAwareWriter.Policy.BACKGROUND)
+            .flatMap(result -> {
+                if (result.isSkipped()) {
+                    log.warn("状态单例写入跳过（墓碑未释放）：原因={}",
+                        ((TombstoneAwareWriter.Result.Skipped<YuejianState>) result).reason());
+                    return Mono.empty();
+                }
+                return Mono.just(((TombstoneAwareWriter.Result.Written<YuejianState>) result)
+                    .entity());
+            });
     }
 
     /** 已绑定主人的用户名；未绑定返回空。 */
@@ -68,7 +90,9 @@ public class StateRepository {
      */
     public Mono<YuejianState> bindOwner(String username, String accountLabel) {
         Objects.requireNonNull(username, "username");
-        return ensureExists().flatMap(state -> {
+        return ensureExists()
+            .switchIfEmpty(Mono.error(YuejianApiException.versionConflict(TOMBSTONE_MESSAGE)))
+            .flatMap(state -> {
             String bound = state.getSpec().getBoundOwnerUsername();
             if (bound != null && !bound.isBlank()) {
                 if (bound.equals(username)) {
@@ -89,25 +113,25 @@ public class StateRepository {
     /** 读改写单例（并发冲突最多重试 3 次）。 */
     public Mono<YuejianState> mutate(Consumer<YuejianState.YuejianStateSpec> mutator) {
         Objects.requireNonNull(mutator, "mutator");
-        return Retries.onConflict(ensureExists().flatMap(state -> {
-            if (state.getSpec() == null) {
-                state.setSpec(newSpec());
-            }
-            mutator.accept(state.getSpec());
-            return client.update(state);
-        }));
+        return Retries.onConflict(ensureExists()
+            .switchIfEmpty(Mono.error(YuejianApiException.versionConflict(TOMBSTONE_MESSAGE)))
+            .flatMap(state -> {
+                if (state.getSpec() == null) {
+                    state.setSpec(newSpec());
+                }
+                mutator.accept(state.getSpec());
+                return client.update(state);
+            }));
     }
 
-    private Mono<YuejianState> create() {
+    /** 新建对象工厂：只带 name 与初始 spec（不复制旧对象 annotation）。 */
+    private YuejianState newEntity() {
         YuejianState state = new YuejianState();
         Metadata metadata = new Metadata();
         metadata.setName(YuejianState.SINGLETON_NAME);
         state.setMetadata(metadata);
         state.setSpec(newSpec());
-        return client.create(state)
-            // 并发创建时以库里已有的为准；重新读取再失败就抛出原始异常
-            .onErrorResume(throwable -> fetchIncludingDeleted()
-                .switchIfEmpty(Mono.error(throwable)));
+        return state;
     }
 
     private YuejianState.YuejianStateSpec newSpec() {

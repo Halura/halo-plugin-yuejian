@@ -5,6 +5,8 @@ import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -27,10 +29,14 @@ import xyz.tuchuan.yuejian.support.Retries;
 @Component
 public class AnnotationRepository {
 
-    private final ReactiveExtensionClient client;
+    private static final Logger log = LoggerFactory.getLogger(AnnotationRepository.class);
 
-    public AnnotationRepository(ReactiveExtensionClient client) {
+    private final ReactiveExtensionClient client;
+    private final TombstoneAwareWriter writer;
+
+    public AnnotationRepository(ReactiveExtensionClient client, TombstoneAwareWriter writer) {
         this.client = client;
+        this.writer = writer;
     }
 
     /** 读路径：墓碑（deletionTimestamp 非空）当作不存在。 */
@@ -83,18 +89,26 @@ public class AnnotationRepository {
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(patch, "patch");
         Objects.requireNonNull(fields, "fields");
-        return Retries.onConflict(fetchIncludingDeleted(name)
-            .switchIfEmpty(Mono.fromSupplier(() -> newAnnotation(name)))
-            .flatMap(annotation -> {
-                boolean creating = annotation.getMetadata().getVersion() == null;
-                Collection<String> written = FieldMerge.mergeNonNull(
-                    annotation.getSpec(), patch, fields);
-                if (!creating && written.isEmpty()) {
-                    return Mono.just(annotation);
+        return writer.upsert(YuejianAnnotation.class, name,
+                annotation -> Retries.onConflict(Mono.defer(() -> {
+                    Collection<String> written = FieldMerge.mergeNonNull(annotation.getSpec(), patch,
+                        fields);
+                    return written.isEmpty() ? Mono.just(annotation) : client.update(annotation);
+                })),
+                () -> {
+                    YuejianAnnotation created = newAnnotation(name);
+                    FieldMerge.mergeNonNull(created.getSpec(), patch, fields);
+                    return created;
+                },
+                TombstoneAwareWriter.Policy.BACKGROUND)
+            .map(result -> {
+                if (result.isSkipped()) {
+                    log.warn("划线/想法写入跳过（墓碑未释放）：name={} 原因={}", name,
+                        ((TombstoneAwareWriter.Result.Skipped<YuejianAnnotation>) result).reason());
+                    return java.util.List.<String>of();
                 }
-                return creating ? client.create(annotation) : client.update(annotation);
-            }))
-            .then(Mono.fromSupplier(() -> fields));
+                return fields;
+            });
     }
 
     /**

@@ -24,7 +24,7 @@ class StatsRepositoryPublicationTest {
     void keepsReferencedStatsEvenOutsideRollingWindow() {
         var client = mock(ReactiveExtensionClient.class);
         var publications = mock(PublicationRepository.class);
-        var repository = new StatsRepository(client, publications);
+        var repository = new StatsRepository(client, publications, new TombstoneAwareWriter(client));
         var newest = stat("weekly:new", "2026-10-01T00:00:00Z");
         var retained = stat("weekly:old", "2026-09-01T00:00:00Z");
         var pruned = stat("weekly:older", "2026-08-01T00:00:00Z");
@@ -48,7 +48,7 @@ class StatsRepositoryPublicationTest {
     void pruneIgnoresTombstonesWhenCounting() {
         var client = mock(ReactiveExtensionClient.class);
         var publications = mock(PublicationRepository.class);
-        var repository = new StatsRepository(client, publications);
+        var repository = new StatsRepository(client, publications, new TombstoneAwareWriter(client));
         java.util.List<YuejianReadingStats> items = new java.util.ArrayList<>();
         for (int i = 0; i < 24; i++) {
             items.add(stat("weekly:live-" + i, "2026-10-%02dT00:00:00Z".formatted(i + 1)));

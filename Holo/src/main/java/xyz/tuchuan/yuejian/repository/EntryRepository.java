@@ -5,7 +5,10 @@ import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
@@ -49,10 +52,14 @@ public class EntryRepository {
     public static final Set<String> SHELF_PRIVACY_FIELDS =
         Set.of("inShelf", "sourceSecret", "privacyCheckedAt");
 
-    private final ReactiveExtensionClient client;
+    private static final Logger log = LoggerFactory.getLogger(EntryRepository.class);
 
-    public EntryRepository(ReactiveExtensionClient client) {
+    private final ReactiveExtensionClient client;
+    private final TombstoneAwareWriter writer;
+
+    public EntryRepository(ReactiveExtensionClient client, TombstoneAwareWriter writer) {
         this.client = client;
+        this.writer = writer;
     }
 
     /** 读路径：墓碑（deletionTimestamp 非空）当作不存在。 */
@@ -105,12 +112,26 @@ public class EntryRepository {
         Consumer<YuejianEntry.YuejianEntrySpec> mutator) {
         Objects.requireNonNull(entryId, "entryId");
         Objects.requireNonNull(mutator, "mutator");
-        return Retries.onConflict(fetchIncludingDeleted(entryId)
-            .switchIfEmpty(Mono.fromSupplier(() -> newEntry(entryId)))
-            .flatMap(entry -> {
-                mutator.accept(entry.getSpec());
-                return save(entry, entry.getMetadata().getVersion() == null, true);
-            }));
+        return writer.upsert(YuejianEntry.class, entryId,
+                entry -> Retries.onConflict(Mono.defer(() -> {
+                    mutator.accept(entry.getSpec());
+                    return save(entry, false, true);
+                })),
+                () -> {
+                    YuejianEntry created = newEntry(entryId);
+                    mutator.accept(created.getSpec());
+                    return created;
+                },
+                TombstoneAwareWriter.Policy.BACKGROUND)
+            .flatMap(result -> {
+                if (result.isSkipped()) {
+                    log.warn("条目写入跳过（墓碑未释放）：entryId={} 路径=shelf-sync 原因={}", entryId,
+                        ((TombstoneAwareWriter.Result.Skipped<YuejianEntry>) result).reason());
+                    return Mono.empty();
+                }
+                return Mono.just(((TombstoneAwareWriter.Result.Written<YuejianEntry>) result)
+                    .entity());
+            });
     }
 
     /**
@@ -184,19 +205,31 @@ public class EntryRepository {
                         + String.join("、", offending)));
             }
         }
-        return Retries.onConflict(fetchIncludingDeleted(entryId)
-            .switchIfEmpty(Mono.fromSupplier(() -> newEntry(entryId)))
-            .flatMap(entry -> {
-                boolean creating = entry.getMetadata().getVersion() == null;
-                Collection<String> written = FieldMerge.mergeNonNull(entry.getSpec(), patch,
-                    fields);
-                if (!creating && written.isEmpty()) {
-                    return Mono.just(new WriteResult(entry, written));
+        AtomicReference<Collection<String>> writtenRef = new AtomicReference<>(java.util.List.of());
+        return writer.upsert(YuejianEntry.class, entryId,
+                entry -> Retries.onConflict(Mono.defer(() -> {
+                    Collection<String> written = FieldMerge.mergeNonNull(entry.getSpec(), patch,
+                        fields);
+                    writtenRef.set(written);
+                    if (written.isEmpty()) {
+                        return Mono.just(entry);
+                    }
+                    return save(entry, false, allowShelfPrivacy);
+                })),
+                () -> {
+                    YuejianEntry created = newEntry(entryId);
+                    writtenRef.set(FieldMerge.mergeNonNull(created.getSpec(), patch, fields));
+                    return created;
+                },
+                TombstoneAwareWriter.Policy.BACKGROUND)
+            .map(result -> {
+                if (result.isSkipped()) {
+                    log.warn("条目字段写入跳过（墓碑未释放）：entryId={} 原因={}", entryId,
+                        ((TombstoneAwareWriter.Result.Skipped<YuejianEntry>) result).reason());
+                    return java.util.List.<String>of();
                 }
-                return save(entry, creating, allowShelfPrivacy)
-                    .map(saved -> new WriteResult(saved, written));
-            }))
-            .map(WriteResult::written);
+                return writtenRef.get();
+            });
     }
 
     /** 非书架来源命中的隐私字段（点名全部命中项，便于定位调用方）。 */

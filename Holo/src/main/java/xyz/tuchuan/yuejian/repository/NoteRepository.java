@@ -3,6 +3,8 @@ package xyz.tuchuan.yuejian.repository;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Objects;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import xyz.tuchuan.yuejian.support.Retries;
 import reactor.core.publisher.Flux;
@@ -32,10 +34,17 @@ import xyz.tuchuan.yuejian.support.YuejianApiException;
 @Component
 public class NoteRepository {
 
-    private final ReactiveExtensionClient client;
+    private static final Logger log = LoggerFactory.getLogger(NoteRepository.class);
 
-    public NoteRepository(ReactiveExtensionClient client) {
+    /** 墓碑未消失时的对外文案（不新增错误码，沿用 409 VERSION_CONFLICT + retryable）。 */
+    public static final String TOMBSTONE_MESSAGE = "笔记正在删除，请稍后重试";
+
+    private final ReactiveExtensionClient client;
+    private final TombstoneAwareWriter writer;
+
+    public NoteRepository(ReactiveExtensionClient client, TombstoneAwareWriter writer) {
         this.client = client;
+        this.writer = writer;
     }
 
     /** 读路径：墓碑（deletionTimestamp 非空）当作不存在。 */
@@ -66,37 +75,27 @@ public class NoteRepository {
         Objects.requireNonNull(entryId, "entryId");
         Objects.requireNonNull(ownerUsername, "ownerUsername");
         validateBody(title, markdown);
-        // 写前读必须看见墓碑：改成过滤读会在墓碑上走 create 分支而撞 409（方案 T3 明确要求）。
-        return fetchIncludingDeleted(entryId)
-            .flatMap(existing -> {
-                if (existing.getSpec() != null
-                    && !ownerUsername.equals(existing.getSpec().getOwnerUsername())) {
-                    return Mono.error(YuejianApiException.ownerRequired("笔记不属于当前主人"));
+        // 写侧保护（T4）：存储层判定存活 / 不存在 / 墓碑。墓碑先 nudge 再短轮询，
+        // 总等待不超过 3 秒；仍不消失就明确报错（409 retryable），绝不把笔记写到墓碑上、也不丢用户输入。
+        return writer.upsert(YuejianPrivateNote.class, entryId,
+                existing -> saveExisting(existing, ownerUsername, title, markdown,
+                    expectedRevision),
+                () -> {
+                    if (expectedRevision != null && !expectedRevision.isBlank()) {
+                        throw YuejianApiException.versionConflict("笔记不存在，不能按版本更新");
+                    }
+                    return newNoteWithBody(entryId, ownerUsername, title, markdown);
+                },
+                TombstoneAwareWriter.Policy.NOTE_SAVE)
+            .flatMap(result -> {
+                if (result.isSkipped()) {
+                    log.warn("笔记保存因墓碑未释放而跳过：entryId={} 原因={}", entryId,
+                        ((TombstoneAwareWriter.Result.Skipped<YuejianPrivateNote>) result).reason());
+                    return Mono.error(YuejianApiException.versionConflict(TOMBSTONE_MESSAGE));
                 }
-                if (expectedRevision == null || expectedRevision.isBlank()) {
-                    return Mono.error(YuejianApiException.versionConflict(
-                        "笔记已存在，更新必须携带 expectedRevision"));
-                }
-                Revisions.requireMatches(expectedRevision, existing.getMetadata().getVersion());
-                YuejianPrivateNote.YuejianPrivateNoteSpec spec = existing.getSpec();
-                spec.setTitle(title);
-                spec.setMarkdown(markdown);
-                spec.setUpdatedAt(Instant.now());
-                return client.update(existing).onErrorMap(Retries::isConflict,
-                    error -> YuejianApiException.versionConflict("笔记已被其他请求更新，请重新读取"));
-            })
-            .switchIfEmpty(Mono.defer(() -> {
-                if (expectedRevision != null && !expectedRevision.isBlank()) {
-                    return Mono.error(YuejianApiException.versionConflict(
-                        "笔记不存在，不能按版本更新"));
-                }
-                YuejianPrivateNote note = newNote(entryId, ownerUsername);
-                note.getSpec().setTitle(title);
-                note.getSpec().setMarkdown(markdown);
-                note.getSpec().setUpdatedAt(Instant.now());
-                return client.create(note).onErrorMap(Retries::isConflict,
-                    error -> YuejianApiException.versionConflict("笔记已由其他请求创建，请重新读取"));
-            }));
+                return Mono.just(((TombstoneAwareWriter.Result.Written<YuejianPrivateNote>) result)
+                    .entity());
+            });
     }
 
     /** 按版本删除；版本不符 409。 */
@@ -109,6 +108,26 @@ public class NoteRepository {
                 return client.delete(existing).onErrorMap(Retries::isConflict,
                     error -> YuejianApiException.versionConflict("笔记已被其他请求修改，请重新读取"));
             });
+    }
+
+    /** 存活对象上的写入：归属校验 + 版本校验 + 写正文（原行为不变）。 */
+    private Mono<YuejianPrivateNote> saveExisting(YuejianPrivateNote existing, String ownerUsername,
+        String title, String markdown, String expectedRevision) {
+        if (existing.getSpec() != null
+            && !ownerUsername.equals(existing.getSpec().getOwnerUsername())) {
+            return Mono.error(YuejianApiException.ownerRequired("笔记不属于当前主人"));
+        }
+        if (expectedRevision == null || expectedRevision.isBlank()) {
+            return Mono.error(YuejianApiException.versionConflict(
+                "笔记已存在，更新必须携带 expectedRevision"));
+        }
+        Revisions.requireMatches(expectedRevision, existing.getMetadata().getVersion());
+        YuejianPrivateNote.YuejianPrivateNoteSpec spec = existing.getSpec();
+        spec.setTitle(title);
+        spec.setMarkdown(markdown);
+        spec.setUpdatedAt(Instant.now());
+        return client.update(existing).onErrorMap(Retries::isConflict,
+            error -> YuejianApiException.versionConflict("笔记已被其他请求更新，请重新读取"));
     }
 
     private void validateBody(String title, String markdown) {
@@ -125,6 +144,15 @@ public class NoteRepository {
                 "笔记正文超过上限 " + YuejianConstants.NOTE_MARKDOWN_MAX_BYTES
                     + " 字节，请精简后重试或导出草稿");
         }
+    }
+
+    private YuejianPrivateNote newNoteWithBody(String entryId, String ownerUsername, String title,
+        String markdown) {
+        YuejianPrivateNote note = newNote(entryId, ownerUsername);
+        note.getSpec().setTitle(title);
+        note.getSpec().setMarkdown(markdown);
+        note.getSpec().setUpdatedAt(Instant.now());
+        return note;
     }
 
     private YuejianPrivateNote newNote(String entryId, String ownerUsername) {

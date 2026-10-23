@@ -362,7 +362,7 @@ export const NoteEditor = defineComponent({
       }
       if (current.kind === "conflict") {
         return h("div", { class: "yuejian-feature__notice is-conflict", role: "alert" }, [
-          h("p", { class: "yuejian-feature__notice-title" }, "保存冲突：服务端版本已变化"),
+          h("p", { class: "yuejian-feature__notice-title" }, "保存未完成"),
           h(
             "p",
             {},

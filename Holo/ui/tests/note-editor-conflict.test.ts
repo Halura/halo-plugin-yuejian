@@ -240,7 +240,7 @@ describe("Area 3: NoteEditor 保存 409 冲突流转与用户决断出口", () =
     // 验证提示文案
     const noticeChildren = conflictNotice?.children as VNode[];
     const titleText = (noticeChildren[0]?.children as string);
-    expect(titleText).toContain("保存冲突：服务端版本已变化");
+    expect(titleText).toBe("保存未完成");
 
     const descText = (noticeChildren[1]?.children as string);
     expect(descText).toContain("你的输入已保留在编辑框里，未被覆盖。");
@@ -251,6 +251,128 @@ describe("Area 3: NoteEditor 保存 409 冲突流转与用户决断出口", () =
     expect(exitButtons).toHaveLength(2);
     expect(exitButtons[0].children).toContain("重新加载服务端版本（放弃我的修改）");
     expect(exitButtons[1].children).toContain("保留我的输入并覆盖服务端");
+  });
+
+  it("墓碑场景：标题为中性文案「保存未完成」，正文显示服务端文案（笔记正在删除）", async () => {
+    vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
+      data: {
+        entryId: "entry-book-100",
+        exists: true,
+        title: "初始标题",
+        markdown: "初始正文",
+        revision: "1",
+        updatedAt: "2026-10-15T00:00:00Z",
+      },
+      meta: { timestamp: "2026-10-15T00:00:00Z", requestId: "r-init" },
+    });
+    vi.spyOn(api, "savePrivateNote").mockRejectedValueOnce(
+      new YuejianApiError({
+        code: "VERSION_CONFLICT",
+        status: 409,
+        retryable: true,
+        requestId: "r-tombstone",
+        message: "笔记正在删除，请稍后重试",
+      }),
+    );
+
+    const setupFn = NoteEditor.setup as (p: typeof dummyProps, ctx: any) => () => VNode;
+    const render = setupFn(dummyProps, dummyContext);
+    await vi.waitFor(() => expect(render().type).toBe("section"));
+
+    const children = render().children as VNode[];
+    const actionsDiv = children.find(
+      (c) => typeof c === "object" && c?.props?.class === "yuejian-feature__actions",
+    );
+    const saveButton = (actionsDiv?.children as VNode[]).find(
+      (b) => typeof b === "object" && b?.type === "button" && (b.children as string) === "保存",
+    );
+    await saveButton?.props?.onClick();
+
+    const updated = render().children as VNode[];
+    const notice = updated.find(
+      (c) => typeof c === "object" && c?.props?.class?.includes("is-conflict"),
+    );
+    expect(notice).toBeDefined();
+    const noticeChildren = notice?.children as VNode[];
+    // 标题中性：不再断言"服务端版本已变化"，墓碑场景也能用
+    expect(noticeChildren[0]?.children).toBe("保存未完成");
+    // 正文仍是服务端返回的文案（用户能看出真正原因）
+    expect(noticeChildren[1]?.children).toContain("笔记正在删除，请稍后重试");
+  });
+
+  it("墓碑场景点「保留我的输入并覆盖服务端」：最坏只再收到同一错误，编辑器内容仍在", async () => {
+    vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
+      data: {
+        entryId: "entry-book-100",
+        exists: true,
+        title: "初始标题",
+        markdown: "初始正文",
+        revision: "1",
+        updatedAt: "2026-10-15T00:00:00Z",
+      },
+      meta: { timestamp: "2026-10-15T00:00:00Z", requestId: "r-init" },
+    });
+    const tombstone = () =>
+      new YuejianApiError({
+        code: "VERSION_CONFLICT",
+        status: 409,
+        retryable: true,
+        requestId: "r-tombstone",
+        message: "笔记正在删除，请稍后重试",
+      });
+    const saveSpy = vi
+      .spyOn(api, "savePrivateNote")
+      .mockRejectedValueOnce(tombstone())
+      .mockRejectedValueOnce(tombstone());
+    const getSpy = vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
+      data: {
+        entryId: "entry-book-100",
+        exists: true,
+        title: "初始标题",
+        markdown: "初始正文",
+        revision: "2",
+        updatedAt: "2026-10-15T00:00:00Z",
+      },
+      meta: { timestamp: "2026-10-15T00:00:00Z", requestId: "r-reload" },
+    });
+
+    const setupFn = NoteEditor.setup as (p: typeof dummyProps, ctx: any) => () => VNode;
+    const render = setupFn(dummyProps, dummyContext);
+    await vi.waitFor(() => expect(render().type).toBe("section"));
+
+    const findSave = () => {
+      const children = render().children as VNode[];
+      const actionsDiv = children.find(
+        (c) => typeof c === "object" && c?.props?.class === "yuejian-feature__actions",
+      );
+      return (actionsDiv?.children as VNode[]).find(
+        (b) => typeof b === "object" && b?.type === "button" && (b.children as string) === "保存",
+      );
+    };
+    await findSave()?.props?.onClick();
+
+    // 冲突面板出现后点「保留我的输入并覆盖服务端」
+    const conflictChildren = (render().children as VNode[]).find(
+      (c) => typeof c === "object" && c?.props?.class?.includes("is-conflict"),
+    )?.children as VNode[];
+    const overwriteButton = (conflictChildren[2]?.children as VNode[])[1];
+    await overwriteButton.props?.onClick();
+
+    // 覆盖动作：恰好一次 GET + 一次 PUT；再收到同一错误后仍停在冲突态（不递归重试）
+    expect(getSpy).toHaveBeenCalledTimes(2);
+    expect(saveSpy).toHaveBeenCalledTimes(2);
+    const stillConflict = (render().children as VNode[]).find(
+      (c) => typeof c === "object" && c?.props?.class?.includes("is-conflict"),
+    );
+    expect(stillConflict).toBeDefined();
+    expect((stillConflict?.children as VNode[])[1]?.children).toContain(
+      "笔记正在删除，请稍后重试",
+    );
+
+    // 编辑器内容仍在（标题输入框仍是用户看到的那份内容）
+    const inputs = (render().children as VNode[]) as any[];
+    const titleInput = JSON.stringify(inputs).includes("初始标题");
+    expect(titleInput).toBe(true);
   });
 
   it("用户决断出口②（覆盖服务端）：单次 GET 最新版本 + 单次 PUT，再次 409 仍保持冲突态且不递归", async () => {

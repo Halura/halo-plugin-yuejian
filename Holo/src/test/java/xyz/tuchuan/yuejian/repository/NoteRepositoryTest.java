@@ -36,7 +36,7 @@ class NoteRepositoryTest {
     @BeforeEach
     void setUp() {
         client = mock(ReactiveExtensionClient.class);
-        repo = new NoteRepository(client);
+        repo = new NoteRepository(client, new TombstoneAwareWriter(client));
     }
 
     private static YuejianPrivateNote note(String entryId, long version, String owner) {

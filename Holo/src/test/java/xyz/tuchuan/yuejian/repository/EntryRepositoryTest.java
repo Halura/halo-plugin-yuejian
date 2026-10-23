@@ -43,7 +43,7 @@ class EntryRepositoryTest {
     @BeforeEach
     void setUp() {
         client = mock(ReactiveExtensionClient.class);
-        repository = new EntryRepository(client);
+        repository = new EntryRepository(client, new TombstoneAwareWriter(client));
     }
 
     // ---- 非书架来源：必须拒绝隐私字段 ----

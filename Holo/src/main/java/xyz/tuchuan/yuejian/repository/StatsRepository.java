@@ -3,6 +3,8 @@ package xyz.tuchuan.yuejian.repository;
 import java.util.Comparator;
 import java.util.Objects;
 import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -26,12 +28,17 @@ import xyz.tuchuan.yuejian.support.Retries;
 @Component
 public class StatsRepository {
 
+    private static final Logger log = LoggerFactory.getLogger(StatsRepository.class);
+
     private final ReactiveExtensionClient client;
     private final PublicationRepository publications;
+    private final TombstoneAwareWriter writer;
 
-    public StatsRepository(ReactiveExtensionClient client, PublicationRepository publications) {
+    public StatsRepository(ReactiveExtensionClient client, PublicationRepository publications,
+        TombstoneAwareWriter writer) {
         this.client = client;
         this.publications = publications;
+        this.writer = writer;
     }
 
     /** 读路径：墓碑（deletionTimestamp 非空）当作不存在。 */
@@ -67,18 +74,32 @@ public class StatsRepository {
             && Objects.equals(mode, stats.getSpec().getMode()));
     }
 
-    /** 按周期键 upsert 整份统计。 */
-    public Mono<YuejianReadingStats> upsert(String name,
+    /**
+     * 按周期键 upsert 整份统计（写侧保护，T4）。
+     *
+     * <p>统计的 name 是 {@code s-<sha256(periodKey)>}，同周期重建会复用；因此写入必须经过
+     * {@link TombstoneAwareWriter}：存活 → 覆写；不存在 → create；墓碑 → nudge 后短轮询，
+     * 到上限返回 {@link TombstoneAwareWriter.Result.Skipped}（调用方记为"组件未更新"），
+     * <strong>绝不把统计写到墓碑上</strong>。
+     */
+    public Mono<TombstoneAwareWriter.Result<YuejianReadingStats>> upsert(String name,
         YuejianReadingStats.YuejianReadingStatsSpec spec) {
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(spec, "spec");
-        return Retries.onConflict(fetchIncludingDeleted(name)
-            .switchIfEmpty(Mono.fromSupplier(() -> newStats(name)))
-            .flatMap(stats -> {
-                stats.setSpec(spec);
-                return stats.getMetadata().getVersion() == null
-                    ? client.create(stats) : client.update(stats);
-            }));
+        return writer.upsert(YuejianReadingStats.class, name,
+                stats -> Retries.onConflict(Mono.defer(() -> {
+                    stats.setSpec(spec);
+                    return client.update(stats);
+                })),
+                () -> newStats(name, spec),
+                TombstoneAwareWriter.Policy.BACKGROUND)
+            .doOnNext(result -> {
+                if (result.isSkipped()) {
+                    log.warn("统计写入跳过（墓碑未消失）：name={} periodKey={} mode={} 原因={}",
+                        name, spec.getPeriodKey(), spec.getMode(),
+                        ((TombstoneAwareWriter.Result.Skipped<YuejianReadingStats>) result).reason());
+                }
+            });
     }
 
     /** 最近 N 份以及任何发布记录仍引用的缓存均保留；无法读取引用时禁止误删。 */
@@ -101,12 +122,14 @@ public class StatsRepository {
             .count().map(Long::intValue);
     }
 
-    private YuejianReadingStats newStats(String name) {
+    private YuejianReadingStats newStats(String name,
+        YuejianReadingStats.YuejianReadingStatsSpec spec) {
         YuejianReadingStats stats = new YuejianReadingStats();
         Metadata metadata = new Metadata();
         metadata.setName(name);
         stats.setMetadata(metadata);
-        stats.setSpec(new YuejianReadingStats.YuejianReadingStatsSpec());
+        // 新建对象只带 name 与 spec，不复制旧对象的 annotation（复活判据依赖这一点）
+        stats.setSpec(spec);
         return stats;
     }
 }

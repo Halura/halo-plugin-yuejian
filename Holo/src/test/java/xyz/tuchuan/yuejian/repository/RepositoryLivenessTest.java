@@ -69,11 +69,11 @@ class RepositoryLivenessTest {
         stubFetchTombstone(client, YuejianReadingStats.class, statsGone);
         stubFetchTombstone(client, YuejianSyncRun.class, runGone);
 
-        var entryRepository = new EntryRepository(client);
-        var annotationRepository = new AnnotationRepository(client);
-        var noteRepository = new NoteRepository(client);
+        var entryRepository = new EntryRepository(client, new TombstoneAwareWriter(client));
+        var annotationRepository = new AnnotationRepository(client, new TombstoneAwareWriter(client));
+        var noteRepository = new NoteRepository(client, new TombstoneAwareWriter(client));
         var publicationRepository = new PublicationRepository(client);
-        var statsRepository = new StatsRepository(client, publications);
+        var statsRepository = new StatsRepository(client, publications, new TombstoneAwareWriter(client));
         var runRepository = new SyncRunRepository(client);
 
         assertThat(entryRepository.listAll().collectList().block())
@@ -127,7 +127,7 @@ class RepositoryLivenessTest {
         var tombstone = state(DELETED_AT);
         when(client.fetch(eq(YuejianState.class), anyString()))
             .thenAnswer(invocation -> Mono.just(tombstone));
-        var repository = new StateRepository(client);
+        var repository = new StateRepository(client, new TombstoneAwareWriter(client));
 
         assertThat(repository.fetch().block()).as("fetch 读到墓碑时返回空").isNull();
         assertThat(repository.fetchIncludingDeleted().block()).isSameAs(tombstone);
@@ -139,9 +139,9 @@ class RepositoryLivenessTest {
         var client = mock(ReactiveExtensionClient.class);
         var publications = mock(PublicationRepository.class);
         var publicationRepository = new PublicationRepository(client);
-        var annotationRepository = new AnnotationRepository(client);
-        var entryRepository = new EntryRepository(client);
-        var statsRepository = new StatsRepository(client, publications);
+        var annotationRepository = new AnnotationRepository(client, new TombstoneAwareWriter(client));
+        var entryRepository = new EntryRepository(client, new TombstoneAwareWriter(client));
+        var statsRepository = new StatsRepository(client, publications, new TombstoneAwareWriter(client));
 
         stubList(client, YuejianPublication.class, publication(null), publication(DELETED_AT));
         stubList(client, YuejianAnnotation.class, annotation(null), annotation(DELETED_AT));

@@ -241,7 +241,7 @@ describe("T5-F1：切换 entryId 不得串数据", () => {
     await findButton(render(), "保存")!.props!.onClick!();
     await flush();
 
-    expect(textOf(render())).toContain("保存冲突：服务端版本已变化");
+    expect(textOf(render())).toContain("保存未完成");
 
     props.entryId = "B";
     props.bookTitle = "书B";
@@ -396,7 +396,7 @@ describe("T5-F2：保存期间的新输入不得被静默覆盖", () => {
     await flush();
     await findButton(render(), "保存")!.props!.onClick!();
     await flush();
-    expect(textOf(render())).toContain("保存冲突：服务端版本已变化");
+    expect(textOf(render())).toContain("保存未完成");
 
     await findButton(render(), "保留我的输入并覆盖服务端")!.props!.onClick!();
     await flush();

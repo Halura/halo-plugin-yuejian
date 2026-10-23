@@ -26,6 +26,7 @@ import xyz.tuchuan.yuejian.repository.StatsRepository;
 import xyz.tuchuan.yuejian.support.ApiErrorCode;
 import xyz.tuchuan.yuejian.support.Retries;
 import xyz.tuchuan.yuejian.support.Revisions;
+import xyz.tuchuan.yuejian.support.ExtensionLiveness;
 import xyz.tuchuan.yuejian.support.StableIds;
 import xyz.tuchuan.yuejian.support.YuejianApiException;
 import xyz.tuchuan.yuejian.sync.SourceVisibilityGate;
@@ -140,6 +141,11 @@ public class PublicationService {
         return publications.fetchIncludingDeleted(id)
             .switchIfEmpty(Mono.error(YuejianApiException.notFound("发布不存在")))
             .flatMap(existing -> {
+                if (!ExtensionLiveness.isLive(existing)) {
+                    // T4：墓碑上不写业务数据；明确报可重试错误，等 GC 释放 name
+                    return Mono.error(YuejianApiException.versionConflict(
+                        "发布记录正在删除，请稍后重试"));
+                }
                 Revisions.requireMatches(revision, existing.getMetadata().getVersion());
                 if (!id.equals(StableIds.publicationId(kind, ref))) {
                     return Mono.error(YuejianApiException.validationFailed("发布来源不可变更"));
@@ -169,6 +175,10 @@ public class PublicationService {
         return publications.fetchIncludingDeleted(id)
             .switchIfEmpty(Mono.error(YuejianApiException.notFound("发布不存在")))
             .flatMap(p -> {
+                if (!ExtensionLiveness.isLive(p)) {
+                    return Mono.error(YuejianApiException.versionConflict(
+                        "发布记录正在删除，请稍后重试"));
+                }
                 Revisions.requireMatches(revision, p.getMetadata().getVersion());
                 p.getSpec().setStatus(YuejianPublication.STATUS_WITHDRAWN);
                 p.getSpec().setUpdatedAt(clock.instant());
