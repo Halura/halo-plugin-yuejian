@@ -37,6 +37,7 @@ import run.halo.app.extension.ListOptions;
 import run.halo.app.extension.Metadata;
 import run.halo.app.extension.ReactiveExtensionClient;
 import run.halo.app.plugin.PluginContext;
+import xyz.tuchuan.yuejian.support.ExtensionLiveness;
 import xyz.tuchuan.yuejian.backup.BackupPackage.Config;
 import xyz.tuchuan.yuejian.backup.BackupPackage.Data;
 import xyz.tuchuan.yuejian.backup.BackupPackage.ModelRecord;
@@ -201,7 +202,9 @@ public class BackupService {
      */
     private <E extends Extension> Mono<List<ModelRecord>> dump(Class<E> type,
         Function<E, Object> specOf) {
-        return client.listAll(type, ListOptions.builder().build(), Sort.unsorted())
+        // T3：导出排除墓碑（deletionTimestamp 非空）——已删除的数据不该被备份带走并复活。
+        return ExtensionLiveness.liveOnly(
+                client.listAll(type, ListOptions.builder().build(), Sort.unsorted()))
             .map(entity -> {
                 ModelRecord record = new ModelRecord();
                 record.setName(nameOf(entity));
@@ -425,10 +428,16 @@ public class BackupService {
         }
         AtomicInteger created = new AtomicInteger();
         AtomicInteger keptLocal = new AtomicInteger();
+        AtomicInteger keptTombstone = new AtomicInteger();
         return Flux.fromIterable(items)
+            // T3：这里必须是原始读取（含墓碑）。用过滤读会把本地墓碑当成"不存在"而 create → 409；
+            // 现在墓碑按"本地已存在"保留，并单独计数（仍计入 keptLocal，报告口径不变）。
             .concatMap(record -> client.fetch(type, record.getName())
                 .map(existing -> {
                     keptLocal.incrementAndGet();
+                    if (!ExtensionLiveness.isLive(existing)) {
+                        keptTombstone.incrementAndGet();
+                    }
                     if (onKeptLocal != null) {
                         onKeptLocal.accept(record, existing);
                     }
@@ -444,8 +453,14 @@ public class BackupService {
                         .doOnNext(ignored -> created.incrementAndGet())
                         .thenReturn(Boolean.TRUE);
                 })))
-            .then(Mono.fromRunnable(() -> report.getModels()
-                .add(new RestoreReport.ModelCount(model, created.get(), keptLocal.get()))));
+            .then(Mono.fromRunnable(() -> {
+                report.getModels()
+                    .add(new RestoreReport.ModelCount(model, created.get(), keptLocal.get()));
+                if (keptTombstone.get() > 0) {
+                    log.info("阅间备份导入：{} 有 {} 条本地对象已删除（墓碑），按本地已存在保留、未重建",
+                        model, keptTombstone.get());
+                }
+            }));
     }
 
     /** 记录一条"本地已存在所以没覆盖"的私人笔记，超出上限只计数不再累积明细。 */
@@ -561,7 +576,9 @@ public class BackupService {
     }
 
     private <E extends Extension> Mono<Integer> count(Class<E> type) {
-        return client.listAll(type, ListOptions.builder().build(), Sort.unsorted())
+        // T3：状态页的模型计数同样只数存活对象，与导出/读路径口径一致。
+        return ExtensionLiveness.liveOnly(
+                client.listAll(type, ListOptions.builder().build(), Sort.unsorted()))
             .count()
             .map(Long::intValue);
     }

@@ -14,6 +14,7 @@ import run.halo.app.extension.ReactiveExtensionClient;
 import org.springframework.data.domain.Sort;
 import xyz.tuchuan.yuejian.model.YuejianAnnotation;
 import xyz.tuchuan.yuejian.support.BeanFields;
+import xyz.tuchuan.yuejian.support.ExtensionLiveness;
 import xyz.tuchuan.yuejian.support.FieldMerge;
 import xyz.tuchuan.yuejian.support.Retries;
 
@@ -32,20 +33,42 @@ public class AnnotationRepository {
         this.client = client;
     }
 
+    /** 读路径：墓碑（deletionTimestamp 非空）当作不存在。 */
     public Mono<YuejianAnnotation> fetch(String name) {
+        Objects.requireNonNull(name, "name");
+        return ExtensionLiveness.liveOnly(client.fetch(YuejianAnnotation.class, name));
+    }
+
+    /** 写前读：保留墓碑，供 upsert 判断"创建还是更新"（写侧保护见 T4）。 */
+    public Mono<YuejianAnnotation> fetchIncludingDeleted(String name) {
         Objects.requireNonNull(name, "name");
         return client.fetch(YuejianAnnotation.class, name);
     }
 
+    /** 读路径：列表过滤墓碑。 */
     public Flux<YuejianAnnotation> listAll() {
+        return ExtensionLiveness.liveOnly(rawListAll());
+    }
+
+    /** 写前读：列表保留墓碑（逐条 update 的写路径用）。 */
+    public Flux<YuejianAnnotation> listAllIncludingDeleted() {
+        return rawListAll();
+    }
+
+    private Flux<YuejianAnnotation> rawListAll() {
         return client.listAll(YuejianAnnotation.class, ListOptions.builder().build(),
             Sort.unsorted());
     }
 
-    /** 某条目下的注解（内存过滤）。 */
+    /** 某条目下的注解（内存过滤；读路径，已排除墓碑）。 */
     public Flux<YuejianAnnotation> listByEntry(String entryId) {
+        return listByEntry(entryId, false);
+    }
+
+    private Flux<YuejianAnnotation> listByEntry(String entryId, boolean includeDeleted) {
         Objects.requireNonNull(entryId, "entryId");
-        return listAll().filter(annotation -> annotation.getSpec() != null
+        Flux<YuejianAnnotation> source = includeDeleted ? rawListAll() : listAll();
+        return source.filter(annotation -> annotation.getSpec() != null
             && entryId.equals(annotation.getSpec().getEntryId()));
     }
 
@@ -60,7 +83,7 @@ public class AnnotationRepository {
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(patch, "patch");
         Objects.requireNonNull(fields, "fields");
-        return Retries.onConflict(fetch(name)
+        return Retries.onConflict(fetchIncludingDeleted(name)
             .switchIfEmpty(Mono.fromSupplier(() -> newAnnotation(name)))
             .flatMap(annotation -> {
                 boolean creating = annotation.getMetadata().getVersion() == null;
@@ -83,7 +106,8 @@ public class AnnotationRepository {
     public Mono<Integer> markAbsent(String entryId, String sourceKind, Set<String> presentNames,
         String runId, Instant now) {
         Set<String> present = new LinkedHashSet<>(presentNames);
-        return listByEntry(entryId)
+        // 写路径：逐条 update 已有注解，必须看见墓碑（否则墓碑会被当成"本次不存在"而漏标）。
+        return listByEntry(entryId, true)
             .filter(annotation -> annotation.getSpec() != null
                 && Objects.equals(sourceKind, annotation.getSpec().getSourceKind())
                 && annotation.getMetadata().getName() != null

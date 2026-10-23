@@ -8,6 +8,7 @@ import reactor.core.publisher.Mono;
 import run.halo.app.extension.Metadata;
 import run.halo.app.extension.ReactiveExtensionClient;
 import xyz.tuchuan.yuejian.model.YuejianState;
+import xyz.tuchuan.yuejian.support.ExtensionLiveness;
 import xyz.tuchuan.yuejian.support.Retries;
 import xyz.tuchuan.yuejian.support.YuejianApiException;
 
@@ -30,8 +31,14 @@ public class StateRepository {
         this.client = client;
     }
 
-    /** 只读获取；不存在返回空。 */
+    /** 读路径：只读获取；不存在或已删除（墓碑）返回空。 */
     public Mono<YuejianState> fetch() {
+        return ExtensionLiveness.liveOnly(
+            client.fetch(YuejianState.class, YuejianState.SINGLETON_NAME));
+    }
+
+    /** 写前读：保留墓碑，供 ensureExists/绑定判断"创建还是更新"。 */
+    public Mono<YuejianState> fetchIncludingDeleted() {
         return client.fetch(YuejianState.class, YuejianState.SINGLETON_NAME);
     }
 
@@ -41,7 +48,8 @@ public class StateRepository {
      * <p>幂等：已存在时<strong>不做任何写入</strong>。
      */
     public Mono<YuejianState> ensureExists() {
-        return fetch().switchIfEmpty(Mono.defer(this::create));
+        // 写路径：墓碑也算"已存在"，否则会在墓碑上 create 而撞 409。
+        return fetchIncludingDeleted().switchIfEmpty(Mono.defer(this::create));
     }
 
     /** 已绑定主人的用户名；未绑定返回空。 */
@@ -98,7 +106,8 @@ public class StateRepository {
         state.setSpec(newSpec());
         return client.create(state)
             // 并发创建时以库里已有的为准；重新读取再失败就抛出原始异常
-            .onErrorResume(throwable -> fetch().switchIfEmpty(Mono.error(throwable)));
+            .onErrorResume(throwable -> fetchIncludingDeleted()
+                .switchIfEmpty(Mono.error(throwable)));
     }
 
     private YuejianState.YuejianStateSpec newSpec() {

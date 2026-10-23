@@ -8,6 +8,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 
 import java.time.Instant;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.Sort;
 import reactor.core.publisher.Flux;
@@ -40,6 +41,29 @@ class StatsRepositoryPublicationTest {
         assertThat(repository.pruneToKeep("weekly", 1).block()).isEqualTo(1);
         verify(client).delete(pruned);
         verify(client, never()).delete(retained);
+    }
+
+    @Test
+    @DisplayName("T3：24 个存活 + 3 个墓碑 → 墓碑不参与计数、也不会被重复删除")
+    void pruneIgnoresTombstonesWhenCounting() {
+        var client = mock(ReactiveExtensionClient.class);
+        var publications = mock(PublicationRepository.class);
+        var repository = new StatsRepository(client, publications);
+        java.util.List<YuejianReadingStats> items = new java.util.ArrayList<>();
+        for (int i = 0; i < 24; i++) {
+            items.add(stat("weekly:live-" + i, "2026-10-%02dT00:00:00Z".formatted(i + 1)));
+        }
+        for (int i = 0; i < 3; i++) {
+            var tombstone = stat("weekly:gone-" + i, "2026-09-%02dT00:00:00Z".formatted(i + 1));
+            tombstone.getMetadata().setDeletionTimestamp(Instant.parse("2026-10-22T14:13:04Z"));
+            items.add(tombstone);
+        }
+        when(client.listAll(org.mockito.ArgumentMatchers.eq(YuejianReadingStats.class),
+            any(ListOptions.class), any(Sort.class))).thenReturn(Flux.fromIterable(items));
+        when(publications.listAll()).thenReturn(Flux.empty());
+
+        assertThat(repository.pruneToKeep("weekly", 24).block()).isZero();
+        verify(client, never()).delete(any());
     }
 
     private static YuejianReadingStats stat(String key, String start) {

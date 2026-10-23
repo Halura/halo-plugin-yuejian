@@ -10,6 +10,7 @@ import java.util.Objects;
 import reactor.core.publisher.Mono;
 import xyz.tuchuan.yuejian.model.YuejianReadingStats;
 import xyz.tuchuan.yuejian.repository.StatsRepository;
+import xyz.tuchuan.yuejian.support.ExtensionLiveness;
 import xyz.tuchuan.yuejian.support.YuejianApiException;
 import xyz.tuchuan.yuejian.sync.StatsPeriod;
 
@@ -41,7 +42,8 @@ public class StatsQueryService {
         }
         StatsPeriod period = StatsPeriod.of(normalized, clock.instant(),
             ZoneId.of("Asia/Shanghai"));
-        return stats.listByMode(normalized)
+        // T3：仓储的 listByMode 已过滤墓碑；这里再挡一层，保证"全部是墓碑"时走 UNFETCHED 而不是返回已删数据。
+        return ExtensionLiveness.liveOnly(stats.listByMode(normalized))
             .filter(stat -> Objects.equals(periodKeyOf(stat), period.periodKey()))
             .sort(Comparator.comparing(stat -> fetchedAtOf(stat),
                 Comparator.nullsLast(Comparator.reverseOrder())))

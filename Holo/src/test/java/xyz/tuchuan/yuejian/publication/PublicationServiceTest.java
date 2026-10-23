@@ -3,6 +3,7 @@ package xyz.tuchuan.yuejian.publication;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -64,6 +65,9 @@ class PublicationServiceTest {
         when(states.fetch()).thenAnswer(invocation -> Mono.just(state(NOW)));
         when(entries.fetch(BOOK)).thenAnswer(invocation -> Mono.just(book(false, true)));
         when(publications.fetch(BOOK_PUBLICATION)).thenAnswer(invocation -> Mono.empty());
+        // T3 拆分仓储 API 后：create/update/withdraw 属"写前读"，走 fetchIncludingDeleted。
+        when(publications.fetchIncludingDeleted(anyString()))
+            .thenAnswer(invocation -> Mono.empty());
         when(publications.update(any())).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
         safeMode = mock(SafeMode.class);
         service = new PublicationService(publications, entries, annotations, stats,

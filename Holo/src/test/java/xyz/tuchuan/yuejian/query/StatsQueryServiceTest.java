@@ -104,6 +104,38 @@ class StatsQueryServiceTest {
     }
 
     @Test
+    @DisplayName("T3：同一 periodKey 下同时有墓碑和存活对象 → 返回存活对象")
+    void tombstoneAndLiveSameperiodKeyReturnsLive() {
+        var live = stat("weekly", "2026-W41", Instant.parse("2026-10-08T00:00:00Z"), 3600L);
+        var tombstone = stat("weekly", "2026-W41", Instant.parse("2026-10-09T00:00:00Z"), 9999L);
+        tombstone.getMetadata().setDeletionTimestamp(Instant.parse("2026-10-22T14:13:04Z"));
+        Mockito.when(stats.listByMode("weekly")).thenReturn(Flux.just(tombstone, live));
+
+        var result = service.current("weekly").block();
+
+        assertThat(result).isNotNull();
+        assertThat(result.getMetadata().getDeletionTimestamp()).isNull();
+        assertThat(result.getSpec().getTotalReadSeconds()).isEqualTo(3600L);
+    }
+
+    @Test
+    @DisplayName("T3：同周期全是墓碑 → 仍为 NOT_FOUND（UNFETCHED），文案不变")
+    void onlyTombstonesStillUnfetched404() {
+        var tombstone = stat("weekly", "2026-W41", Instant.parse("2026-10-08T00:00:00Z"), 3600L);
+        tombstone.getMetadata().setDeletionTimestamp(Instant.parse("2026-10-22T14:13:04Z"));
+        Mockito.when(stats.listByMode("weekly")).thenReturn(Flux.just(tombstone));
+
+        assertThatThrownBy(() -> service.current("weekly").block())
+            .isInstanceOf(YuejianApiException.class)
+            .satisfies(error -> {
+                var api = (YuejianApiException) error;
+                assertThat(api.code()).isEqualTo(ApiErrorCode.NOT_FOUND);
+                assertThat(api.getMessage()).startsWith("UNFETCHED：统计周期 ");
+                assertThat(api.getMessage()).endsWith(" 尚未同步");
+            });
+    }
+
+    @Test
     @DisplayName("overall 周期键固定为 overall-current")
     void overallPeriodKey() {
         Mockito.when(stats.listByMode("overall")).thenReturn(Flux.just(

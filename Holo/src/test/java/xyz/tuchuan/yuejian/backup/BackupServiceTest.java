@@ -420,6 +420,49 @@ class BackupServiceTest {
         assertThat(after.getLastExport().pluginVersion()).isEqualTo("1.0.0-alpha.1");
     }
 
+    // ------------------------------------------------- T3：墓碑与备份（读侧过滤）
+
+    @Test
+    @DisplayName("T3：导出与状态计数都排除墓碑（deletionTimestamp 非空）")
+    void exportExcludesTombstones() {
+        seedState();
+        seedEntry("e-live", "在架书");
+        seedEntry("e-gone", "已删书");
+        bucket(YuejianEntry.class).get("e-gone").getMetadata()
+            .setDeletionTimestamp(Instant.parse("2026-10-22T14:13:04Z"));
+
+        BackupPackage pkg = service.export().block();
+
+        assertThat(pkg.getCounts().get("entry")).isEqualTo(1);
+        assertThat(pkg.getData().getEntry()).hasSize(1);
+        assertThat(pkg.getData().getEntry().get(0).getName()).isEqualTo("e-live");
+        // 状态页同一口径
+        assertThat(service.status().block().getModelCounts().get("entry")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("T3：本地对象已删（墓碑）时导入按'本地已存在'保留、不重建（不会 409）")
+    void restoreKeepsLocalTombstoneInsteadOfRecreating() {
+        seedState();
+        seedEntry("e-1", "书");
+        BackupPackage pkg = service.export().block();
+
+        // 导出后本地被删：对象还在库里，但带上 deletionTimestamp（墓碑）
+        bucket(YuejianEntry.class).get("e-1").getMetadata()
+            .setDeletionTimestamp(Instant.parse("2026-10-22T14:13:04Z"));
+
+        RestoreReport report = service.restore(pkg).block();
+
+        RestoreReport.ModelCount entries = modelCount(report, "entry");
+        assertThat(entries.created()).isZero();
+        assertThat(entries.keptLocal()).isEqualTo(1);
+        // 墓碑未被重建/覆盖：仍是同一个带删除标记的对象
+        assertThat(bucket(YuejianEntry.class).get("e-1").getMetadata().getDeletionTimestamp())
+            .isEqualTo(Instant.parse("2026-10-22T14:13:04Z"));
+        assertThat(count(YuejianEntry.class)).isEqualTo(1);
+        verify(client, org.mockito.Mockito.never()).create(any(YuejianEntry.class));
+    }
+
     // ------------------------------------------------------------------ 夹具
 
     @SuppressWarnings("unchecked")

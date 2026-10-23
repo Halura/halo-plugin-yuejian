@@ -52,6 +52,9 @@ class SyncRunServiceTest {
         });
         when(runs.fetch(anyString())).thenAnswer(
             invocation -> Mono.justOrEmpty(store.get(invocation.getArgument(0))));
+        // T3：finish() 属"写前读"，走 fetchIncludingDeleted（同一张 map，行为等价）。
+        when(runs.fetchIncludingDeleted(anyString())).thenAnswer(
+            invocation -> Mono.justOrEmpty(store.get(invocation.getArgument(0))));
         when(runs.update(any())).thenAnswer(invocation -> {
             YuejianSyncRun run = invocation.getArgument(0);
             store.put(run.getMetadata().getName(), run);

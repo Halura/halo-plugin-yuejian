@@ -13,6 +13,7 @@ import org.springframework.data.domain.Sort;
 import xyz.tuchuan.yuejian.YuejianConstants;
 import xyz.tuchuan.yuejian.model.YuejianPublication;
 import xyz.tuchuan.yuejian.model.YuejianReadingStats;
+import xyz.tuchuan.yuejian.support.ExtensionLiveness;
 import xyz.tuchuan.yuejian.support.Retries;
 
 /**
@@ -33,17 +34,34 @@ public class StatsRepository {
         this.publications = publications;
     }
 
+    /** 读路径：墓碑（deletionTimestamp 非空）当作不存在。 */
     public Mono<YuejianReadingStats> fetch(String name) {
+        Objects.requireNonNull(name, "name");
+        return ExtensionLiveness.liveOnly(client.fetch(YuejianReadingStats.class, name));
+    }
+
+    /** 写前读：保留墓碑，供 upsert 判断"创建还是更新"（写侧保护见 T4）。 */
+    public Mono<YuejianReadingStats> fetchIncludingDeleted(String name) {
         Objects.requireNonNull(name, "name");
         return client.fetch(YuejianReadingStats.class, name);
     }
 
+    /** 读路径：列表过滤墓碑。 */
     public Flux<YuejianReadingStats> listAll() {
+        return ExtensionLiveness.liveOnly(rawListAll());
+    }
+
+    /** 写前读：列表保留墓碑。 */
+    public Flux<YuejianReadingStats> listAllIncludingDeleted() {
+        return rawListAll();
+    }
+
+    private Flux<YuejianReadingStats> rawListAll() {
         return client.listAll(YuejianReadingStats.class, ListOptions.builder().build(),
             Sort.unsorted());
     }
 
-    /** 某模式的全部已存统计。 */
+    /** 某模式的全部已存统计（读路径：不含墓碑）。 */
     public Flux<YuejianReadingStats> listByMode(String mode) {
         return listAll().filter(stats -> stats.getSpec() != null
             && Objects.equals(mode, stats.getSpec().getMode()));
@@ -54,7 +72,7 @@ public class StatsRepository {
         YuejianReadingStats.YuejianReadingStatsSpec spec) {
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(spec, "spec");
-        return Retries.onConflict(fetch(name)
+        return Retries.onConflict(fetchIncludingDeleted(name)
             .switchIfEmpty(Mono.fromSupplier(() -> newStats(name)))
             .flatMap(stats -> {
                 stats.setSpec(spec);

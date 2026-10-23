@@ -8,6 +8,7 @@ import reactor.core.publisher.Mono;
 import run.halo.app.extension.ListOptions;
 import run.halo.app.extension.ReactiveExtensionClient;
 import xyz.tuchuan.yuejian.model.YuejianSyncRun;
+import xyz.tuchuan.yuejian.support.ExtensionLiveness;
 
 /**
  * {@link YuejianSyncRun} 仓库。
@@ -28,11 +29,27 @@ public class SyncRunRepository {
         this.client = client;
     }
 
+    /** 读路径：墓碑（deletionTimestamp 非空）当作不存在。 */
     public Mono<YuejianSyncRun> fetch(String name) {
+        return ExtensionLiveness.liveOnly(client.fetch(YuejianSyncRun.class, name));
+    }
+
+    /** 写前读：保留墓碑，供"结束本次作业"这类 update 判断版本。 */
+    public Mono<YuejianSyncRun> fetchIncludingDeleted(String name) {
         return client.fetch(YuejianSyncRun.class, name);
     }
 
+    /** 读路径：列表过滤墓碑。 */
     public Flux<YuejianSyncRun> listAll() {
+        return ExtensionLiveness.liveOnly(rawListAll());
+    }
+
+    /** 写前读：列表保留墓碑（重启恢复逐条 update 用）。 */
+    public Flux<YuejianSyncRun> listAllIncludingDeleted() {
+        return rawListAll();
+    }
+
+    private Flux<YuejianSyncRun> rawListAll() {
         return client.listAll(YuejianSyncRun.class, ListOptions.builder().build(), Sort.unsorted());
     }
 
@@ -48,9 +65,14 @@ public class SyncRunRepository {
         return client.delete(run).then();
     }
 
-    /** 未完成的同步记录（QUEUED/RUNNING）。 */
+    /**
+     * 未完成的同步记录（QUEUED/RUNNING）。
+     *
+     * <p>写前读：用原始列表（含墓碑），因为调用方会把它们逐条 update 成 INTERRUPTED；
+     * 过滤读会把墓碑当成"不存在"，从而漏标（方案 T3：写前读一律切原始读取）。
+     */
     public Flux<YuejianSyncRun> listUnfinished() {
-        return listAll().filter(SyncRunRepository::isUnfinished);
+        return listAllIncludingDeleted().filter(SyncRunRepository::isUnfinished);
     }
 
     /**

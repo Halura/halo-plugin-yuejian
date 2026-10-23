@@ -9,6 +9,7 @@ import run.halo.app.extension.ReactiveExtensionClient;
 import run.halo.app.extension.index.query.Condition;
 import run.halo.app.extension.index.query.Queries;
 import xyz.tuchuan.yuejian.model.YuejianPublication;
+import xyz.tuchuan.yuejian.support.ExtensionLiveness;
 import xyz.tuchuan.yuejian.support.Retries;
 import xyz.tuchuan.yuejian.support.YuejianApiException;
 
@@ -26,12 +27,20 @@ public class PublicationRepository {
         this.client = client;
     }
 
+    /** 读路径：墓碑（deletionTimestamp 非空）当作不存在。 */
     public Mono<YuejianPublication> fetch(String id) {
+        return ExtensionLiveness.liveOnly(client.fetch(YuejianPublication.class, id));
+    }
+
+    /** 写前读：保留墓碑（发布创建/更新/撤回靠它判断"已存在"与版本）。 */
+    public Mono<YuejianPublication> fetchIncludingDeleted(String id) {
         return client.fetch(YuejianPublication.class, id);
     }
 
+    /** 读路径：列表过滤墓碑。 */
     public Flux<YuejianPublication> listAll() {
-        return client.listAll(YuejianPublication.class, ListOptions.builder().build(), Sort.unsorted());
+        return ExtensionLiveness.liveOnly(
+            client.listAll(YuejianPublication.class, ListOptions.builder().build(), Sort.unsorted()));
     }
 
     /**
@@ -56,7 +65,8 @@ public class PublicationRepository {
                 builder.fieldQuery(condition);
             }
         }
-        return client.listAll(YuejianPublication.class, builder.build(), Sort.unsorted());
+        return ExtensionLiveness.liveOnly(
+            client.listAll(YuejianPublication.class, builder.build(), Sort.unsorted()));
     }
 
     public Mono<YuejianPublication> create(YuejianPublication item) {

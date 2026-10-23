@@ -14,6 +14,7 @@ import org.springframework.data.domain.Sort;
 import xyz.tuchuan.yuejian.YuejianConstants;
 import xyz.tuchuan.yuejian.model.YuejianPrivateNote;
 import xyz.tuchuan.yuejian.support.ApiErrorCode;
+import xyz.tuchuan.yuejian.support.ExtensionLiveness;
 import xyz.tuchuan.yuejian.support.Revisions;
 import xyz.tuchuan.yuejian.support.Validations;
 import xyz.tuchuan.yuejian.support.YuejianApiException;
@@ -37,15 +38,22 @@ public class NoteRepository {
         this.client = client;
     }
 
+    /** 读路径：墓碑（deletionTimestamp 非空）当作不存在。 */
     public Mono<YuejianPrivateNote> fetch(String entryId) {
+        Objects.requireNonNull(entryId, "entryId");
+        return ExtensionLiveness.liveOnly(client.fetch(YuejianPrivateNote.class, entryId));
+    }
+
+    /** 写前读 / 删除前读：保留墓碑（put 与 delete 都靠它判断"创建还是更新"）。 */
+    public Mono<YuejianPrivateNote> fetchIncludingDeleted(String entryId) {
         Objects.requireNonNull(entryId, "entryId");
         return client.fetch(YuejianPrivateNote.class, entryId);
     }
 
-    /** 全量列出（私有数据集合小，列表端点在内存过滤/分页）。 */
+    /** 全量列出（私有数据集合小，列表端点在内存过滤/分页）；读路径，过滤墓碑。 */
     public Flux<YuejianPrivateNote> listAll() {
-        return client.listAll(YuejianPrivateNote.class, ListOptions.builder().build(),
-            Sort.unsorted());
+        return ExtensionLiveness.liveOnly(client.listAll(YuejianPrivateNote.class,
+            ListOptions.builder().build(), Sort.unsorted()));
     }
 
     /**
@@ -58,7 +66,8 @@ public class NoteRepository {
         Objects.requireNonNull(entryId, "entryId");
         Objects.requireNonNull(ownerUsername, "ownerUsername");
         validateBody(title, markdown);
-        return fetch(entryId)
+        // 写前读必须看见墓碑：改成过滤读会在墓碑上走 create 分支而撞 409（方案 T3 明确要求）。
+        return fetchIncludingDeleted(entryId)
             .flatMap(existing -> {
                 if (existing.getSpec() != null
                     && !ownerUsername.equals(existing.getSpec().getOwnerUsername())) {
@@ -93,7 +102,7 @@ public class NoteRepository {
     /** 按版本删除；版本不符 409。 */
     public Mono<YuejianPrivateNote> delete(String entryId, String expectedRevision) {
         Objects.requireNonNull(entryId, "entryId");
-        return fetch(entryId)
+        return fetchIncludingDeleted(entryId)
             .switchIfEmpty(Mono.error(YuejianApiException.notFound("笔记不存在")))
             .flatMap(existing -> {
                 Revisions.requireMatches(expectedRevision, existing.getMetadata().getVersion());

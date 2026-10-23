@@ -15,6 +15,7 @@ import run.halo.app.extension.Metadata;
 import run.halo.app.extension.ReactiveExtensionClient;
 import xyz.tuchuan.yuejian.model.YuejianEntry;
 import xyz.tuchuan.yuejian.support.BeanFields;
+import xyz.tuchuan.yuejian.support.ExtensionLiveness;
 import xyz.tuchuan.yuejian.support.FieldMerge;
 import xyz.tuchuan.yuejian.support.Retries;
 import xyz.tuchuan.yuejian.support.YuejianApiException;
@@ -54,21 +55,39 @@ public class EntryRepository {
         this.client = client;
     }
 
+    /** 读路径：墓碑（deletionTimestamp 非空）当作不存在。 */
     public Mono<YuejianEntry> fetch(String entryId) {
+        Objects.requireNonNull(entryId, "entryId");
+        return ExtensionLiveness.liveOnly(client.fetch(YuejianEntry.class, entryId));
+    }
+
+    /** 写前读：保留墓碑，供"创建还是更新"判断（写侧保护见 T4）。 */
+    public Mono<YuejianEntry> fetchIncludingDeleted(String entryId) {
         Objects.requireNonNull(entryId, "entryId");
         return client.fetch(YuejianEntry.class, entryId);
     }
 
-    /** 按 ID 取，缺失抛 404。 */
+    /** 按 ID 取，缺失（含已删除）抛 404。 */
     public Mono<YuejianEntry> require(String entryId) {
         return fetch(entryId).switchIfEmpty(Mono.error(
             YuejianApiException.notFound("条目不存在")));
     }
 
+    /** 读路径：列表过滤墓碑。 */
     public Flux<YuejianEntry> listAll() {
+        return ExtensionLiveness.liveOnly(rawListAll());
+    }
+
+    /** 写前读：列表保留墓碑（逐条 upsert 的写路径用）。 */
+    public Flux<YuejianEntry> listAllIncludingDeleted() {
+        return rawListAll();
+    }
+
+    private Flux<YuejianEntry> rawListAll() {
         return client.listAll(YuejianEntry.class, ListOptions.builder().build(), Sort.unsorted());
     }
 
+    /** 计数（含墓碑）；如需只数存活对象，请用 {@link #listAll()} 的长度。 */
     public Mono<Long> countAll() {
         return client.countBy(YuejianEntry.class, ListOptions.builder().build());
     }
@@ -86,7 +105,7 @@ public class EntryRepository {
         Consumer<YuejianEntry.YuejianEntrySpec> mutator) {
         Objects.requireNonNull(entryId, "entryId");
         Objects.requireNonNull(mutator, "mutator");
-        return Retries.onConflict(fetch(entryId)
+        return Retries.onConflict(fetchIncludingDeleted(entryId)
             .switchIfEmpty(Mono.fromSupplier(() -> newEntry(entryId)))
             .flatMap(entry -> {
                 mutator.accept(entry.getSpec());
@@ -137,7 +156,7 @@ public class EntryRepository {
         Set<String> fields = new LinkedHashSet<>(
             BeanFields.readableProperties(YuejianEntry.YuejianEntrySpec.class));
         fields.removeAll(SHELF_PRIVACY_FIELDS);
-        return fetch(entryId)
+        return fetchIncludingDeleted(entryId)
             .switchIfEmpty(Mono.fromSupplier(() -> newEntry(entryId)))
             .flatMap(existing -> {
                 YuejianEntry.YuejianEntrySpec patch = new YuejianEntry.YuejianEntrySpec();
@@ -165,7 +184,7 @@ public class EntryRepository {
                         + String.join("、", offending)));
             }
         }
-        return Retries.onConflict(fetch(entryId)
+        return Retries.onConflict(fetchIncludingDeleted(entryId)
             .switchIfEmpty(Mono.fromSupplier(() -> newEntry(entryId)))
             .flatMap(entry -> {
                 boolean creating = entry.getMetadata().getVersion() == null;
@@ -197,7 +216,7 @@ public class EntryRepository {
             return client.update(entry);
         }
         return client.create(entry)
-            .onErrorResume(throwable -> fetch(entry.getMetadata().getName())
+            .onErrorResume(throwable -> fetchIncludingDeleted(entry.getMetadata().getName())
                 .flatMap(existing -> {
                     // 并发创建撞名：把本次新建对象里的非空字段合并进已存在对象。
                     // 非书架来源必须排除隐私三字段，否则新对象里的取值会影响已有隐私判断。

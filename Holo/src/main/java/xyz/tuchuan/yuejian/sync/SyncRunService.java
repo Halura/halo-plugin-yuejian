@@ -220,7 +220,8 @@ public class SyncRunService {
     }
 
     private Mono<Void> finish(String runId, RunResult result) {
-        return runs.fetch(runId)
+        // 写前读（T3）：结束作业是 update，墓碑也要能读到（写侧保护见 T4）。
+        return runs.fetchIncludingDeleted(runId)
             .flatMap(run -> {
                 if (run.getSpec() == null) {
                     return Mono.error(new IllegalStateException("作业缺少 spec：" + runId));

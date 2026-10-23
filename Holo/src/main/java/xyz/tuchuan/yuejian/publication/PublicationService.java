@@ -120,7 +120,8 @@ public class PublicationService {
     public Mono<Receipt> create(String kind, String ref, boolean includeProgress,
                                 String expectedHash) {
         String id = StableIds.publicationId(kind, ref);
-        return publications.fetch(id).flatMap(ignored -> Mono.<Receipt>error(
+        // 写前读（T3）：保留墓碑，否则已删的发布记录会被当成"不存在"而 create 撞 409。
+        return publications.fetchIncludingDeleted(id).flatMap(ignored -> Mono.<Receipt>error(
                 YuejianApiException.versionConflict("发布记录已存在，请用条件更新")))
             .switchIfEmpty(Mono.defer(() -> candidate(kind, ref, includeProgress,
                     stateFreshness().cache())
@@ -135,7 +136,8 @@ public class PublicationService {
         if (!StableIds.isValidName(id)) {
             return Mono.error(YuejianApiException.notFound("发布不存在"));
         }
-        return publications.fetch(id)
+        // 写前读（T3）：条件更新要在墓碑上也保持"已存在 + 版本校验"的修复前行为。
+        return publications.fetchIncludingDeleted(id)
             .switchIfEmpty(Mono.error(YuejianApiException.notFound("发布不存在")))
             .flatMap(existing -> {
                 Revisions.requireMatches(revision, existing.getMetadata().getVersion());
@@ -163,7 +165,8 @@ public class PublicationService {
         if (!StableIds.isValidName(id)) {
             return Mono.error(YuejianApiException.notFound("发布不存在"));
         }
-        return publications.fetch(id)
+        // 写前读（T3）：撤回是 update，必须看见墓碑（写侧保护见 T4）。
+        return publications.fetchIncludingDeleted(id)
             .switchIfEmpty(Mono.error(YuejianApiException.notFound("发布不存在")))
             .flatMap(p -> {
                 Revisions.requireMatches(revision, p.getMetadata().getVersion());
