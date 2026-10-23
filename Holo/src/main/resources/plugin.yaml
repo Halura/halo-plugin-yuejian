@@ -3,8 +3,9 @@ kind: Plugin
 metadata:
   name: plugin-yuejian
 spec:
-  # T02 阶段：七模型 Scheme、单主人绑定、局部 CSRF/Origin 防线、C/O 基础端点。
-  # 仍不含任何凭据与微信读书接入（属 T03+）。
+  # 当前状态（2026-10-24，HEAD 38fef49）：七模型 Scheme、单主人绑定、CSRF/Origin 防线、
+  # C/O/P 全组端点、微信读书同步（凭据以 Secret 承载，不落插件配置）、发布与撤回、备份恢复均已实现。
+  # 原文「T02 阶段……仍不含任何凭据与微信读书接入」是历史快照，已作废。
   enabled: true
   requires: ">=2.26.1"
   author:

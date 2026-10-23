@@ -140,7 +140,7 @@ rm -rf .local/audit/yj-final && mkdir -p .local/audit/yj-final
 grep -rIloE "BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AKIA[0-9A-Z]{16}|api[_-]?key[\"'\"' ]*[:=]|Authorization: Bearer" .local/audit/yj-final || echo "无敏感串命中"
 ```
 
-实测结果：4 条资源全部 200；`/console` 带会话 200、不带会话 302 到登录页；JAR 19 个条目、class 文件仅 `xyz/tuchuan/yuejian/YuejianPlugin.class`；核心库命中数 0；敏感串无命中。
+实测结果：4 条资源全部 200；`/console` 带会话 200、不带会话 302 到登录页；核心库命中数 0；敏感串无命中。**注（2026-10-24）**：原文「JAR 19 个条目、class 文件仅 `YuejianPlugin.class`」是 T01 时代的事实，当前 JAR 含全部业务类（830 个 zip 条目 / 741 个 `.class`，见 T7 校验），已作废。
 
 ### 5.5 全生命周期与资源验收（一条命令、37 项断言）
 

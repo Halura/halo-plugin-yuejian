@@ -11,20 +11,20 @@
 
 | 层 | 包 | 职责 | 状态 |
 |---|---|---|---|
-| **L0 底座** | `xyz.tuchuan.yuejian.support`（11 类；2026-10-23 T6.6 删除 `WhitelistMapper` 后为 10 类） | 与业务无关的公共能力：响应包装、错误码、字段合并、revision、稳定 ID、校验、Bean 反射 | ✅ 完整 |
+| **L0 底座** | `xyz.tuchuan.yuejian.support`（11 类；T3 新增 `ExtensionLiveness`、T6.6 删除 `WhitelistMapper`，净仍为 11 类） | 与业务无关的公共能力：响应包装、错误码、字段合并、revision、稳定 ID、校验、Bean 反射 | ✅ 完整 |
 | **L0 底座** | `xyz.tuchuan.yuejian.model`（8 类） | 七个 CR 模型 + `ModelSchemes` 注册/索引 | ✅ 完整 |
 | **L0 常量** | `YuejianConstants`、`YuejianPlugin` | 跨模块常量；Halo 插件入口 | ✅ 完整 |
 | **L1 数据访问** | `repository`（7 类） | 模型读写闸门：字段白名单合并、版本检查、保留策略 | ✅ 完整 |
 | **L1 上游适配** | `weread`（9 类）+ `weread.dto`（15 record） | 微信读书网关客户端、凭据、限流、容错 JSON、11 个 `api_name` 的类型化 DTO | ✅ 本地完整，真实账号未验证 |
 | **L2 安全** | `security`（5 类） | CSRF、Origin、当前用户、主人门禁 | ✅ 完整 |
 | **L2 配置** | `config`（3 类） | 六键白名单配置、乐观锁、安全模式回退 | ✅ 完整 |
-| **L2 迁移** | `migration`（1 类） | 模型注册 + 幂等初始化 | 🟡 仅有初始化，迁移状态机未实现 |
-| **L2 同步** | `sync`（22 类） | 同步编排、缓存、互斥、请求合并、定时、可见性门禁 | ✅ 完整（T04/T07 部分） |
+| **L2 迁移** | `migration`（4 类） | 模型注册 + 幂等初始化 + `YuejianMigrator` 迁移状态机（`REQUIRED → COMPLETED`，重启零写入） | ✅ 完整（2026-10-24 T9 按当前代码更新） |
+| **L2 同步** | `sync`（23 类） | 同步编排、缓存、互斥（`SyncMutex`）、定时、可见性门禁、统计周期与时区解析（T6） | ✅ 完整（**请求合并未落地**：唯一实现 `RequestCoalescer` 已于 T6.6 删除，DEC-015 已追加补充） |
 | **L3 业务** | `query`（7 类） | 主人查询：书架/详情/章节/划线/笔记本/统计/发现 + 分页令牌 | ✅ 完整 |
-| **L3 业务** | `note`（3 类） | 私人笔记领域服务 + Markdown 安全 + 导出 | ✅ 实现完整，独立审查未闭环 |
-| **L3 业务** | `publication`（2 类） | 发布投影（白名单）+ 发布/撤回服务 | 🔴 代码在，未验收 |
-| **L4 端点** | `endpoint`（7 类，31 条路由） | HTTP 层：公开 / 主人 / Console 三组 | 🟡 7 组中含发布（未验收） |
-| **L5 展示** | `ui/` + 主题模板 | Console 配置页 + 博客前台 reading 页面 | ⬜ 仅 T01 占位骨架（92 行） |
+| **L3 业务** | `note`（3 类） | 私人笔记领域服务 + Markdown 安全 + 导出 | ✅ 完整（独立审查 B05 已签署 PASS；T4 补墓碑写保护、T6 导出按插件时区） |
+| **L3 业务** | `publication`（2 类） | 发布投影（白名单）+ 发布/撤回服务 | ✅ 已验收（T07/B03；T4 补墓碑 409、T6.5 统计发布改两步确认） |
+| **L4 端点** | `endpoint`（9 类，36 条路由） | HTTP 层：公开 / 主人 / Console 三组（新增备份 3 条、`credential-secret`、`GET /reading`） | ✅ 完整（T5 已做 CR API 权限防回归） |
+| **L5 展示** | `ui/` + 主题模板 | Console 配置页 + 博客前台 reading 页面（`templates/yuejian.html`） | ✅ 完整（28 个 `.ts` / 7,007 行；12 文件 / 146 用例；T8 已做视觉自检，等签收） |
 | **L5 装配** | `YuejianPlugin` | 插件生命周期：注册/注销模型 Scheme | ✅ 完整 |
 
 ### 1.2 关键设计取向（从代码读出的实际取向）
@@ -188,7 +188,7 @@ Console（console.api 组，requireConsoleAccess）
 
 原始自定义模型 group `yuejian.tuchuan.xyz` **不开放任何权限**：`role-templates.yaml` 中没有任何规则指向它，匿名/普通用户对原始 CRUD 一律被拒，仅超管例外。
 
-### 4.2 完整路由表（7 类 / 31 条）
+### 4.2 完整路由表（9 类 / 36 条；2026-10-24 T9 按当前代码更新）
 
 | 类 | 组 | 组内路径 | 方法 | 主人门禁 | CSRF | 处理器 |
 |---|---|---|---|---|---|---|
@@ -235,10 +235,10 @@ Console（console.api 组，requireConsoleAccess）
 | 响应封装 | `support/ApiEnvelope`（Ok / OkList / ListData / Meta / Failure / ErrorBody） | 时间一律 ISO-8601 UTC 字符串 |
 | 错误码 | `support/ApiErrorCode` | 含计划外兜底码 `INTERNAL_ERROR` |
 | 响应出口 | `support/ApiResponses.ok/okList/okStatus/failure/wrap` | 7/7 端点全部走它；逐响应显式 `Cache-Control: no-store`；未预期异常不输出堆栈/类名/DB 路径 |
-| 契约文件 | `docs/openapi.yaml`（1135 行 / 46299 B，**仅 15 条路径 / 20 个 schema**） | 前端唯一冻结基线，**但当前严重滞后于代码**，见下 |
-| 数据模型 | `docs/data-model.md`（15244 B，**停在 T02 视角**） | 与代码存在已知偏差 |
+| 契约文件 | `docs/openapi.yaml`（2,542 行 / 109,627 B，**31 path / 36 op / 58 schema / 258 `$ref` 零悬挂**） | 前端唯一冻结基线；已由 B02/B10 补齐（2026-10-24 T9 实测更新） |
+| 数据模型 | `docs/data-model.md`（18,555 B） | 已由 B01/B10 回填至当前实现（`GET O/sync-runs` 仍按 DEC-028 占位） |
 
-**`docs/openapi.yaml` 的滞后情况（实测）**：31 条真实路由中**只记录了 15 条**，缺 16 条：
+**`docs/openapi.yaml` 的滞后情况（2026-10-09 实测，已修复；保留作历史记录）**：当时 31 条真实路由中只记录了 15 条，缺 16 条：
 
 - 缺 `GET /uc…/sync-runs/{runId}`（只记了 POST）
 - 完全缺 **私人笔记** 5 条（`/private-notes`、`/{entryId}`、`/{entryId}/export`、PUT、DELETE）
@@ -248,7 +248,7 @@ Console（console.api 组，requireConsoleAccess）
 文件内 line 8-9 与 line 15 仍写着「发布、公开页属 T07—T10 **尚未实现**，此处不写占位定义」，而对应端点（`PublicationOwnerEndpoint` 9761 B、`PublicationPublicEndpoint` 5141 B、`publication/PublicationService` 27280 B）早已落盘。
 → **这是 Phase 0 / B02 必须最先处理的契约缺口**（见 `BRANCH_PLAN.md` B02、`CLEANUP_PLAN.md` C 类第 1 项）。
 
-**其他已实测的文档数字偏差**：`docs/versions.md` line 29 写「`gradle.lockfile` 锁定，254 条」，实测 `wc -l` = **256**；`docs/progress.md` line 116 写「`support/` 9 个类」却同句列出 11 个类名，实际 `support/*.java` = **11 个**（881 行；2026-10-23 T6.6 删除 `WhitelistMapper` 后为 10 个）。
+**其他已实测的文档数字偏差**：`docs/versions.md` line 29 写「`gradle.lockfile` 锁定，254 条」，实测 `wc -l` = **256**；`docs/progress.md` line 116 写「`support/` 9 个类」却同句列出 11 个类名，实际 `support/*.java` = **11 个**（881 行；T3 新增 `ExtensionLiveness`、T6.6 删除 `WhitelistMapper`，2026-10-24 实测仍为 11 个）。
 
 ### 4.4 前后端职责边界
 
@@ -265,7 +265,7 @@ Console（console.api 组，requireConsoleAccess）
 
 ## 5. 公共模块
 
-### 5.1 `support/`（11 类，零工程内依赖；T6.6 后为 10 类）
+### 5.1 `support/`（11 类，零工程内依赖；2026-10-24 T9 实测仍为 11 类）
 
 | 类 | 被引用（编译期 import 文件数） | 作用 |
 |---|---|---|
@@ -384,8 +384,8 @@ Console（console.api 组，requireConsoleAccess）
 | R2 | **两处非自然依赖边** | `weread → config`、`weread → model`；改配置层或 `YuejianState` 常量名会波及上游客户端。 |
 | R3 | ~~**`WhitelistMapper` 未接线**~~ **已解决** | 原记：`support/WhitelistMapper.java`（50 行）零代码引用、无 Bean 注解，公开投影走 `PublicProjection` 显式逐字段赋值，职责重叠。**处置：已删除**（2026-10-23，用户决定 4A，T6.6；源码可从 `76e784f` 找回）。 |
 | R4 | ~~**`RequestCoalescer` 未接线**~~ **已解决** | 原记：`sync/RequestCoalescer.java`（40 行）零代码引用、无 Bean 注解，而 DEC-015 把「请求合并」写成已确定决策。**处置：已删除**（2026-10-23，用户决定 4A，T6.6；源码可从 `76e784f` 找回），并在 `DECISIONS.md` 的 DEC-015 下追加了带日期的补充说明（请求合并未落地）。互斥 `SyncMutex` 与三重门禁不受影响。 |
-| R5 | **`docs/openapi.yaml` 与实现脱节 16 条路由** | 见 §4.3；这是接手者最可能被误导的契约文件。 |
-| R6 | **`docs/data-model.md` 停留在 T02** | 是接手者最可能被误导的文件，必须先修（B01）。 |
+| R5 | ~~**`docs/openapi.yaml` 与实现脱节 16 条路由**~~ **已解决** | B02/B10 已补齐为 31 path / 36 op / 58 schema（258 `$ref` 零悬挂）；2026-10-24 T9 实测确认，本表 §4.3 已同步。 |
+| R6 | ~~**`docs/data-model.md` 停留在 T02**~~ **已解决** | B01/B10 已回填至当前实现（2026-10-24 实测 18,555 B；§6 由 B10 更新）；T9 已核对。 |
 | R7 | **发布链未验收** | `publication/` 是唯一的对外写路径，也是最需要独立安全审查的部分。 |
 | R8 | **索引驱动的真实查询性能未验证** | 只验证过"注册成功 + 启动建索引"，未验证真实查询性能与排序分页。 |
 | R9 | **同步互斥是 JVM 内单例** | `SyncMutex` 与 `SourceVisibilityGate` 都是实例内开关，**不跨实例**；Halo 若多实例部署会失效。**当前未验证**。 |

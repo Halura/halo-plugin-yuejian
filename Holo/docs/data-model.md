@@ -221,8 +221,8 @@ Scheme 的注册/注销由插件生命周期负责：`YuejianPlugin.start()` 调
   总上限 16 MiB、LRU 淘汰）。
 - ✅ **发布状态机已落地并验收（T07，Branch B03）**：`publication/PublicationService.java`（`create`/`update`/`withdraw`
   与 `PUBLICATION_BLOCKED`）、`publication/PublicProjection.java`、`endpoint/PublicationOwnerEndpoint.java`、
-  `endpoint/PublicationPublicEndpoint.java` 均已完成并在隔离实例上通过 `scripts/halo-test-t07-acceptance.sh`（36 项断言全绿）
-  与独立安全审查（DEC-019 明确无 `WAIT_*` 状态）。
+  `endpoint/PublicationPublicEndpoint.java` 均已完成并在隔离实例上通过 `scripts/halo-test-t07-acceptance.sh`
+  与独立安全审查（DEC-019 明确无 `WAIT_*` 状态）。**断言数无法核实**（原写「36 项断言全绿」与 `PROJECT_STATE.md` 的 37 口径不一致，且仓库内只保留了一次未通过的中间轮日志 PASS=26/FAIL=5；断言数随运行数据循环变化，2026-10-24 T9 记录）。
 - ✅ **迁移状态机与备份已落地（T10，Branch B07）**：`migration/YuejianMigrator.java` 实现 `migrationState`
   （`REQUIRED → COMPLETED`）流转与幂等升级；`backup/BackupService.java` 实现备份数据包导出、七模型安全补缺恢复
   与状态查询（`ConsoleEndpoint` 3 条备份端点），通过单测与隔离实例验证。

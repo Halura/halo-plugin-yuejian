@@ -26,7 +26,7 @@
 | Node.js | v26.10.0（本机） | 官方文档要求 Node ≥22.0.0、含 UI 时 ≥22.12.0；26 满足下限但不是官方文档列出的验证版本，**在此记为风险**：若出现前端工具链异常，优先降到官方建议版本复测 |
 | pnpm | 11.21.0 | `packageManager: pnpm@11.21.0`，缓存/存储目录通过 `.npmrc` 强制放在工作区内 |
 
-## 3. 编译期依赖（由 `gradle.lockfile` 锁定，254 条）
+## 3. 编译期依赖（由 `gradle.lockfile` 锁定，**256 行**；2026-10-24 `wc -l gradle.lockfile` 实测，原文写 254 条系笔误）
 
 | 依赖 | 锁定版本 | 说明 |
 | --- | --- | --- |
@@ -78,6 +78,7 @@
 | 产物 | 大小 | SHA-256 |
 | --- | --- | --- |
 | `.local/halo-2.26.1/downloads/halo-2.26.1.jar` | 130,622,311 B | `7a1d6ea0800e8940672aab99a7328b7bd9520e297677169594328004a41991bc` |
-| `build/libs/plugin-yuejian-1.0.0-alpha.1.jar` | 45,439 B | `61bc1f8ec1264e3d1f9e2d34c6bef6ee2ad9d4a821266d5debfd720572cb5d03` |
+| `build/libs/plugin-yuejian-1.0.0-alpha.1.jar`（当前，2026-10-24 最终树 `724977d`） | 1,315,181 B | `07d961a564c3f3e0b5473c9c14f47653eec549a762130cc1bf90b0677115cc13` |
+| 同文件（T01 时代指纹，历史参考） | 45,439 B | `61bc1f8ec1264e3d1f9e2d34c6bef6ee2ad9d4a821266d5debfd720572cb5d03` |
 
-产品 JAR 在 `./gradlew clean test build` 重跑后字节完全一致（可复现构建）。
+产品 JAR 在 `./gradlew clean test build` 重跑后字节完全一致（可复现构建）。**注（2026-10-24）**：跨不同机器/不同构建目录重建时整体 SHA 会因打包时间戳不同而不同，判「实例里跑的是不是提交代码」应比对 **`.class` 文件 CRC**（T7 用 741 个 class 逐字节核验通过），不要只比 JAR 整体 SHA。
