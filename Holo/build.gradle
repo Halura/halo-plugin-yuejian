@@ -2,6 +2,8 @@
 // 骨架来源：halo-dev/create-halo-plugin v1.6.0 官方模板
 //   （template/build.gradle.template, commit d713a6c14b5060e8f76a76a4579a7b6ac5896efb）
 // 与模板的差异见 Holo/docs/versions.md「与官方模板的差异」一节，均有明确理由。
+import java.security.MessageDigest
+
 plugins {
     id 'java'
     id "run.halo.plugin.devtools" version "0.8.0"
@@ -46,6 +48,54 @@ tasks.withType(JavaCompile).configureEach {
 
 test {
     useJUnitPlatform()
+}
+
+// ---------------------------------------------------------------- F05-8 静态资源内容哈希指纹
+// 计算 reading 前台静态资源（yuejian-reading.js + yuejian-reading.css）的确定性 SHA-256 哈希，
+// 注入 templates/yuejian.html 的 URL 查询参数（?v=<hash>），使代码更新后自动失效浏览器强缓存，
+// 代码未变时重建版本号严格幂等不变。
+def computeReadingAssetsHash = {
+    def distReading = layout.projectDirectory.dir('ui/build/dist-reading').asFile
+    def jsFile = new File(distReading, 'yuejian-reading.js')
+    def cssFile = new File(distReading, 'yuejian-reading.css')
+    if (!jsFile.isFile() || !cssFile.isFile()) {
+        throw new GradleException(
+            "缺少 ui/build/dist-reading 产物（yuejian-reading.js / yuejian-reading.css），" +
+            "无法计算 reading 静态资源内容哈希。请先按 docs/runbook.md 执行：pnpm --dir ui run build:reading")
+    }
+    def digest = MessageDigest.getInstance('SHA-256')
+    digest.update(jsFile.bytes)
+    digest.update(cssFile.bytes)
+    return digest.digest().collect { String.format('%02x', it) }.join()
+}
+
+processResources {
+    inputs.files(layout.projectDirectory.dir('ui/build/dist-reading').asFileTree.matching {
+        include 'yuejian-reading.js', 'yuejian-reading.css'
+    })
+    filesMatching('templates/yuejian.html') {
+        def readingHash = null
+        filter { String line ->
+            if (line.contains('@readingAssetsHash@') || line.contains('@readingAssetHash@') || line.contains('@readingAssetsVersion@')) {
+                if (readingHash == null) {
+                    readingHash = computeReadingAssetsHash()
+                }
+                return line.replace('@readingAssetsHash@', readingHash)
+                           .replace('@readingAssetHash@', readingHash)
+                           .replace('@readingAssetsVersion@', readingHash)
+            }
+            return line
+        }
+    }
+    doLast {
+        def yuejianHtml = layout.buildDirectory.file('resources/main/templates/yuejian.html').get().asFile
+        if (yuejianHtml.isFile()) {
+            def content = yuejianHtml.text
+            if (content.contains('@readingAssetsHash@') || content.contains('@readingAssetHash@') || content.contains('@readingAssetsVersion@')) {
+                throw new GradleException("templates/yuejian.html 中的 reading 资源哈希占位符未被正确替换！")
+            }
+        }
+    }
 }
 
 // 把两套前端产物放进 JAR：

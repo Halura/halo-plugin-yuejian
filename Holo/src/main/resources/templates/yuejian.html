@@ -33,16 +33,17 @@
     <title th:text="${#strings.isEmpty(site.title)} ? '阅读' : |阅读 · ${site.title}|">阅读</title>
 
     <!-- vite 的 lib 模式把 CSS 单独产出（JS 不自动注入），必须显式引入这一份。
-         该路径由 extensions/reading-assets.yaml 的 ReverseProxy 映射到 JAR 内 static/reading。 -->
+         该路径由 extensions/reading-assets.yaml 的 ReverseProxy 映射到 JAR 内 static/reading。
+         版本号采用构建期计算的内容哈希指纹（F05-8），代码不变时重建保持相同，代码修改时自动失效强缓存。 -->
     <link
       rel="stylesheet"
-      th:href="@{/plugins/plugin-yuejian/assets/reading/yuejian-reading.css(v=${pluginVersion})}"
+      th:href="@{/plugins/plugin-yuejian/assets/reading/yuejian-reading.css?v=@readingAssetsHash@}"
     />
 
     <!-- 阅读前端入口：type=module 天然延迟执行，无需 defer。 -->
     <script
       type="module"
-      th:src="@{/plugins/plugin-yuejian/assets/reading/yuejian-reading.js(v=${pluginVersion})}"
+      th:src="@{/plugins/plugin-yuejian/assets/reading/yuejian-reading.js?v=@readingAssetsHash@}"
     ></script>
   </th:block>
 

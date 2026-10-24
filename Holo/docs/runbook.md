@@ -52,6 +52,16 @@ pnpm --dir ui run build:reading             # 前台阅读资源 → ui/build/di
 - 两条 `Compatibility notes` 只是提示：vue provider 3.5.43 比 Halo 宿主快照 3.5.41 新（best-effort），`@halo-dev/ui-shared` 两侧一致。
 - `pnpm` 的缓存目录由 `ui/.npmrc` 限定在工作区内，原因同第 0 节。
 
+### 2.1 静态资源缓存与指纹机制（F05-8）
+
+- **前台阅读静态资源（Thymeleaf 模板 + ReverseProxy）**：
+  `src/main/resources/templates/yuejian.html` 引用 `yuejian-reading.js` 与 `yuejian-reading.css` 时，URL 携带 `?v=@readingAssetsHash@`。
+  Gradle 的 `processResources` 任务在构建期读取 `ui/build/dist-reading/` 下的 JS 与 CSS 计算其确定性 SHA-256 内容哈希并完成占位符替换。
+  - **自动失效**：插件升级部署后，模板中的 URL 版本号跟随内容哈希自动变化，浏览器强缓存自动失效，无需用户手动强制刷新（Ctrl+F5 / Cmd+Shift+R）。
+  - **幂等构建**：前端代码未修改时多次构建，内容哈希严格相同；文件名保持不变，符合 `verifyReadingAssets` 严格 2 文件的要求。
+- **Halo Console 插件资源（ui/build/dist/）**：
+  Console 资源遵循 Halo 官方插件 ESM 规范。Vite 构建时文件名已自动带内容哈希（如 `main.<hash>.js`、`chunks/*.js`），并通过 `ui-plugin.json` 索引入口。Halo Console 动态读取插件清单加载入口文件，已原生具备内容哈希缓存失效能力（属于 Halo 框架侧机制，本插件无需也不应修改 Halo）。
+
 ## 3. 隔离 Halo 实例：启动、初始化、停止
 
 ```bash
