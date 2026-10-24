@@ -166,6 +166,41 @@ class BackupServiceTest {
 
     // ------------------------------------------------------------------ 闭环
 
+
+    @Test
+    @DisplayName("F05-3：导入包里的 HTML 正文也必须净化（三条路径同一入口）")
+    void restoreSanitizesImportedBodyHtml() {
+        seedState();
+        seedEntry("e-1", "书");
+        seedNote("e-1", "标题", "正文", NOTE_TIME);
+        BackupPackage pkg = service.export().block();
+
+        // 模拟「包里的 bodyHtml 被人动过手脚」：脚本、事件属性、图片、危险协议各来一个
+        com.fasterxml.jackson.databind.node.ObjectNode spec =
+            (com.fasterxml.jackson.databind.node.ObjectNode) pkg.getData().getPrivateNote().get(0)
+                .getSpec();
+        spec.put("bodyHtml", "<p>正文</p><script>alert(1)</script>"
+            + "<p onclick=\"x()\">点</p><img src=\"https://evil.example/t.png\">"
+            + "<a href=\"javascript:alert(2)\">坏</a>"
+            + "<a href=\"https://example.com\">好</a>");
+
+        store.clear();
+        gate.open();
+
+        service.restore(pkg).block();
+
+        String stored = note("e-1").getSpec().getBodyHtml();
+        assertThat(stored)
+            .describedAs("导入路径不得跳过白名单")
+            .contains("正文", "https://example.com")
+            .doesNotContain("<script", "onclick", "javascript:", "<img");
+        assertThat(note("e-1").getSpec().getBodyFormat())
+            .describedAs("缺失的 bodyFormat 按 HTML 补")
+            .isEqualTo(YuejianPrivateNote.BODY_FORMAT_HTML);
+        // markdown 原样保留：迁移（F05-4）才会清空它
+        assertThat(note("e-1").getSpec().getMarkdown()).isEqualTo("正文");
+    }
+
     @Test
     @DisplayName("闭环：导出后清空实例，恢复能把记录补回来并把 schemaVersion 重新盖章")
     void exportThenRestoreIntoEmptyInstance() {

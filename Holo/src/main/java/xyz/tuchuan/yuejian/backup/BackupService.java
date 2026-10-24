@@ -47,6 +47,7 @@ import xyz.tuchuan.yuejian.migration.YuejianMigrator;
 import xyz.tuchuan.yuejian.model.YuejianAnnotation;
 import xyz.tuchuan.yuejian.model.YuejianEntry;
 import xyz.tuchuan.yuejian.model.YuejianPrivateNote;
+import xyz.tuchuan.yuejian.note.HtmlSafety;
 import xyz.tuchuan.yuejian.model.YuejianPublication;
 import xyz.tuchuan.yuejian.model.YuejianReadingStats;
 import xyz.tuchuan.yuejian.model.YuejianState;
@@ -389,8 +390,12 @@ public class BackupService {
             // 私人笔记放在最后：它是红线 2 的重点，冲突明细需要完整回报
             .then(restoreModel(report, MODEL_PRIVATE_NOTE, YuejianPrivateNote.class,
                 YuejianPrivateNote::new,
-                (entity, spec) -> entity.setSpec(
-                    toSpec(spec, YuejianPrivateNote.YuejianPrivateNoteSpec.class)),
+                (entity, spec) -> {
+                    YuejianPrivateNote.YuejianPrivateNoteSpec parsed =
+                        toSpec(spec, YuejianPrivateNote.YuejianPrivateNoteSpec.class);
+                    sanitizeImportedNote(parsed);
+                    entity.setSpec(parsed);
+                },
                 data.getPrivateNote(),
                 (record, local) -> collectNoteConflict(conflicts, conflictsSeen, record, local)))
             .then(restoreState(data.getState()))
@@ -584,6 +589,22 @@ public class BackupService {
     }
 
     // ------------------------------------------------------------------ 工具
+
+    /**
+     * F05-3：备份包里的 HTML 正文**也必须**过同一白名单（三条路径同一入口）。
+     *
+     * <p>旧 v1 包只有 {@code markdown}、没有 {@code bodyHtml}，此时原样保留，交给 F05-4 迁移处理；
+     * 只有真的带 {@code bodyHtml} 才净化，并补 {@code bodyFormat}（缺失时按 HTML 记）。
+     */
+    private void sanitizeImportedNote(YuejianPrivateNote.YuejianPrivateNoteSpec spec) {
+        if (spec == null || spec.getBodyHtml() == null) {
+            return;
+        }
+        spec.setBodyHtml(HtmlSafety.sanitize(spec.getBodyHtml()));
+        if (spec.getBodyFormat() == null || spec.getBodyFormat().isBlank()) {
+            spec.setBodyFormat(YuejianPrivateNote.BODY_FORMAT_HTML);
+        }
+    }
 
     private <T> T toSpec(JsonNode spec, Class<T> specType) {
         try {
