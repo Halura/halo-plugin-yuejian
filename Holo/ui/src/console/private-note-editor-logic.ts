@@ -44,8 +44,24 @@ export function detectImageInHtml(text: string): boolean {
  * - iframe: 不支持外部嵌入；
  * - figure: content 表达式 `(image|video|audio)? figureCaption?` 强制引用媒体节点；
  *   当媒体节点被禁用时，ProseMirror 编译 schema 将抛出 SyntaxError 导致编辑器崩溃降级。
+ *
+ * F-2 格式约束：
+ * 编辑器产出的 HTML 必须全部落在服务端 HtmlSafety 白名单内，严禁设置格式后保存静默丢失。
+ * 以下扩展会产生 style 属性、或者产生未被服务端 HtmlSafety 白名单收录的标签/属性，本批全部显式禁用：
+ * - color: 文字颜色（产生 style="color:..."）；
+ * - fontSize: 字号 Aa（产生 style="font-size:..."）；
+ * - highlight: 高亮（产生 <mark> 或 style="background-color:..."）；
+ * - textAlign / align: 文本对齐与对齐菜单（产生 style="text-align:..."）；
+ * - formatBrush: 格式刷（复制 style 属性）；
+ * - textStyle: 行内样式 span 与 textStyleKit（携带 color/fontFamily/fontSize/lineHeight 等）；
+ * - blockPosition: 块级对齐/定位（产生 alignItems/style）；
+ * - indent: 缩进（产生 text-indent / marginLeft style）；
+ * - details: 折叠内容（<details>/<summary> 标签不在白名单）；
+ * - columns: 分栏（<div class="columns"> 布局不在白名单）；
+ * - taskList: 任务列表（<input type="checkbox"> 显式在 HtmlSafety.removeTags 中）。
  */
 export const BANNED_RICHTEXT_EXTENSIONS = [
+  // Q7 媒体类
   "image",
   "video",
   "audio",
@@ -53,9 +69,71 @@ export const BANNED_RICHTEXT_EXTENSIONS = [
   "upload",
   "iframe",
   "figure",
+  // F-2 样式与非白名单扩展
+  "color",
+  "fontSize",
+  "highlight",
+  "textAlign",
+  "align",
+  "formatBrush",
+  "textStyle",
+  "blockPosition",
+  "indent",
+  "details",
+  "columns",
+  "taskList",
 ] as const;
 
 export type BannedRichTextExtension = (typeof BANNED_RICHTEXT_EXTENSIONS)[number];
+
+/**
+ * 服务端 HtmlSafety (xyz.tuchuan.yuejian.note.HtmlSafety) 声明的合法 HTML 标签集合。
+ */
+export const BACKEND_HTML_SAFETY_TAGS = [
+  "p", "br", "hr", "div",
+  "h1", "h2", "h3", "h4", "h5", "h6",
+  "ul", "ol", "li", "blockquote", "pre", "code",
+  "strong", "em", "b", "i", "s", "del", "u", "sup", "sub", "span",
+  "a",
+  "table", "caption", "colgroup", "col", "thead", "tbody", "tfoot",
+  "tr", "th", "td",
+] as const;
+
+export interface WhitelistedFormat {
+  name: string;
+  extension: string;
+  tags: readonly string[];
+  attributes?: readonly string[];
+  description: string;
+}
+
+/**
+ * 编辑器保留启用的白名单格式及其产出 HTML 标签/属性映射。
+ * 所有产出的标签均属于 BACKEND_HTML_SAFETY_TAGS，且不依赖任何 style 属性。
+ */
+export const WHITELISTED_RICHTEXT_FORMATS: readonly WhitelistedFormat[] = [
+  { name: "段落", extension: "paragraph", tags: ["p"], description: "普通段落" },
+  { name: "标题", extension: "heading", tags: ["h1", "h2", "h3", "h4", "h5", "h6"], description: "1-6 级结构标题" },
+  { name: "粗体", extension: "bold", tags: ["strong", "b"], description: "加粗强调" },
+  { name: "斜体", extension: "italic", tags: ["em", "i"], description: "斜体强调" },
+  { name: "下划线", extension: "underline", tags: ["u"], description: "下划线" },
+  { name: "删除线", extension: "strike", tags: ["s", "del"], description: "删除线" },
+  { name: "行内代码", extension: "code", tags: ["code"], description: "行内等宽代码" },
+  { name: "代码块", extension: "codeBlock", tags: ["pre", "code"], attributes: ["code.class"], description: "多行语法高亮代码块" },
+  { name: "引用", extension: "blockquote", tags: ["blockquote"], description: "块级引用" },
+  { name: "无序列表", extension: "bulletList", tags: ["ul", "li", "p"], description: "项目符号列表" },
+  { name: "有序列表", extension: "orderedList", tags: ["ol", "li", "p"], attributes: ["ol.start", "ol.type"], description: "数字排序列表" },
+  { name: "上角标", extension: "superscript", tags: ["sup"], description: "上标" },
+  { name: "下角标", extension: "subscript", tags: ["sub"], description: "下标" },
+  { name: "表格", extension: "table", tags: ["table", "thead", "tbody", "tr", "th", "td"], attributes: ["th.colspan", "th.rowspan", "th.align", "td.colspan", "td.rowspan", "td.align"], description: "结构化数据表格" },
+  { name: "链接", extension: "link", tags: ["a"], attributes: ["a.href", "a.title"], description: "超链接" },
+  { name: "换行", extension: "hardBreak", tags: ["br"], description: "强制换行" },
+  { name: "水平分割线", extension: "horizontalRule", tags: ["hr"], description: "分割线" },
+  { name: "清除格式", extension: "clearFormat", tags: [], description: "清除所选文字格式" },
+  { name: "撤销/重做", extension: "history", tags: [], description: "编辑历史记录" },
+  { name: "查找替换", extension: "searchAndReplace", tags: [], description: "文档内文本检索与替换" },
+  { name: "快捷键帮助", extension: "keyboardShortcuts", tags: [], description: "按键说明弹窗" },
+] as const;
 
 export interface ExtensionsKitConfigOptions {
   placeholderText?: string;
@@ -63,8 +141,9 @@ export interface ExtensionsKitConfigOptions {
 }
 
 /**
- * 为 PrivateNoteEditor 构建自洽的 ExtensionsKit 配置。
- * 显式排除/禁用所有媒体、上传、外嵌与 figure 扩展，保留段落、标题、列表、表格、代码块等文本富文本扩展。
+ * 为 PrivateNoteEditor 构建自洽且受限在白名单内的 ExtensionsKit 配置。
+ * 显式排除/禁用所有媒体、上传、外嵌、figure 以及产生 style/非白名单标记的扩展，
+ * 仅保留落在服务端 HtmlSafety 允许范围内的纯净富文本格式。
  */
 export function buildExtensionsKitOptions(options?: ExtensionsKitConfigOptions): Record<string, unknown> {
   const config: Record<string, unknown> = {};
@@ -73,6 +152,11 @@ export function buildExtensionsKitOptions(options?: ExtensionsKitConfigOptions):
   for (const ext of BANNED_RICHTEXT_EXTENSIONS) {
     config[ext] = false;
   }
+
+  // paragraph 扩展禁用工具栏上的 lineHeight 下拉（避免用户设置行高 style）
+  config.paragraph = {
+    getToolbarItems: () => [],
+  };
 
   // placeholder 配置
   config.placeholder = {
@@ -83,7 +167,14 @@ export function buildExtensionsKitOptions(options?: ExtensionsKitConfigOptions):
   if (options?.customOptions) {
     for (const [key, value] of Object.entries(options.customOptions)) {
       if (!BANNED_RICHTEXT_EXTENSIONS.includes(key as BannedRichTextExtension)) {
-        config[key] = value;
+        if (key === "paragraph" && typeof value === "object" && value !== null) {
+          config.paragraph = {
+            ...value,
+            getToolbarItems: () => [],
+          };
+        } else {
+          config[key] = value;
+        }
       }
     }
   }
@@ -92,9 +183,10 @@ export function buildExtensionsKitOptions(options?: ExtensionsKitConfigOptions):
 }
 
 /**
- * 校验 ExtensionsKit 配置是否自洽且满足 Q7 规范：
+ * 校验 ExtensionsKit 配置是否自洽且满足 Q7 与 F-2 格式白名单规范：
  * - 只要 image/video/audio 被禁用，figure 必须同时被禁用（防止 ProseMirror 抛 SyntaxError 导致降级）；
- * - 所有 BANNED_RICHTEXT_EXTENSIONS 必须显式为 false。
+ * - 所有 BANNED_RICHTEXT_EXTENSIONS 必须显式为 false；
+ * - paragraph.getToolbarItems 必须返回空以移除行高设置按钮。
  */
 export function validateExtensionsOptions(options: Record<string, unknown>): {
   valid: boolean;
@@ -103,12 +195,16 @@ export function validateExtensionsOptions(options: Record<string, unknown>): {
   const errors: string[] = [];
   for (const banned of BANNED_RICHTEXT_EXTENSIONS) {
     if (options[banned] !== false) {
-      errors.push(`禁止项 ${banned} 未被禁用`);
+      errors.push(`禁止项 ${banned} 未被禁用（值为 ${options[banned]}）`);
     }
   }
   const mediaDisabled = options.image === false || options.video === false || options.audio === false;
   if (mediaDisabled && options.figure !== false) {
     errors.push("当 image/video/audio 被禁用时，figure 必须同时被禁用，否则将触发 ProseMirror SyntaxError 导致降级");
+  }
+  const paragraphConfig = options.paragraph as { getToolbarItems?: () => unknown[] } | undefined;
+  if (!paragraphConfig || typeof paragraphConfig.getToolbarItems !== "function" || paragraphConfig.getToolbarItems().length > 0) {
+    errors.push("paragraph.getToolbarItems 必须返回空数组以彻底禁用行高下拉工具栏项");
   }
   return { valid: errors.length === 0, errors };
 }

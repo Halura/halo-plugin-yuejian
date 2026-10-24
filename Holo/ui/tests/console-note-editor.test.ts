@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  BACKEND_HTML_SAFETY_TAGS,
   BANNED_RICHTEXT_EXTENSIONS,
   buildExtensionsKitOptions,
   detectImageInFiles,
@@ -7,17 +8,18 @@ import {
   getEntryIdFromQuery,
   usePrivateNoteEditor,
   validateExtensionsOptions,
+  WHITELISTED_RICHTEXT_FORMATS,
 } from "../src/console/private-note-editor-logic";
 import * as api from "../src/shared/api";
 import { YuejianApiError } from "../src/shared/http";
 
-describe("Console 笔记编辑器逻辑测试 (F05-6 / F05-8)", () => {
+describe("Console 笔记编辑器逻辑测试 (F05-6 / F05-8 / F-2 格式白名单)", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
 
-  describe("ExtensionsKit 扩展配置与 Schema 自洽 (F05-8 防回归)", () => {
-    it("buildExtensionsKitOptions 必须显式禁用所有媒体/外嵌节点，且 figure 必须同时为 false", () => {
+  describe("ExtensionsKit 扩展配置与 Schema/白名单自洽 (F05-8 & F-2)", () => {
+    it("buildExtensionsKitOptions 必须显式禁用所有媒体/外嵌及样式扩展", () => {
       const options = buildExtensionsKitOptions();
 
       // Q7: 图片、相册、音视频、上传等必须为 false
@@ -28,16 +30,35 @@ describe("Console 笔记编辑器逻辑测试 (F05-6 / F05-8)", () => {
       expect(options.upload).toBe(false);
       expect(options.iframe).toBe(false);
 
-      // F-1 核心根因：figure 节点 content 表达式强依赖 (image|video|audio)，若不禁用将导致 ProseMirror 抛 SyntaxError 降级
+      // F-1 核心根因：figure 节点 content 表达式强依赖 (image|video|audio)
       expect(options.figure).toBe(false);
+
+      // F-2 格式白名单：禁止产生 style 属性或未被 HtmlSafety 允许的扩展
+      expect(options.color).toBe(false);
+      expect(options.fontSize).toBe(false);
+      expect(options.highlight).toBe(false);
+      expect(options.textAlign).toBe(false);
+      expect(options.align).toBe(false);
+      expect(options.formatBrush).toBe(false);
+      expect(options.textStyle).toBe(false);
+      expect(options.blockPosition).toBe(false);
+      expect(options.indent).toBe(false);
+      expect(options.details).toBe(false);
+      expect(options.columns).toBe(false);
+      expect(options.taskList).toBe(false);
 
       // 验证全部 BANNED_RICHTEXT_EXTENSIONS 均已被禁用
       for (const banned of BANNED_RICHTEXT_EXTENSIONS) {
         expect(options[banned]).toBe(false);
       }
+
+      // paragraph 必须禁用 getToolbarItems 以移除行高 (lineHeight) 按钮
+      const paragraphConfig = options.paragraph as { getToolbarItems?: () => unknown[] };
+      expect(typeof paragraphConfig.getToolbarItems).toBe("function");
+      expect(paragraphConfig.getToolbarItems?.()).toEqual([]);
     });
 
-    it("validateExtensionsOptions 验证：只要 image/video/audio 禁用，figure 未禁用则报错", () => {
+    it("validateExtensionsOptions 验证：只要存在未禁用的违规项或行高未被禁用则报错", () => {
       // 合法配置
       const validOptions = buildExtensionsKitOptions();
       const validRes = validateExtensionsOptions(validOptions);
@@ -46,32 +67,116 @@ describe("Console 笔记编辑器逻辑测试 (F05-6 / F05-8)", () => {
 
       // 模拟 F-1 缺陷状态（关了 image 但忘了关 figure）
       const brokenOptions = {
-        image: false,
-        video: false,
-        audio: false,
-        gallery: false,
-        upload: false,
-        iframe: false,
-        figure: true, // 仍处于启用态
+        ...validOptions,
+        figure: true,
       };
       const brokenRes = validateExtensionsOptions(brokenOptions);
       expect(brokenRes.valid).toBe(false);
       expect(brokenRes.errors.some((e) => e.includes("figure 必须同时被禁用"))).toBe(true);
+
+      // 模拟 F-2 违规状态（开启了 color 或 fontSize 等）
+      const colorOptions = {
+        ...validOptions,
+        color: true,
+      };
+      const colorRes = validateExtensionsOptions(colorOptions);
+      expect(colorRes.valid).toBe(false);
+      expect(colorRes.errors.some((e) => e.includes("color 未被禁用"))).toBe(true);
+
+      // 模拟 paragraph 行高未被禁用的状态
+      const lineOptions = {
+        ...validOptions,
+        paragraph: { getToolbarItems: () => [{ title: "lineHeight" }] },
+      };
+      const lineRes = validateExtensionsOptions(lineOptions);
+      expect(lineRes.valid).toBe(false);
+      expect(lineRes.errors.some((e) => e.includes("行高下拉工具栏项"))).toBe(true);
     });
 
-    it("buildExtensionsKitOptions 应过滤 customOptions 中企图启用的禁止项", () => {
+    it("buildExtensionsKitOptions 应过滤 customOptions 中企图启用的禁止项与行高", () => {
       const options = buildExtensionsKitOptions({
         customOptions: {
           image: true,
           figure: true,
+          color: true,
           heading: { levels: [1, 2, 3] },
+          paragraph: { test: 123 },
         },
       });
 
       // 即使 customOptions 传入 true，也必须被白名单安全防护强行覆盖为 false
       expect(options.image).toBe(false);
       expect(options.figure).toBe(false);
+      expect(options.color).toBe(false);
       expect(options.heading).toEqual({ levels: [1, 2, 3] });
+      const pCfg = options.paragraph as { test?: number; getToolbarItems?: () => unknown[] };
+      expect(pCfg.test).toBe(123);
+      expect(pCfg.getToolbarItems?.()).toEqual([]);
+    });
+
+    it("WHITELISTED_RICHTEXT_FORMATS 允许格式标签必须全部落在服务端 HtmlSafety 白名单内", () => {
+      const allowedSafetyTags = new Set(BACKEND_HTML_SAFETY_TAGS);
+
+      for (const format of WHITELISTED_RICHTEXT_FORMATS) {
+        for (const tag of format.tags) {
+          expect(
+            allowedSafetyTags.has(tag as (typeof BACKEND_HTML_SAFETY_TAGS)[number]),
+            `格式 ${format.name} (${format.extension}) 产出的标签 <${tag}> 不在服务端 HtmlSafety 白名单内`,
+          ).toBe(true);
+        }
+      }
+    });
+
+    it("全部可用格式保存时必须产出合法白名单 HTML 且绝不包含 style 属性", async () => {
+      const saveSpy = vi.spyOn(api, "savePrivateNote").mockResolvedValue({
+        data: {
+          entryId: "book-fmt",
+          exists: true,
+          title: "格式测试",
+          bodyHtml: "",
+          markdown: "",
+          revision: "2",
+          updatedAt: "2026-10-25T12:00:00Z",
+        },
+        meta: { timestamp: "2026-10-25T12:00:00Z", requestId: "req-fmt" },
+      });
+
+      // 15 种受支持的富文本格式 HTML 样本
+      const formatSamples: Record<string, string> = {
+        段落: "<p>这是一段普通段落内容。</p>",
+        标题: "<h1>一级标题</h1><h2>二级标题</h2><h3>三级标题</h3>",
+        粗体: "<p>测试<strong>加粗强调</strong>文本。</p>",
+        斜体: "<p>测试<em>斜体强调</em>文本。</p>",
+        下划线: "<p>测试<u>下划线</u>文本。</p>",
+        删除线: "<p>测试<s>删除线</s>文本。</p>",
+        行内代码: "<p>测试<code>const x = 1;</code>行内代码。</p>",
+        代码块: '<pre><code class="language-typescript">function add(a: number): number { return a + 1; }</code></pre>',
+        引用: "<blockquote><p>这是一段块级引用内容。</p></blockquote>",
+        无序列表: "<ul><li><p>无序项 1</p></li><li><p>无序项 2</p></li></ul>",
+        有序列表: "<ol><li><p>有序项 1</p></li><li><p>有序项 2</p></li></ol>",
+        上角标: "<p>E = mc<sup>2</sup></p>",
+        下角标: "<p>H<sub>2</sub>O</p>",
+        表格: "<table><thead><tr><th>姓名</th><th>得分</th></tr></thead><tbody><tr><td>张三</td><td>100</td></tr></tbody></table>",
+        链接: '<p><a href="https://example.com" title="示例">示例网站</a></p>',
+      };
+
+      const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+      controller.selectedEntryId.value = "book-fmt";
+      controller.revision.value = "1";
+
+      for (const [fmtName, sampleHtml] of Object.entries(formatSamples)) {
+        controller.bodyHtml.value = sampleHtml;
+        const ok = await controller.save();
+        expect(ok).toBe(true);
+
+        const lastCall = saveSpy.mock.calls[saveSpy.mock.calls.length - 1];
+        const sentPayload = lastCall[1];
+        expect(sentPayload.bodyHtml).toBe(sampleHtml);
+        // 断言发送的内容绝不包含 style 属性，保证不会被服务端静默剥离
+        expect(sentPayload.bodyHtml).not.toMatch(/\bstyle\s*=/i);
+        expect(sentPayload.bodyHtml).not.toMatch(/<mark\b/i);
+        expect(sentPayload.bodyHtml).not.toMatch(/<details\b/i);
+      }
     });
   });
 
