@@ -10,12 +10,14 @@
 -->
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
+import PrivateNoteEditor from "./PrivateNoteEditor.vue";
 
 const SESSION_URL = "/apis/console.api.yuejian.tuchuan.xyz/v1alpha1/session";
 const CREDENTIAL_URL = "/apis/console.api.yuejian.tuchuan.xyz/v1alpha1/credential-secret";
 /** 本端点代建/轮换的固定 Secret 名（与后端 CredentialEndpoint.CREDENTIAL_SECRET_NAME 一致）。 */
 const MANAGED_SECRET_NAME = "yuejian-weread";
 
+const currentTab = ref<"credential" | "notes">("credential");
 const loading = ref(true);
 const configured = ref(false);
 const secretName = ref<string>(MANAGED_SECRET_NAME);
@@ -103,10 +105,35 @@ onMounted(() => {
   <div class="yuejian-console">
     <h1>阅间</h1>
     <p class="yuejian-console__lead">
-      微信读书个人阅读档案：默认私密、逐项主动公开。本页用于写入微信读书凭据。
+      微信读书个人阅读档案：默认私密、逐项主动公开。支持凭据管理与私人富文本笔记。
     </p>
 
-    <section class="yuejian-console__card">
+    <!-- Console 顶层 Tab 导航 -->
+    <div class="yuejian-console__tabs" role="tablist">
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="currentTab === 'credential'"
+        class="yuejian-console__tab-btn"
+        :class="{ active: currentTab === 'credential' }"
+        @click="currentTab = 'credential'"
+      >
+        微信读书凭据
+      </button>
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="currentTab === 'notes'"
+        class="yuejian-console__tab-btn"
+        :class="{ active: currentTab === 'notes' }"
+        @click="currentTab = 'notes'"
+      >
+        私人笔记
+      </button>
+    </div>
+
+    <!-- 微信读书凭据区块 -->
+    <section v-if="currentTab === 'credential'" class="yuejian-console__card">
       <h2>微信读书凭据</h2>
 
       <p v-if="loading">正在读取当前状态…</p>
@@ -140,6 +167,11 @@ onMounted(() => {
         提示：本页只保存凭据内容到 Secret，不显示也不回传 Key；提交后输入框会立即清空。
       </p>
     </section>
+
+    <!-- 私人笔记富文本编辑页区块 -->
+    <section v-else-if="currentTab === 'notes'">
+      <PrivateNoteEditor />
+    </section>
   </div>
 </template>
 
@@ -149,6 +181,29 @@ onMounted(() => {
 }
 .yuejian-console__lead {
   color: var(--halo-secondary-color, #6b7280);
+}
+.yuejian-console__tabs {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid #e5e7eb;
+  padding-bottom: 8px;
+}
+.yuejian-console__tab-btn {
+  padding: 6px 14px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  background-color: #f9fafb;
+  color: #4b5563;
+  font-size: 13px;
+  cursor: pointer;
+}
+.yuejian-console__tab-btn.active {
+  background-color: #2563eb;
+  color: #fff;
+  border-color: #1d4ed8;
+  font-weight: 500;
 }
 .yuejian-console__card {
   margin-top: 16px;

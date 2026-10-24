@@ -352,26 +352,32 @@ export interface NoteSummary {
   updatedAt?: string | null;
 }
 
-/** schema `NoteDetail`（openapi.yaml:1870）。 */
+/** schema `NoteDetail`（openapi.yaml:2312）。 */
 export interface NoteDetail {
   entryId: string;
   /** false 表示尚未创建——服务端返回空骨架而不是 404。 */
   exists: boolean;
   /** 未创建为空串；上限 120 Unicode 码点。 */
   title: string;
-  /** 未创建为空串；正文只出现在主人接口。 */
+  /** F05-5a 起由服务端返回 HTML 正文（已过白名单净化）。 */
+  bodyHtml?: string;
+  /** F05-5a 起为 HTML。 */
+  bodyFormat?: string;
+  /** @deprecated F05-7 前 reading 前台过渡兼容字段。未创建为空串；正文只出现在主人接口。 */
   markdown: string;
   /** 未创建为 null。 */
   revision?: string | null;
   updatedAt?: string | null;
 }
 
-/** schema `PrivateNotePatch`（openapi.yaml:1901）。 */
+/** schema `PrivateNotePatch`（openapi.yaml:2352）。 */
 export interface PrivateNotePatch {
   /** 可空/可空白；非空时 ≤120 码点。 */
   title?: string | null;
-  /** **键必填**；清空正文传空字符串；UTF-8 ≤131072 字节。 */
-  markdown: string;
+  /** F05-5a：正文键为 `bodyHtml`（HTML，服务端再净化一次）。 */
+  bodyHtml?: string;
+  /** @deprecated F05-7 前 reading 前台过渡兼容字段。注意：F05-5a 后端只要收到 markdown 键即返回 400。 */
+  markdown?: string;
   /** **键必填**；null = 要求创建（已存在 409），十进制字符串 = 条件更新（不符 409）。 */
   expectedRevision: string | null;
 }

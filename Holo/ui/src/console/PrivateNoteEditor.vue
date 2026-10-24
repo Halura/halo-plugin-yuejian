@@ -1,0 +1,495 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from "vue";
+import { ExtensionsKit, RichTextEditor, useEditor } from "@halo-dev/richtext-editor";
+import { usePrivateNoteEditor, type EntryItem } from "./private-note-editor-logic";
+
+const controller = usePrivateNoteEditor();
+
+const editorLoaded = ref(false);
+
+// 配置 Halo 原生富文本编辑器（Q7：禁用图片、相册、视频、音频、上传等）
+let editor: any = null;
+try {
+  editor = useEditor({
+    content: controller.bodyHtml.value,
+    extensions: [
+      ExtensionsKit.configure({
+        image: false,
+        gallery: false,
+        video: false,
+        audio: false,
+        upload: false,
+        placeholder: { placeholder: "在此输入富文本正文（本批次不支持插入图片）..." },
+      }),
+    ],
+    editorProps: {
+      handleDrop(_view: unknown, event: DragEvent) {
+        return controller.handleDrop(event);
+      },
+      handlePaste(_view: unknown, event: ClipboardEvent) {
+        return controller.handlePaste(event);
+      },
+    },
+    onUpdate({ editor: ed }: { editor: { getHTML: () => string } }) {
+      const html = ed.getHTML();
+      if (controller.bodyHtml.value !== html) {
+        controller.bodyHtml.value = html;
+        controller.dirty.value = true;
+      }
+    },
+  });
+  editorLoaded.value = true;
+} catch {
+  // 无富文本编辑器运行环境（降级支持）
+  editorLoaded.value = false;
+}
+
+// 当外部加载新笔记或重载时，同步更新富文本编辑器内容
+watch(
+  () => controller.bodyHtml.value,
+  (newHtml) => {
+    if (editor?.value && typeof editor.value.getHTML === "function") {
+      const current = editor.value.getHTML();
+      if (current !== newHtml) {
+        editor.value.commands?.setContent?.(newHtml || "");
+      }
+    }
+  },
+);
+
+const hasSelected = computed(() => !!controller.selectedEntryId.value);
+
+onMounted(async () => {
+  await controller.initSession();
+  await controller.searchEntries();
+});
+</script>
+
+<template>
+  <div class="yuejian-note-editor">
+    <header class="yuejian-note-editor__header">
+      <h2>私人笔记编辑</h2>
+      <p class="yuejian-note-editor__lead">
+        微信读书条目富文本笔记（唯一正文存储为 HTML；本批次不支持图片上传与粘贴）。
+      </p>
+    </header>
+
+    <!-- 条目选择与搜索区 -->
+    <section class="yuejian-note-editor__selector">
+      <div class="yuejian-note-editor__search-bar">
+        <input
+          v-model="controller.searchQuery.value"
+          type="text"
+          placeholder="搜索书架书籍或已有笔记..."
+          @keydown.enter.prevent="controller.searchEntries()"
+        />
+        <button
+          type="button"
+          :disabled="controller.searching.value"
+          @click="controller.searchEntries()"
+        >
+          {{ controller.searching.value ? "搜索中…" : "搜索" }}
+        </button>
+      </div>
+
+      <div v-if="controller.searchResults.value.length > 0" class="yuejian-note-editor__results">
+        <span class="yuejian-note-editor__results-title">快捷选择条目：</span>
+        <div class="yuejian-note-editor__results-tags">
+          <button
+            v-for="item in controller.searchResults.value"
+            :key="item.entryId"
+            type="button"
+            class="yuejian-note-editor__tag"
+            :class="{ active: controller.selectedEntryId.value === item.entryId }"
+            @click="controller.selectEntry(item.entryId, item)"
+          >
+            {{ item.title }}
+            <small v-if="item.author">({{ item.author }})</small>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 提示与状态区域 -->
+    <div
+      v-if="controller.imageBlockedMessage.value"
+      class="yuejian-note-editor__banner yuejian-note-editor__banner--warning"
+      role="alert"
+    >
+      <span>{{ controller.imageBlockedMessage.value }}</span>
+      <button
+        type="button"
+        class="yuejian-note-editor__close-btn"
+        @click="controller.clearImageBlocked"
+      >
+        ✕
+      </button>
+    </div>
+
+    <div
+      v-if="controller.statusMessage.value"
+      class="yuejian-note-editor__banner yuejian-note-editor__banner--success"
+      role="status"
+    >
+      {{ controller.statusMessage.value }}
+    </div>
+
+    <div
+      v-if="controller.errorMessage.value"
+      class="yuejian-note-editor__banner yuejian-note-editor__banner--error"
+      role="alert"
+    >
+      {{ controller.errorMessage.value }}
+    </div>
+
+    <!-- 409 冲突解决面板 -->
+    <div
+      v-if="controller.conflict.value"
+      class="yuejian-note-editor__conflict-panel"
+      role="alert"
+    >
+      <div class="yuejian-note-editor__conflict-header">
+        <strong>⚠️ 发现版本冲突（409 VERSION_CONFLICT）</strong>
+        <p class="yuejian-note-editor__conflict-desc">
+          {{ controller.conflictMessage.value }}
+        </p>
+        <p v-if="controller.isTombstone.value" class="yuejian-note-editor__tombstone-hint">
+          此条目笔记已被删除正在清理墓碑，请稍后重试或覆盖保存。
+        </p>
+        <p class="yuejian-note-editor__conflict-safe">
+          已完整保留您在编辑器中输入的所有修改，不会自动丢弃。请选择处理方式：
+        </p>
+      </div>
+      <div class="yuejian-note-editor__conflict-actions">
+        <button
+          type="button"
+          class="yuejian-note-editor__btn yuejian-note-editor__btn--secondary"
+          :disabled="controller.saving.value || controller.loading.value"
+          @click="controller.reloadServerVersion"
+        >
+          重新加载服务端版本（丢弃本地编辑）
+        </button>
+        <button
+          type="button"
+          class="yuejian-note-editor__btn yuejian-note-editor__btn--danger"
+          :disabled="controller.saving.value || controller.loading.value"
+          @click="controller.overwriteServerVersion"
+        >
+          保留我的输入并覆盖服务端
+        </button>
+      </div>
+    </div>
+
+    <!-- 笔记编辑主区域 -->
+    <section v-if="hasSelected" class="yuejian-note-editor__main">
+      <div class="yuejian-note-editor__meta-bar">
+        <div class="yuejian-note-editor__entry-info">
+          <span>当前条目：</span>
+          <strong>{{ controller.entryTitle.value }}</strong>
+          <code class="yuejian-note-editor__entry-id">{{ controller.selectedEntryId.value }}</code>
+        </div>
+        <div class="yuejian-note-editor__revision-info">
+          <span>状态：</span>
+          <span :class="controller.noteExists.value ? 'text-ok' : 'text-muted'">
+            {{ controller.noteExists.value ? `已创建（修订版本：${controller.revision.value ?? "0"}）` : "未创建（新笔记）" }}
+          </span>
+          <span v-if="controller.dirty.value" class="yuejian-note-editor__dirty-badge">未保存修改</span>
+        </div>
+      </div>
+
+      <div class="yuejian-note-editor__field">
+        <label for="yuejian-note-title">标题（选填，≤120 字）</label>
+        <input
+          id="yuejian-note-title"
+          v-model="controller.title.value"
+          type="text"
+          maxlength="120"
+          placeholder="请输入笔记标题..."
+          @input="controller.dirty.value = true"
+        />
+      </div>
+
+      <div
+        class="yuejian-note-editor__editor-container"
+        @paste="controller.handlePaste"
+        @drop="controller.handleDrop"
+      >
+        <label>正文内容（HTML 富文本）</label>
+        <!-- 原生 Halo 富文本编辑器挂载 -->
+        <div v-if="editor" class="yuejian-note-editor__richtext-wrap">
+          <RichTextEditor :editor="editor" locale="zh-CN" />
+        </div>
+        <!-- 降级/兜底编辑器（无富文本组件环境） -->
+        <textarea
+          v-else
+          v-model="controller.bodyHtml.value"
+          class="yuejian-note-editor__textarea"
+          placeholder="请输入笔记正文..."
+          @input="controller.dirty.value = true"
+        ></textarea>
+      </div>
+
+      <div class="yuejian-note-editor__footer-actions">
+        <button
+          type="button"
+          class="yuejian-note-editor__btn yuejian-note-editor__btn--primary"
+          :disabled="controller.saving.value || controller.loading.value"
+          @click="controller.save"
+        >
+          {{ controller.saving.value ? "保存中…" : "保存笔记" }}
+        </button>
+        <button
+          type="button"
+          class="yuejian-note-editor__btn"
+          :disabled="controller.loading.value || controller.saving.value"
+          @click="controller.selectEntry(controller.selectedEntryId.value, { title: controller.entryTitle.value, author: controller.entryAuthor.value })"
+        >
+          重载当前条目
+        </button>
+      </div>
+    </section>
+
+    <div v-else class="yuejian-note-editor__empty">
+      <p>请在上方搜索或选择书籍/条目以开始编辑私人笔记。</p>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.yuejian-note-editor {
+  margin-top: 24px;
+}
+.yuejian-note-editor__header h2 {
+  margin: 0 0 4px 0;
+  font-size: 18px;
+}
+.yuejian-note-editor__lead {
+  margin: 0 0 16px 0;
+  font-size: 13px;
+  color: var(--halo-secondary-color, #6b7280);
+}
+.yuejian-note-editor__selector {
+  margin-bottom: 16px;
+  padding: 12px;
+  background-color: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+}
+.yuejian-note-editor__search-bar {
+  display: flex;
+  gap: 8px;
+}
+.yuejian-note-editor__search-bar input {
+  flex: 1;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+}
+.yuejian-note-editor__search-bar button {
+  height: 34px;
+  padding: 0 16px;
+  border: 1px solid #d1d5db;
+  background-color: #fff;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.yuejian-note-editor__results {
+  margin-top: 10px;
+}
+.yuejian-note-editor__results-title {
+  font-size: 12px;
+  color: #6b7280;
+  display: block;
+  margin-bottom: 6px;
+}
+.yuejian-note-editor__results-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.yuejian-note-editor__tag {
+  font-size: 12px;
+  padding: 4px 8px;
+  border: 1px solid #d1d5db;
+  background-color: #fff;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.yuejian-note-editor__tag.active {
+  background-color: #3b82f6;
+  color: #fff;
+  border-color: #2563eb;
+}
+.yuejian-note-editor__banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  border-radius: 6px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+.yuejian-note-editor__banner--warning {
+  background-color: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fde68a;
+}
+.yuejian-note-editor__banner--success {
+  background-color: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+}
+.yuejian-note-editor__banner--error {
+  background-color: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+.yuejian-note-editor__close-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 14px;
+  color: inherit;
+}
+.yuejian-note-editor__conflict-panel {
+  padding: 16px;
+  background-color: #fff7ed;
+  border: 1px solid #fdba74;
+  border-radius: 8px;
+  margin-bottom: 16px;
+}
+.yuejian-note-editor__conflict-desc {
+  margin: 6px 0;
+  color: #c2410c;
+  font-size: 13px;
+}
+.yuejian-note-editor__tombstone-hint {
+  margin: 4px 0;
+  color: #9a3412;
+  font-weight: 500;
+  font-size: 13px;
+}
+.yuejian-note-editor__conflict-safe {
+  margin: 6px 0 12px 0;
+  font-size: 12px;
+  color: #4b5563;
+}
+.yuejian-note-editor__conflict-actions {
+  display: flex;
+  gap: 10px;
+}
+.yuejian-note-editor__main {
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 16px;
+  background-color: #fff;
+}
+.yuejian-note-editor__meta-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #f3f4f6;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+.yuejian-note-editor__entry-id {
+  background: #f3f4f6;
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-size: 11px;
+  margin-left: 6px;
+}
+.yuejian-note-editor__dirty-badge {
+  background: #fef3c7;
+  color: #d97706;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  margin-left: 8px;
+}
+.yuejian-note-editor__field {
+  margin-bottom: 12px;
+}
+.yuejian-note-editor__field label {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+.yuejian-note-editor__field input {
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  box-sizing: border-box;
+}
+.yuejian-note-editor__editor-container {
+  margin-bottom: 16px;
+}
+.yuejian-note-editor__editor-container label {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  margin-bottom: 6px;
+}
+.yuejian-note-editor__richtext-wrap {
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  min-height: 240px;
+  overflow: hidden;
+}
+.yuejian-note-editor__textarea {
+  width: 100%;
+  height: 240px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  padding: 8px;
+  box-sizing: border-box;
+  font-family: inherit;
+}
+.yuejian-note-editor__footer-actions {
+  display: flex;
+  gap: 10px;
+}
+.yuejian-note-editor__btn {
+  height: 34px;
+  padding: 0 16px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  background-color: #fff;
+  cursor: pointer;
+  font-size: 13px;
+}
+.yuejian-note-editor__btn--primary {
+  background-color: #2563eb;
+  color: #fff;
+  border-color: #1d4ed8;
+}
+.yuejian-note-editor__btn--secondary {
+  background-color: #f3f4f6;
+  color: #374151;
+}
+.yuejian-note-editor__btn--danger {
+  background-color: #dc2626;
+  color: #fff;
+  border-color: #b91c1c;
+}
+.yuejian-note-editor__empty {
+  padding: 32px;
+  text-align: center;
+  color: #6b7280;
+  background-color: #f9fafb;
+  border: 1px dashed #d1d5db;
+  border-radius: 8px;
+}
+.text-ok {
+  color: #059669;
+  font-weight: 500;
+}
+.text-muted {
+  color: #6b7280;
+}
+</style>
