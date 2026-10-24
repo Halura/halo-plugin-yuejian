@@ -14,7 +14,7 @@ import run.halo.app.core.extension.endpoint.CustomEndpoint;
 import run.halo.app.extension.GroupVersion;
 import reactor.core.publisher.Mono;
 import xyz.tuchuan.yuejian.YuejianConstants;
-import xyz.tuchuan.yuejian.note.MarkdownExport;
+import xyz.tuchuan.yuejian.note.HtmlExport;
 import xyz.tuchuan.yuejian.note.PrivateNoteService;
 import xyz.tuchuan.yuejian.security.CsrfGuard;
 import xyz.tuchuan.yuejian.security.OwnerGuard;
@@ -97,9 +97,11 @@ public class PrivateNoteEndpoint implements CustomEndpoint {
             ownerGuard.requireOwner(request.exchange())
                 .flatMap(owner -> notes.export(request.pathVariable("entryId"))
                     .flatMap(file -> ServerResponse.ok()
-                        .contentType(MediaType.parseMediaType("text/markdown;charset=utf-8"))
+                        .contentType(MediaType.parseMediaType("text/html;charset=utf-8"))
                         .header(HttpHeaders.CONTENT_DISPOSITION,
-                            MarkdownExport.contentDisposition(file.filename()))
+                            HtmlExport.contentDisposition(file.filename()))
+                        // 用户要求 ⑤：导出文件禁止 MIME 嗅探
+                        .header("X-Content-Type-Options", "nosniff")
                         .cacheControl(CacheControl.noStore())
                         .bodyValue(file.content()))));
     }
@@ -118,9 +120,9 @@ public class PrivateNoteEndpoint implements CustomEndpoint {
                         }
                         String entryId = request.pathVariable("entryId");
                         String title = parseTitle(body);
-                        String markdown = parseMarkdown(body);
+                        String bodyHtml = parseBodyHtml(body);
                         String expectedRevision = parseExpectedRevision(body);
-                        return notes.save(entryId, owner, title, markdown, expectedRevision);
+                        return notes.save(entryId, owner, title, bodyHtml, expectedRevision);
                     })
                     .flatMap(detail -> ApiResponses.ok(request.exchange(), detail))));
     }
@@ -183,15 +185,25 @@ public class PrivateNoteEndpoint implements CustomEndpoint {
     }
 
     /** markdown：必须存在（可为空串=清空正文，不删除记录）。 */
-    private static String parseMarkdown(Map<String, Object> body) {
-        Object raw = body.get("markdown");
+    /**
+     * F05-5a：正文键改为 {@code bodyHtml}。
+     *
+     * <p>旧客户端仍发 {@code markdown} → 明确 400（不静默忽略、不悄悄写入）：
+     * "正文已改为 HTML，请改用 bodyHtml；markdown 仅作迁移期回滚字段"。
+     */
+    private static String parseBodyHtml(Map<String, Object> body) {
+        if (body.containsKey("markdown")) {
+            throw YuejianApiException.validationFailed(
+                "正文已改为 HTML：请改用 bodyHtml 提交（markdown 仅作迁移期回滚字段，接口不再接受）");
+        }
+        Object raw = body.get("bodyHtml");
         if (raw == null) {
-            throw YuejianApiException.validationFailed("markdown 不能缺失（清空正文请传空字符串）");
+            throw YuejianApiException.validationFailed("bodyHtml 不能缺失（清空正文请传空字符串）");
         }
-        if (!(raw instanceof String markdown)) {
-            throw YuejianApiException.validationFailed("markdown 必须是字符串");
+        if (!(raw instanceof String html)) {
+            throw YuejianApiException.validationFailed("bodyHtml 必须是字符串");
         }
-        return markdown;
+        return html;
     }
 
     /**

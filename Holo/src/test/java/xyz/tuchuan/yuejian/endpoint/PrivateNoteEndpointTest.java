@@ -12,6 +12,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.codec.json.JacksonJsonDecoder;
@@ -22,7 +23,7 @@ import org.springframework.web.reactive.function.server.RouterFunction;
 import org.springframework.web.reactive.function.server.ServerRequest;
 import org.springframework.web.reactive.function.server.ServerResponse;
 import reactor.core.publisher.Mono;
-import xyz.tuchuan.yuejian.note.MarkdownExport;
+import xyz.tuchuan.yuejian.note.HtmlExport;
 import xyz.tuchuan.yuejian.note.PrivateNoteService;
 import xyz.tuchuan.yuejian.note.PrivateNoteService.NoteDetail;
 import xyz.tuchuan.yuejian.note.PrivateNoteService.NoteListPage;
@@ -97,16 +98,44 @@ class PrivateNoteEndpointTest {
             .thenReturn(Mono.just(detail(true, "4")));
 
         ServerResponse response = invoke("PUT", "/private-notes/" + ENTRY_ID,
-            Map.of("title", "新标题", "markdown", "新正文", "expectedRevision", "3"), null);
+            Map.of("title", "新标题", "bodyHtml", "新正文", "expectedRevision", "3"), null);
 
         assertThat(response.statusCode()).isEqualTo(HttpStatus.OK);
         verify(notes).save(ENTRY_ID, "owner", "新标题", "新正文", "3");
     }
 
     @Test
+    @DisplayName("F05-5a：旧客户端发 markdown → 400 VALIDATION_FAILED（明确文案，不静默忽略）")
+    void putRejectsLegacyMarkdownKey() {
+        Map<String, Object> legacy = new HashMap<>();
+        legacy.put("title", "t");
+        legacy.put("markdown", "旧正文");
+        legacy.put("expectedRevision", "1");
+
+        ServerResponse response = invoke("PUT", "/private-notes/" + ENTRY_ID, legacy, null);
+
+        assertThat(response.statusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(body()).contains("VALIDATION_FAILED").contains("bodyHtml");
+        verify(notes, never()).save(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("F05-5a：读取详情返回 bodyHtml/bodyFormat，不返回 markdown 与 legacyMarkdown")
+    void getDetailReturnsBodyHtmlOnly() {
+        when(notes.detail(ENTRY_ID)).thenReturn(Mono.just(detail(true, "2")));
+
+        ServerResponse response = invoke("GET", "/private-notes/" + ENTRY_ID, null, null);
+
+        assertThat(response.statusCode()).isEqualTo(HttpStatus.OK);
+        String json = body();
+        assertThat(json).contains("\"bodyHtml\"", "\"bodyFormat\"", "\"HTML\"");
+        assertThat(json).doesNotContain("\"markdown\"", "\"legacyMarkdown\"");
+    }
+
+    @Test
     void putMissingExpectedRevisionPropertyReturns428() {
         ServerResponse response = invoke("PUT", "/private-notes/" + ENTRY_ID,
-            Map.of("title", "t", "markdown", "m"), null);
+            Map.of("title", "t", "bodyHtml", "m"), null);
 
         assertThat(response.statusCode())
             .isEqualTo(HttpStatus.valueOf(ApiErrorCode.VERSION_REQUIRED.status()));
@@ -121,7 +150,7 @@ class PrivateNoteEndpointTest {
 
         Map<String, Object> bodyMap = new HashMap<>();
         bodyMap.put("title", "t");
-        bodyMap.put("markdown", "m");
+        bodyMap.put("bodyHtml", "m");
         bodyMap.put("expectedRevision", null);
         ServerResponse response = invoke("PUT", "/private-notes/" + ENTRY_ID, bodyMap, null);
 
@@ -132,7 +161,7 @@ class PrivateNoteEndpointTest {
     @Test
     void putHtmlBodyRejected400WithoutCallingService() {
         ServerResponse response = invoke("PUT", "/private-notes/" + ENTRY_ID,
-            Map.of("markdown", "<script>x</script>", "expectedRevision", ""), null);
+            Map.of("bodyHtml", "<script>x</script>", "expectedRevision", ""), null);
 
         assertThat(response.statusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         verify(notes, never()).save(any(), any(), any(), any(), any());
@@ -141,7 +170,7 @@ class PrivateNoteEndpointTest {
     @Test
     void putClientSuppliedOwnerRejectedBeforeWrite() {
         Map<String, Object> bodyMap = new HashMap<>();
-        bodyMap.put("markdown", "私人");
+        bodyMap.put("bodyHtml", "私人");
         bodyMap.put("expectedRevision", null);
         bodyMap.put("ownerUsername", "outsider");
         ServerResponse response = invoke("PUT", "/private-notes/" + ENTRY_ID, bodyMap, null);
@@ -232,17 +261,22 @@ class PrivateNoteEndpointTest {
     // ---------- GET /private-notes/{entryId}/export ----------
 
     @Test
-    void exportReturnsMarkdownAttachmentWithNoStore() {
+    void exportReturnsHtmlAttachmentWithNoStore() {
         when(notes.export(ENTRY_ID)).thenReturn(Mono.just(
-            new MarkdownExport.ExportFile("# 三体\n\n正文", "三体.md")));
+            new HtmlExport.ExportFile("<html>正文</html>", "note-" + ENTRY_ID + ".html")));
 
         ServerResponse response = invoke("GET", "/private-notes/" + ENTRY_ID + "/export", null, null);
 
         assertThat(response.statusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.headers().getContentType().toString())
+            .describedAs("F05-5a：导出为 text/html;charset=utf-8").contains("text/html")
+            .contains("charset=utf-8");
         assertThat(response.headers().getFirst("Content-Disposition"))
-            .contains("attachment").contains(".md");
+            .contains("attachment").contains(".html");
+        assertThat(response.headers().getFirst("X-Content-Type-Options"))
+            .describedAs("用户要求 ⑤：导出必须禁 MIME 嗅探").isEqualTo("nosniff");
         assertThat(response.headers().getCacheControl()).contains("no-store");
-        assertThat(exchange.getResponse().getBodyAsString().block()).contains("三体");
+        assertThat(exchange.getResponse().getBodyAsString().block()).contains("正文");
     }
 
     @Test
@@ -338,7 +372,7 @@ class PrivateNoteEndpointTest {
     }
 
     private static NoteDetail detail(boolean exists, String revision) {
-        return new NoteDetail(ENTRY_ID, exists, revision, "标题", "正文",
+        return new NoteDetail(ENTRY_ID, exists, revision, "标题", "正文", "HTML",
             exists ? Instant.parse("2026-10-09T00:00:00Z") : null);
     }
 }

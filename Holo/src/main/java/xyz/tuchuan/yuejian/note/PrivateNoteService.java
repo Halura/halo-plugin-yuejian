@@ -58,14 +58,18 @@ public class PrivateNoteService {
      *
      * <p>校验顺序：条目存在性 → HTML 拒绝 → 仓库（长度/字节/乐观锁/owner）。
      */
+    /**
+     * 创建或更新（F05-5a：正文改为 HTML，走 {@link NoteRepository#putHtml}）。
+     *
+     * <p>净化、大小（413）、墓碑 409 语义全部在仓库层：这里只做条目存在性与能力校验，
+     * 避免同一套规则在两层各写一遍。
+     */
     public Mono<NoteDetail> save(String entryId, String ownerUsername, String title,
-        String markdown, String expectedRevision) {
+        String bodyHtml, String expectedRevision) {
         return entries.require(entryId)
-            .flatMap(entry -> {
-                requireMarkdownSafe(markdown);
-                return supported(entry).then(notes.put(entryId, ownerUsername, title, markdown, expectedRevision))
-                    .map(saved -> NoteDetail.of(saved, entry));
-            });
+            .flatMap(entry -> supported(entry)
+                .then(notes.putHtml(entryId, ownerUsername, title, bodyHtml, expectedRevision))
+                .map(saved -> NoteDetail.of(saved, entry)));
     }
 
     /** 按版本删除（If-Match 头由端点传入）。删除不存在 → 404。 */
@@ -78,13 +82,13 @@ public class PrivateNoteService {
     }
 
     /** 单篇导出仅针对已保存的笔记；未创建的内存草稿由前端自行导出。 */
-    public Mono<MarkdownExport.ExportFile> export(String entryId) {
-        // T6：导出头部的"最后更新"按插件设置时区格式化（修复前硬编码 Asia/Shanghai）。
+    public Mono<HtmlExport.ExportFile> export(String entryId) {
+        // T6：导出头部的"最后更新"按插件设置时区格式化；F05-5a 起导出为 HTML。
         return entries.require(entryId)
             .flatMap(entry -> supported(entry).then(notes.fetch(entryId)
                 .switchIfEmpty(Mono.error(YuejianApiException.notFound("笔记尚未保存")))
                 .flatMap(note -> zones.resolve()
-                    .map(zone -> MarkdownExport.format(note, entry, zone)))));
+                    .map(zone -> HtmlExport.format(note, entry, zone)))));
     }
 
     private static Mono<Void> supported(YuejianEntry entry) {
@@ -151,7 +155,8 @@ public class PrivateNoteService {
         boolean exists,
         String revision,
         String title,
-        String markdown,
+        String bodyHtml,
+        String bodyFormat,
         Instant updatedAt) {
 
         static NoteDetail of(YuejianPrivateNote note, YuejianEntry entry) {
@@ -162,12 +167,14 @@ public class PrivateNoteService {
                 true,
                 Revisions.of(note.getMetadata().getVersion()),
                 spec != null ? spec.getTitle() : null,
-                spec != null ? spec.getMarkdown() : null,
+                spec != null ? spec.getBodyHtml() : null,
+                spec != null ? spec.getBodyFormat() : null,
                 spec != null ? spec.getUpdatedAt() : null);
         }
 
         static NoteDetail empty(String entryId) {
-            return new NoteDetail(entryId, false, null, "", "", null);
+            return new NoteDetail(entryId, false, null, "", "",
+                YuejianPrivateNote.BODY_FORMAT_HTML, null);
         }
     }
 

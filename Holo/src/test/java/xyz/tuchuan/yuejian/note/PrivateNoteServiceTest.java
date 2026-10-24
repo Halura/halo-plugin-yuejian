@@ -75,7 +75,8 @@ class PrivateNoteServiceTest {
         spec.setEntryId(name);
         spec.setOwnerUsername("owner");
         spec.setTitle(title);
-        spec.setMarkdown(markdown);
+        spec.setBodyHtml(markdown);
+        spec.setBodyFormat(YuejianPrivateNote.BODY_FORMAT_HTML);
         spec.setUpdatedAt(updatedAt);
         n.setMetadata(metadata);
         n.setSpec(spec);
@@ -112,7 +113,8 @@ class PrivateNoteServiceTest {
         assertThat(detail.exists()).isFalse();
         assertThat(detail.revision()).isNull();
         assertThat(detail.title()).isEmpty();
-        assertThat(detail.markdown()).isEmpty();
+        assertThat(detail.bodyHtml()).isEmpty();
+        assertThat(detail.bodyFormat()).isEqualTo("HTML");
     }
 
     @Test
@@ -127,17 +129,22 @@ class PrivateNoteServiceTest {
         assertThat(detail.exists()).isTrue();
         assertThat(detail.revision()).isEqualTo("7");
         assertThat(detail.title()).isEqualTo("摘记");
-        assertThat(detail.markdown()).isEqualTo("正文内容");
+        assertThat(detail.bodyHtml()).isEqualTo("正文内容");
     }
 
     @Test
-    void saveRejectsHtmlInjection() {
+    void saveDelegatesToPutHtml() {
+        // F05-5a：正文改为 HTML，净化与 413 由 NoteRepository.putHtml 负责（见 NoteRepositoryHtmlTest），
+        // 服务层只负责条目存在性/能力校验与转交，这里钉住「转交的是 putHtml 而不是旧 put」。
         stubEntryExists();
-        org.assertj.core.api.Assertions.assertThatThrownBy(
-                () -> service.save(ENTRY_ID, "owner", "标题", "<script>alert(1)</script>", null).block())
-            .isInstanceOf(YuejianApiException.class)
-            .extracting(e -> ((YuejianApiException) e).code())
-            .isEqualTo(ApiErrorCode.VALIDATION_FAILED);
+        YuejianPrivateNote saved = note(ENTRY_ID, 1, "标题", "<p>正文</p>", Instant.now());
+        when(notes.putHtml(ENTRY_ID, "owner", "标题", "<script>alert(1)</script>", null))
+            .thenReturn(Mono.just(saved));
+
+        NoteDetail detail = service.save(ENTRY_ID, "owner", "标题", "<script>alert(1)</script>", null).block();
+
+        assertThat(detail).isNotNull();
+        verify(notes).putHtml(ENTRY_ID, "owner", "标题", "<script>alert(1)</script>", null);
         verify(notes, never()).put(anyString(), anyString(), anyString(), anyString(), any());
     }
 
@@ -149,7 +156,7 @@ class PrivateNoteServiceTest {
             .isInstanceOf(YuejianApiException.class)
             .extracting(e -> ((YuejianApiException) e).code())
             .isEqualTo(ApiErrorCode.NOT_FOUND);
-        verify(notes, never()).put(anyString(), anyString(), anyString(), anyString(), any());
+        verify(notes, never()).putHtml(anyString(), anyString(), anyString(), anyString(), any());
     }
 
     @Test
@@ -158,14 +165,14 @@ class PrivateNoteServiceTest {
         when(entries.require(ENTRY_ID))
             .thenReturn(Mono.just(entry(ENTRY_ID, "wb-1", "三体", "刘慈欣", false)));
         YuejianPrivateNote saved = note(ENTRY_ID, 1, "标题", "正文", Instant.now());
-        when(notes.put(ENTRY_ID, "owner", "标题", "正文", null)).thenReturn(Mono.just(saved));
+        when(notes.putHtml(ENTRY_ID, "owner", "标题", "正文", null)).thenReturn(Mono.just(saved));
 
         NoteDetail detail = service.save(ENTRY_ID, "owner", "标题", "正文", null).block();
 
         assertThat(detail).isNotNull();
         assertThat(detail.exists()).isTrue();
         assertThat(detail.revision()).isEqualTo("1");
-        verify(notes).put(ENTRY_ID, "owner", "标题", "正文", null);
+        verify(notes).putHtml(ENTRY_ID, "owner", "标题", "正文", null);
     }
 
     @Test
@@ -207,10 +214,10 @@ class PrivateNoteServiceTest {
             .thenReturn(Mono.just(note(ENTRY_ID, 3, "笔记", markdown,
                 Instant.parse("2026-10-09T00:00:00Z"))));
 
-        MarkdownExport.ExportFile file = service.export(ENTRY_ID).block();
+        HtmlExport.ExportFile file = service.export(ENTRY_ID).block();
 
         assertThat(file).isNotNull();
-        assertThat(file.content()).endsWith(markdown);
+        assertThat(file.content()).contains("</article>", "🎉 emoji", "逐字");
     }
 
     @Test
