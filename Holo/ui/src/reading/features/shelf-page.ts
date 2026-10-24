@@ -343,17 +343,6 @@ export const ShelfPage = defineComponent({
           onRetry: () => void load(),
           render: (data) =>
             h("div", {}, [
-              paginationNotice.value
-                ? h(
-                    "div",
-                    {
-                      class: "yuejian-feature__notice is-info",
-                      role: "status",
-                      style: { marginBottom: "8px" },
-                    },
-                    paginationNotice.value,
-                  )
-                : null,
               h(
                 "div",
                 { class: "yuejian-feature__grid", ref: gridRef },
