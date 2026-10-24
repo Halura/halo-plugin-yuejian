@@ -357,6 +357,22 @@
 
 ---
 
+### DEC-030：F05 编辑器迁移（方案 B）与图片批次的边界（2026-10-24，用户答复 Q1–Q8）
+
+- **状态**：已确定（契约落地见 `CCP-F05-01`，草案待用户审阅）
+- **决策**：
+  1. **Q1 = C（加限制）**：HTML 是唯一真身；原 `markdown` 字段改名为 `legacyMarkdown`，记录 `legacyMarkdownMigratedAt`；它**只用于回滚**，任何读取与导出接口都不得把它当当前内容返回。
+  2. **Q2 = B**：迁移前**自动备份**；迁移幂等可重复执行；验收矩阵必须在 18090 上实测「迁移 → 用备份恢复 → 数据一致」。
+  3. **Q3 = A（限定依赖）**：白名单基于 **jsoup Safelist 收紧**（禁 `javascript:` / `data:` 链接、`style` 属性、事件属性），并配 XSS 用例；前提是 jsoup 由 Halo 运行时提供、版本一致——**不得新增依赖**（核实结果见 `F05_IMPLEMENTATION_PLAN.md`「§12 Q3 依赖核实」）。
+  4. **Q4 = A**：本批**只导出 HTML**；「导出 Markdown」按钮去掉或改名；写发布说明。
+  5. **Q5 = A**：编辑全迁 Console，Reading 前台只读；写发布说明。
+  6. **Q6 = 整包批准**：F05-1 契约草案经用户审阅后才能动模型；**整包之外任何契约改动都要停下问**；**不新增错误码**。
+  7. **Q7 = B**：图片（G-MEDIA）单独下一批；本批编辑器**关闭图片上传/粘贴/附件插入**，净化时**移除 `<img>`**。
+  8. **Q8 = 推迟到图片批**：本批备份仍是 JSON 信封，只加 HTML 相关字段；schema 有变化就提升版本号，并保证**迁移前导出的旧备份仍可导入**。
+- **原因**：Halo 原生富文本只能输出 HTML（E1 结论），而 Markdown 必须保留作为回滚载体；图片涉及新的二进制存储与备份格式变更，风险性质与文本迁移不同，拆批评审更可控。
+- **影响**：`YuejianPrivateNote` 字段、`PUT/GET/export`（`O` 组 4 条）语义、`YuejianConstants.SCHEMA_VERSION` 1→2、`BackupPackage.SCHEMA_VERSION` 1→2；公开面（P 组）与发布/统计端点不受影响；`YuejianMigrator` 仍拒绝降级（回滚 = 恢复迁移前备份）。
+- **落地**：`docs/project/F05_IMPLEMENTATION_PLAN.md`（§9 答复区、§10 顺序）、`docs/contract-freeze.md` 的 `CCP-F05-01`、`docs/openapi.yaml` 的 `x-f05-ccp-draft`（草案键，不参与运行时契约）。
+
 ### 勘误（2026-10-24，T9 文档偏差修正）
 
 > 决策正文一律不改；这里只登记与决策相关的事实性更正。

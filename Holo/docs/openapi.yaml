@@ -2540,3 +2540,43 @@ components:
             total: {type: integer}
         meta:
           $ref: '#/components/schemas/Meta'
+
+# ---------------------------------------------------------------------------
+# F05-1 契约变更草案（CCP-F05-01）—— 状态：待用户批准，尚未生效
+# 本块是 openapi 3.1 的规范扩展键（x- 前缀），**不参与运行时契约**，
+# 也不改变任何既有 path / schema 的语义。批准后由 F05-1 落地为正式 schema，
+# 并把本块替换为指向 CCP-F05-01 的生效记录。
+# 完整六要素见 docs/contract-freeze.md 的“CCP-F05-01”一节；决策记录见 DECISIONS.md 的 DEC-030。
+# ---------------------------------------------------------------------------
+x-f05-ccp-draft:
+  ccp: CCP-F05-01
+  status: DRAFT_PENDING_USER_APPROVAL
+  proposed_at: '2026-10-24'
+  decided_by: 用户（F05 规划 Q1–Q8 答复，见 docs/project/F05_IMPLEMENTATION_PLAN.md §9 答复区）
+  scope_summary: 私人笔记正文由 Markdown 改为 HTML 单格式；Markdown 降级为只读回滚字段；导出只出 HTML
+  proposed_changes:
+    - target: components.schemas.NoteDetail
+      change: 新增 bodyHtml（string，HTML 真身）、bodyFormat（string，枚举 HTML）、legacyMarkdown（string，可空）、legacyMarkdownMigratedAt（RFC3339 string，可空）
+      breaking: true
+      note: 读取接口不再把 legacyMarkdown 当当前内容返回；它为只读回滚字段
+    - target: components.schemas.PrivateNotePatch
+      change: required 由 [markdown, expectedRevision] 改为 [bodyHtml, expectedRevision]；markdown 字段保留为**只读**（客户端提交将被 400 VALIDATION_FAILED 拒绝）
+      breaking: true
+      note: expectedRevision 与 409 语义完全不变
+    - target: paths./apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/private-notes/{entryId}/export.get
+      change: 响应由 text/markdown 改为 text/html；文件名 export.md → note-<entryId>.html（filename* UTF-8 编码）
+      breaking: true
+      note: 本批移除“导出 Markdown”，前端按钮改名
+    - target: 模型 YuejianPrivateNote.spec
+      change: 新增 bodyHtml / bodyFormat / legacyMarkdown / legacyMarkdownMigratedAt；schemaVersion 1 → 2
+      breaking: true
+      note: 迁移前自动备份；旧备份（v1，无 HTML 字段）仍可导入
+  error_codes:
+    policy: 不新增错误码
+    detail: 沿用 VALIDATION_FAILED(400) / VERSION_CONFLICT(409，retryable) / CONTENT_TOO_LARGE(413) / CAPABILITY_UNAVAILABLE(422)
+  images:
+    policy: 本批不含图片（G-MEDIA 顺延下一批）
+    detail: 编辑器关闭上传/粘贴/附件；净化阶段移除 <img>；契约不新增媒体路由
+  compatibility:
+    old_client: 仍发送 markdown 的客户端会收到 400 VALIDATION_FAILED（文案提示改用 bodyHtml）
+    old_backup: v1 备份包仍可导入；本次备份仍为 JSON 信封，不引入 zip 归档
