@@ -140,41 +140,87 @@ onMounted(async () => {
       {{ controller.errorMessage.value }}
     </div>
 
-    <!-- 409 冲突解决面板 -->
+    <!-- 409 冲突解决面板（F-3：中性标题「保存未完成」，无错误码；墓碑冲突仅有重试，普通冲突两步确认覆盖） -->
     <div
       v-if="controller.conflict.value"
       class="yuejian-note-editor__conflict-panel"
       role="alert"
     >
       <div class="yuejian-note-editor__conflict-header">
-        <strong>⚠️ 发现版本冲突（409 VERSION_CONFLICT）</strong>
+        <strong>⚠️ 保存未完成</strong>
         <p class="yuejian-note-editor__conflict-desc">
           {{ controller.conflictMessage.value }}
         </p>
         <p v-if="controller.isTombstone.value" class="yuejian-note-editor__tombstone-hint">
-          此条目笔记已被删除正在清理墓碑，请稍后重试或覆盖保存。
+          此条目笔记已被删除正在清理墓碑，请稍后重试。
         </p>
         <p class="yuejian-note-editor__conflict-safe">
-          已完整保留您在编辑器中输入的所有修改，不会自动丢弃。请选择处理方式：
+          已完整保留您在编辑器中输入的所有修改，不会自动丢弃。
+          <span v-if="!controller.isTombstone.value">请选择处理方式：</span>
+          <span v-else>笔记正在删除清理中，请稍后重试。</span>
         </p>
       </div>
-      <div class="yuejian-note-editor__conflict-actions">
-        <button
-          type="button"
-          class="yuejian-note-editor__btn yuejian-note-editor__btn--secondary"
-          :disabled="controller.saving.value || controller.loading.value"
-          @click="controller.reloadServerVersion"
-        >
-          重新加载服务端版本（丢弃本地编辑）
-        </button>
-        <button
-          type="button"
-          class="yuejian-note-editor__btn yuejian-note-editor__btn--danger"
-          :disabled="controller.saving.value || controller.loading.value"
-          @click="controller.overwriteServerVersion"
-        >
-          保留我的输入并覆盖服务端
-        </button>
+
+      <!-- 二次确认覆盖步骤 -->
+      <div
+        v-if="!controller.isTombstone.value && controller.confirmingOverwrite.value"
+        class="yuejian-note-editor__overwrite-confirm"
+      >
+        <p class="yuejian-note-editor__confirm-warning">
+          ⚠️ 确定要覆盖服务端版本吗？此操作将以当前编辑器的内容强制替换服务端所有修改，不可撤销。
+        </p>
+        <div class="yuejian-note-editor__conflict-actions">
+          <button
+            type="button"
+            class="yuejian-note-editor__btn yuejian-note-editor__btn--secondary"
+            :disabled="controller.saving.value"
+            @click="controller.cancelOverwrite"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="yuejian-note-editor__btn yuejian-note-editor__btn--danger"
+            :disabled="controller.saving.value || controller.loading.value"
+            @click="controller.overwriteServerVersion"
+          >
+            {{ controller.saving.value ? "正在覆盖…" : "确认覆盖服务端" }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 普通冲突两出口与墓碑仅重试 -->
+      <div v-else class="yuejian-note-editor__conflict-actions">
+        <!-- 墓碑 409：仅有重试，绝不显示覆盖服务端 -->
+        <template v-if="controller.isTombstone.value">
+          <button
+            type="button"
+            class="yuejian-note-editor__btn yuejian-note-editor__btn--primary"
+            :disabled="controller.saving.value || controller.loading.value"
+            @click="controller.retrySave"
+          >
+            {{ controller.saving.value ? "重试中…" : "稍后重试" }}
+          </button>
+        </template>
+        <!-- 普通 409：显示两出口 -->
+        <template v-else>
+          <button
+            type="button"
+            class="yuejian-note-editor__btn yuejian-note-editor__btn--secondary"
+            :disabled="controller.saving.value || controller.loading.value"
+            @click="controller.reloadServerVersion"
+          >
+            重新加载服务端版本（丢弃本地编辑）
+          </button>
+          <button
+            type="button"
+            class="yuejian-note-editor__btn yuejian-note-editor__btn--danger"
+            :disabled="controller.saving.value || controller.loading.value"
+            @click="controller.requestOverwriteConfirmation"
+          >
+            保留我的输入并覆盖服务端
+          </button>
+        </template>
       </div>
     </div>
 
@@ -376,6 +422,19 @@ onMounted(async () => {
 .yuejian-note-editor__conflict-actions {
   display: flex;
   gap: 10px;
+}
+.yuejian-note-editor__overwrite-confirm {
+  margin-top: 8px;
+  padding: 10px 12px;
+  background-color: #fef2f2;
+  border: 1px dashed #f87171;
+  border-radius: 6px;
+}
+.yuejian-note-editor__confirm-warning {
+  margin: 0 0 10px 0;
+  color: #b91c1c;
+  font-weight: 500;
+  font-size: 13px;
 }
 .yuejian-note-editor__main {
   border: 1px solid #e5e7eb;

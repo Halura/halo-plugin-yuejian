@@ -248,6 +248,7 @@ export interface PrivateNoteEditorController {
   conflict: Ref<boolean>;
   conflictMessage: Ref<string>;
   isTombstone: Ref<boolean>;
+  confirmingOverwrite: Ref<boolean>;
   errorMessage: Ref<string>;
   statusMessage: Ref<string>;
   imageBlockedMessage: Ref<string>;
@@ -258,6 +259,9 @@ export interface PrivateNoteEditorController {
   searchEntries: (q?: string) => Promise<void>;
   selectEntry: (entryId: string, meta?: { title?: string; author?: string | null }) => Promise<void>;
   save: () => Promise<boolean>;
+  retrySave: () => Promise<boolean>;
+  requestOverwriteConfirmation: () => void;
+  cancelOverwrite: () => void;
   reloadServerVersion: () => Promise<void>;
   overwriteServerVersion: () => Promise<boolean>;
   handlePaste: (event: ClipboardEvent) => boolean;
@@ -281,6 +285,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
   const conflict = ref(false);
   const conflictMessage = ref("");
   const isTombstone = ref(false);
+  const confirmingOverwrite = ref(false);
   const errorMessage = ref("");
   const statusMessage = ref("");
   const imageBlockedMessage = ref("");
@@ -372,6 +377,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     conflict.value = false;
     conflictMessage.value = "";
     isTombstone.value = false;
+    confirmingOverwrite.value = false;
     imageBlockedMessage.value = "";
 
     try {
@@ -404,6 +410,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     conflict.value = false;
     conflictMessage.value = "";
     isTombstone.value = false;
+    confirmingOverwrite.value = false;
 
     const patch: PrivateNotePatch = {
       title: title.value,
@@ -424,8 +431,9 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
       if (isYuejianApiError(err)) {
         if (err.code === "VERSION_CONFLICT") {
           conflict.value = true;
-          conflictMessage.value = err.message || "服务端版本已变更（409 VERSION_CONFLICT）";
-          isTombstone.value = err.message.includes("笔记正在删除");
+          // 409 保存未完成：继续显示服务端正文文案（v4.2 统一规则）
+          conflictMessage.value = err.message || "服务端版本已变更，请重新读取或重试";
+          isTombstone.value = (!!err.message && err.message.includes("笔记正在删除")) || (err.retryable && !!err.message && err.message.includes("删除"));
         } else if (err.code === "CONTENT_TOO_LARGE") {
           errorMessage.value = err.message || "正文过长，超出 512 KiB 上限，已保留当前输入";
         } else {
@@ -438,6 +446,25 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     } finally {
       saving.value = false;
     }
+  };
+
+  const retrySave = async (): Promise<boolean> => {
+    conflict.value = false;
+    conflictMessage.value = "";
+    isTombstone.value = false;
+    confirmingOverwrite.value = false;
+    return save();
+  };
+
+  const requestOverwriteConfirmation = (): void => {
+    if (isTombstone.value) {
+      return;
+    }
+    confirmingOverwrite.value = true;
+  };
+
+  const cancelOverwrite = (): void => {
+    confirmingOverwrite.value = false;
   };
 
   const reloadServerVersion = async (): Promise<void> => {
@@ -458,6 +485,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
       conflict.value = false;
       conflictMessage.value = "";
       isTombstone.value = false;
+      confirmingOverwrite.value = false;
       statusMessage.value = "已重新加载服务端版本（本地未保存内容已覆盖）";
     } catch (err) {
       errorMessage.value = err instanceof Error ? err.message : "重新加载失败";
@@ -470,6 +498,14 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     if (!selectedEntryId.value || saving.value) {
       return false;
     }
+    // 墓碑冲突安全防御：禁止执行覆盖服务端
+    if (isTombstone.value) {
+      conflict.value = true;
+      conflictMessage.value = "笔记正在删除，请稍后重试";
+      confirmingOverwrite.value = false;
+      return false;
+    }
+
     saving.value = true;
     errorMessage.value = "";
     statusMessage.value = "";
@@ -478,7 +514,18 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
       const o = owner.value ?? { csrfToken: "" };
       // 1. 获取最新 revision
       const getRes = await getPrivateNote(selectedEntryId.value, o);
-      const latestRevision = getRes.data.revision ?? null;
+      const detail = getRes.data;
+
+      // 核心墓碑保护（F-3）：如果服务端笔记已删除或已成墓碑，覆盖必须失败并返回墓碑文案，不得把笔记复活/重建！
+      if (!detail.exists || !detail.revision) {
+        conflict.value = true;
+        conflictMessage.value = "笔记正在删除，请稍后重试";
+        isTombstone.value = true;
+        confirmingOverwrite.value = false;
+        return false;
+      }
+
+      const latestRevision = detail.revision;
 
       // 2. 用最新 revision 覆盖提交
       const patch: PrivateNotePatch = {
@@ -493,6 +540,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
       conflict.value = false;
       conflictMessage.value = "";
       isTombstone.value = false;
+      confirmingOverwrite.value = false;
       statusMessage.value = `已保留当前输入并成功覆盖服务端版本（最新版本号：${revision.value ?? "0"}）`;
       return true;
     } catch (err) {
@@ -500,7 +548,8 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
         if (err.code === "VERSION_CONFLICT") {
           conflict.value = true;
           conflictMessage.value = err.message || "再次发生版本冲突，已保留当前输入，请重试";
-          isTombstone.value = err.message.includes("笔记正在删除");
+          isTombstone.value = (!!err.message && err.message.includes("笔记正在删除")) || (err.retryable && !!err.message && err.message.includes("删除"));
+          confirmingOverwrite.value = false;
         } else {
           errorMessage.value = err.message || `覆盖失败（${err.code}）`;
         }
@@ -576,6 +625,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     conflict,
     conflictMessage,
     isTombstone,
+    confirmingOverwrite,
     errorMessage,
     statusMessage,
     imageBlockedMessage,
@@ -586,6 +636,9 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     searchEntries,
     selectEntry,
     save,
+    retrySave,
+    requestOverwriteConfirmation,
+    cancelOverwrite,
     reloadServerVersion,
     overwriteServerVersion,
     handlePaste,

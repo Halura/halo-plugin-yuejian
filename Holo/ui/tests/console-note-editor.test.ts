@@ -458,6 +458,148 @@ describe("Console 笔记编辑器逻辑测试 (F05-6 / F05-8 / F-2 格式白名�
       expect(controller.revision.value).toBe("9");
       expect(controller.statusMessage.value).toContain("已保留当前输入并成功覆盖服务端版本");
     });
+
+    it("F-3 保护：二次确认覆盖流程（点覆盖先进入确认状态，取消则退回原状且不发请求）", async () => {
+      const saveSpy = vi.spyOn(api, "savePrivateNote");
+
+      const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+      controller.selectedEntryId.value = "book-123";
+      controller.title.value = "本地待确认标题";
+      controller.bodyHtml.value = "<p>本地待确认正文</p>";
+      controller.conflict.value = true;
+      controller.isTombstone.value = false;
+
+      // 1. 用户点击「保留我的输入并覆盖服务端」，触发二次确认
+      controller.requestOverwriteConfirmation();
+      expect(controller.confirmingOverwrite.value).toBe(true);
+
+      // 2. 用户在二次确认步骤点击「取消」
+      controller.cancelOverwrite();
+      expect(controller.confirmingOverwrite.value).toBe(false);
+      expect(saveSpy).not.toHaveBeenCalled();
+      expect(controller.title.value).toBe("本地待确认标题");
+      expect(controller.bodyHtml.value).toBe("<p>本地待确认正文</p>");
+    });
+
+    it("F-3 保护：墓碑冲突（isTombstone=true）时禁止触发二次确认与覆盖执行", async () => {
+      const saveSpy = vi.spyOn(api, "savePrivateNote");
+
+      const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+      controller.selectedEntryId.value = "book-123";
+      controller.conflict.value = true;
+      controller.isTombstone.value = true;
+
+      // 尝试触发二次确认，必须被阻断
+      controller.requestOverwriteConfirmation();
+      expect(controller.confirmingOverwrite.value).toBe(false);
+
+      // 即使直接调用 overwriteServerVersion，也必须被拒绝并保持墓碑提示
+      const ok = await controller.overwriteServerVersion();
+      expect(ok).toBe(false);
+      expect(saveSpy).not.toHaveBeenCalled();
+      expect(controller.conflictMessage.value).toBe("笔记正在删除，请稍后重试");
+    });
+
+    it("F-3 保护：覆墓碑场景（服务端笔记已被删除 exists=false），覆盖必须失败且严禁复活/重建笔记", async () => {
+      // 模拟服务端笔记已被清理或处于墓碑中（exists=false）
+      vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
+        data: {
+          entryId: "book-123",
+          exists: false,
+          revision: null,
+        },
+        meta: { timestamp: "2026-10-25T12:07:00Z", requestId: "req-tombstone" },
+      });
+
+      const saveSpy = vi.spyOn(api, "savePrivateNote");
+
+      const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+      controller.selectedEntryId.value = "book-123";
+      controller.title.value = "尝试覆盖的本地标题";
+      controller.bodyHtml.value = "<p>尝试覆盖的本地正文</p>";
+      controller.conflict.value = true;
+      controller.confirmingOverwrite.value = true;
+
+      const ok = await controller.overwriteServerVersion();
+
+      expect(ok).toBe(false);
+      // 核心断言：绝对不能调用 savePrivateNote 以 expectedRevision=null 复活重建已被删除的笔记！
+      expect(saveSpy).not.toHaveBeenCalled();
+      expect(controller.conflict.value).toBe(true);
+      expect(controller.isTombstone.value).toBe(true);
+      expect(controller.conflictMessage.value).toBe("笔记正在删除，请稍后重试");
+      expect(controller.confirmingOverwrite.value).toBe(false);
+      // 核心断言：覆盖被拒时用户输入完整保留，不丢输入
+      expect(controller.title.value).toBe("尝试覆盖的本地标题");
+      expect(controller.bodyHtml.value).toBe("<p>尝试覆盖的本地正文</p>");
+    });
+
+    it("F-3 保护：覆墓碑场景（PUT 阶段抛出墓碑 409），覆盖失败并提示，用户输入依然保留", async () => {
+      vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
+        data: {
+          entryId: "book-123",
+          exists: true,
+          revision: "8",
+        },
+        meta: { timestamp: "2026-10-25T12:08:00Z", requestId: "req-rev-8" },
+      });
+
+      // 并发删除导致保存时命中墓碑跳过
+      vi.spyOn(api, "savePrivateNote").mockRejectedValueOnce(
+        new YuejianApiError({
+          code: "VERSION_CONFLICT",
+          status: 409,
+          retryable: true,
+          requestId: "req-concurrent-delete",
+          message: "笔记正在删除，请稍后重试",
+        }),
+      );
+
+      const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+      controller.selectedEntryId.value = "book-123";
+      controller.title.value = "并发被删的本地标题";
+      controller.bodyHtml.value = "<p>并发被删的本地正文</p>";
+      controller.conflict.value = true;
+
+      const ok = await controller.overwriteServerVersion();
+
+      expect(ok).toBe(false);
+      expect(controller.conflict.value).toBe(true);
+      expect(controller.isTombstone.value).toBe(true);
+      expect(controller.conflictMessage.value).toContain("笔记正在删除");
+      // 覆盖被拒时不丢输入
+      expect(controller.title.value).toBe("并发被删的本地标题");
+      expect(controller.bodyHtml.value).toBe("<p>并发被删的本地正文</p>");
+    });
+
+    it("F-3 保护：retrySave 在墓碑冲突后支持稍后重试", async () => {
+      const saveSpy = vi.spyOn(api, "savePrivateNote").mockResolvedValueOnce({
+        data: {
+          entryId: "book-123",
+          exists: true,
+          title: "重试成功的标题",
+          bodyHtml: "<p>重试成功的正文</p>",
+          revision: "10",
+        },
+        meta: { timestamp: "2026-10-25T12:09:00Z", requestId: "req-retry-ok" },
+      });
+
+      const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+      controller.selectedEntryId.value = "book-123";
+      controller.title.value = "重试成功的标题";
+      controller.bodyHtml.value = "<p>重试成功的正文</p>";
+      controller.conflict.value = true;
+      controller.isTombstone.value = true;
+      controller.conflictMessage.value = "笔记正在删除，请稍后重试";
+
+      const ok = await controller.retrySave();
+
+      expect(ok).toBe(true);
+      expect(saveSpy).toHaveBeenCalled();
+      expect(controller.conflict.value).toBe(false);
+      expect(controller.isTombstone.value).toBe(false);
+      expect(controller.revision.value).toBe("10");
+    });
   });
 
   describe("413 正文超限与图片阻断提示", () => {
