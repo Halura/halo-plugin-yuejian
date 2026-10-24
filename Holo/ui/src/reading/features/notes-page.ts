@@ -196,8 +196,8 @@ export const NotesPage = defineComponent({
                 })
               : h(StatePanel, {
                   variant: "info",
-                  title: "选择左侧一条笔记开始编辑",
-                  description: "保存使用乐观锁：冲突（409）不会自动覆盖，会交给你决定。",
+                  title: "选择左侧一条笔记查看",
+                  description: "前台提供只读查看与导出；编辑已移至 Console（支持富文本排版）。",
                 }),
           ]),
         ]),

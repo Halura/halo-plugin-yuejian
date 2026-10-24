@@ -329,6 +329,28 @@
   overflow-wrap: anywhere;
 }
 
+.yuejian-feature__note-title {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 600;
+  color: var(--yuejian-text, inherit);
+}
+
+.yuejian-feature__note-body {
+  border: 1px solid var(--yuejian-border, currentColor);
+  border-radius: 6px;
+  padding: 12px;
+  min-height: 100px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.yuejian-feature__empty-note {
+  margin: 0;
+  color: var(--yuejian-text-secondary, #6b7280);
+  font-style: italic;
+}
+
 .yuejian-feature__editor textarea {
   resize: vertical;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;

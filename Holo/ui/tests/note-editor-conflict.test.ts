@@ -1,22 +1,16 @@
 /**
- * B08 验证一：笔记保存 409 冲突与错误分类测试
+ * F05-7 验证：Reading 前台笔记改为只读模式
  *
  * 【测试范围】
- * 1. 笔记保存 409 (VERSION_CONFLICT) → 不自动覆盖、保留用户输入、给出可见冲突提示。
- * 2. 冲突提示提供两个明确出口：「重新加载服务端版本（放弃我的修改）」与「保留我的输入并覆盖服务端」。
- * 3. 覆盖服务端动作保证：单次 GET 最新版本 + 单次带最新版本的 PUT，若再次 409 仍保持冲突态，绝不陷入死循环。
- * 4. 非 409 错误分类：输入拒绝类（400/413/422/428）归为 rejected、网络及服务端错误归为 failed。
- * 5. 导出 Markdown 文件名解析（RFC 5987 / 引号 / 兜底）。
- *
- * 【反作弊与诚实边界说明】
- * - 本测试证明了：
- *   a) classifySaveError 严格将 409 VERSION_CONFLICT 归类为 conflict 态，其余契约状态码严格映射；
- *   b) NoteEditor 组件在保存遇到 409 时，拒绝静默覆盖、拒绝自动重试，状态置为 conflict 态并保留用户输入的 title 和 markdown；
- *   c) 渲染树在 conflict 态下输出带有 role="alert" 与明确警示文案的冲突面板，且附带两个用户主动决断按钮；
- *   d) parseDownloadFilename 按照 RFC 5987 规范优先解析 UTF-8 编码文件名并容错。
- * - 本测试不能证明：
- *   a) 真实后端服务在 MySQL/H2 下因多用户同时写入产生真实 409 的并发场景；
- *   b) 浏览器原生文件下载对话框在操作系统层面的落盘动作（downloadMarkdown 内部调用 URL.createObjectURL 和 a.click）。
+ * 1. 纯函数：classifySaveError 异常分类、parseDownloadFilename 导出文件名解析。
+ * 2. NoteEditor 只读特性：
+ *    - 仅读取 GET O/private-notes/{entryId}，展示 bodyHtml 与标题；
+ *    - 不渲染 textarea / input 输入控件，不渲染「保存」按钮；
+ *    - 严禁调用 savePrivateNote（无 PUT 请求）；
+ *    - 渲染「去 Console 编辑」链接，且 href 包含 entryId 参数；
+ *    - 导出按钮文案为「导出 HTML」，点击后落盘 .html 并提示「已导出 HTML 文件。」；
+ *    - 笔记未创建（exists=false）时，显示暂无笔记提示与去 Console 引导，禁用导出。
+ * 3. renderOwnerOnly 访客占位渲染。
  */
 
 import { describe, expect, it, vi, beforeEach } from "vitest";
@@ -99,30 +93,29 @@ describe("Area 3: classifySaveError 错误归类（纯函数）", () => {
 
 describe("Area 3: parseDownloadFilename 文件名解析（RFC 5987 优先）", () => {
   it("RFC 5987 filename* 优先级高于普通 filename，并正确解码 UTF-8 编码", () => {
-    const header = `attachment; filename="fallback.md"; filename*=UTF-8''%E9%98%85%E9%97%B4%E7%AC%94%E8%AE%B0.md`;
-    expect(parseDownloadFilename(header)).toBe("阅间笔记.md");
+    const header = `attachment; filename="fallback.html"; filename*=UTF-8''%E9%98%85%E9%97%B4%E7%AC%94%E8%AE%B0.html`;
+    expect(parseDownloadFilename(header)).toBe("阅间笔记.html");
   });
 
   it("无 filename* 时使用带引号的 filename", () => {
-    const header = `attachment; filename="my-reading-note.md"`;
-    expect(parseDownloadFilename(header)).toBe("my-reading-note.md");
+    const header = `attachment; filename="my-reading-note.html"`;
+    expect(parseDownloadFilename(header)).toBe("my-reading-note.html");
   });
 
   it("无引号的普通 filename 也能正常提取", () => {
-    const header = `attachment; filename=plain-note.md`;
-    expect(parseDownloadFilename(header)).toBe("plain-note.md");
+    const header = `attachment; filename=plain-note.html`;
+    expect(parseDownloadFilename(header)).toBe("plain-note.html");
   });
 
   it("缺失 Content-Disposition 或非法编码时返回 null（调用方回落默认书名）", () => {
     expect(parseDownloadFilename(null)).toBeNull();
     expect(parseDownloadFilename("")).toBeNull();
     expect(parseDownloadFilename("attachment")).toBeNull();
-    // 畸形 UTF-8 编码
     expect(parseDownloadFilename("attachment; filename*=UTF-8''%E0%A4%A")).toBeNull();
   });
 });
 
-describe("Area 3: NoteEditor 保存 409 冲突流转与用户决断出口", () => {
+describe("Area 3: NoteEditor 前台只读与 Console 引导 (F05-7)", () => {
   const dummyOwner = { csrfToken: "csrf-token-123" };
   const dummyProps = {
     entryId: "entry-book-100",
@@ -135,12 +128,13 @@ describe("Area 3: NoteEditor 保存 409 冲突流转与用户决断出口", () =
     vi.restoreAllMocks();
   });
 
-  it("初始加载：调用 getPrivateNote 并填充内容", async () => {
+  it("初始加载：调用 getPrivateNote 并只读展示 bodyHtml 与标题", async () => {
     vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
       data: {
         entryId: "entry-book-100",
         exists: true,
         title: "原有标题",
+        bodyHtml: "<p>服务端净化的富文本笔记内容</p>",
         markdown: "原有笔记内容",
         revision: "5",
         updatedAt: "2026-10-15T00:00:00Z",
@@ -151,30 +145,26 @@ describe("Area 3: NoteEditor 保存 409 冲突流转与用户决断出口", () =
     const setupFn = NoteEditor.setup as (p: typeof dummyProps, ctx: any) => () => VNode;
     const render = setupFn(dummyProps, dummyContext);
 
-    // 等待 reload 完成
     await vi.waitFor(() => {
       const vnode = render();
       expect(vnode.type).toBe("section");
     });
 
     const vnode = render();
-    // 验证渲染中包含了原有标题与正文
-    const children = vnode.children as VNode[];
-    expect(children).toBeDefined();
-    // 状态提示行
-    const actionsDiv = children.find(
-      (c) => typeof c === "object" && c?.props?.class === "yuejian-feature__actions",
-    );
-    expect(actionsDiv).toBeDefined();
+    const serialized = JSON.stringify(vnode);
+
+    expect(serialized).toContain("原有标题");
+    expect(serialized).toContain("服务端净化的富文本笔记内容");
+    expect(serialized).toContain("版本 5");
   });
 
-  it("保存触发 409 冲突：不自动重试、保留用户修改、渲染冲突 Alert 与两个决断按钮", async () => {
-    // 1. 初始加载
+  it("只读保证：不渲染任何输入表单（textarea/input），不渲染保存按钮，绝不调用 savePrivateNote (无 PUT)", async () => {
     vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
       data: {
         entryId: "entry-book-100",
         exists: true,
         title: "初始标题",
+        bodyHtml: "<p>初始正文</p>",
         markdown: "初始正文",
         revision: "1",
         updatedAt: "2026-10-15T00:00:00Z",
@@ -182,35 +172,25 @@ describe("Area 3: NoteEditor 保存 409 冲突流转与用户决断出口", () =
       meta: { timestamp: "2026-10-15T00:00:00Z", requestId: "r-init" },
     });
 
-    const saveSpy = vi.spyOn(api, "savePrivateNote").mockRejectedValueOnce(
-      new YuejianApiError({
-        code: "VERSION_CONFLICT",
-        status: 409,
-        retryable: false,
-        requestId: "r-409",
-        message: "服务端已被更新（版本不匹配）",
-      }),
-    );
+    const saveSpy = vi.spyOn(api, "savePrivateNote");
 
     const setupFn = NoteEditor.setup as (p: typeof dummyProps, ctx: any) => () => VNode;
     const render = setupFn(dummyProps, dummyContext);
 
     await vi.waitFor(() => {
-      const vnode = render();
-      expect(vnode.type).toBe("section");
+      expect(render().type).toBe("section");
     });
 
-    // 2. 模拟用户修改了标题和内容
-    let vnode = render();
+    const vnode = render();
     const children = vnode.children as VNode[];
 
-    // 找到 title input 并触发输入
-    const titleLabel = children.find(
-      (c) => typeof c === "object" && c?.children && Array.isArray(c.children) && c.props?.class === "yuejian-feature__field",
-    );
-    expect(titleLabel).toBeDefined();
+    // 验证不存在 textarea 或 text input 元素
+    const hasTextarea = JSON.stringify(children).includes('"type":"textarea"');
+    const hasTextInput = JSON.stringify(children).includes('"type":"text"');
+    expect(hasTextarea).toBe(false);
+    expect(hasTextInput).toBe(false);
 
-    // 找到保存按钮并点击
+    // 验证操作栏不存在「保存」按钮
     const actionsDiv = children.find(
       (c) => typeof c === "object" && c?.props?.class === "yuejian-feature__actions",
     );
@@ -219,61 +199,24 @@ describe("Area 3: NoteEditor 保存 409 冲突流转与用户决断出口", () =
       (b) => typeof b === "object" && b?.type === "button",
     );
     const saveButton = buttons.find((b) => (b.children as string) === "保存");
-    expect(saveButton).toBeDefined();
+    expect(saveButton).toBeUndefined();
 
-    // 执行保存
-    await saveButton?.props?.onClick();
-
-    // 3. 验证保存只被调用了恰好 1 次（绝不自动重试！）
-    expect(saveSpy).toHaveBeenCalledTimes(1);
-
-    // 4. 重新渲染，验证冲突提示出现
-    vnode = render();
-    const updatedChildren = vnode.children as VNode[];
-
-    const conflictNotice = updatedChildren.find(
-      (c) => typeof c === "object" && c?.props?.class?.includes("is-conflict"),
-    );
-    expect(conflictNotice).toBeDefined();
-    expect(conflictNotice?.props?.role).toBe("alert");
-
-    // 验证提示文案
-    const noticeChildren = conflictNotice?.children as VNode[];
-    const titleText = (noticeChildren[0]?.children as string);
-    expect(titleText).toBe("保存未完成");
-
-    const descText = (noticeChildren[1]?.children as string);
-    expect(descText).toContain("你的输入已保留在编辑框里，未被覆盖。");
-
-    // 验证包含两个用户决策按钮
-    const noticeActions = noticeChildren[2];
-    const exitButtons = noticeActions.children as VNode[];
-    expect(exitButtons).toHaveLength(2);
-    expect(exitButtons[0].children).toContain("重新加载服务端版本（放弃我的修改）");
-    expect(exitButtons[1].children).toContain("保留我的输入并覆盖服务端");
+    // 验证 savePrivateNote 绝对未被调用
+    expect(saveSpy).not.toHaveBeenCalled();
   });
 
-  it("墓碑场景：标题为中性文案「保存未完成」，正文显示服务端文案（笔记正在删除）", async () => {
+  it("引导 Console：渲染「去 Console 编辑」链接，且 href 包含 entryId 参数", async () => {
     vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
       data: {
         entryId: "entry-book-100",
         exists: true,
-        title: "初始标题",
-        markdown: "初始正文",
+        title: "标题",
+        bodyHtml: "<p>正文</p>",
+        markdown: "正文",
         revision: "1",
-        updatedAt: "2026-10-15T00:00:00Z",
       },
       meta: { timestamp: "2026-10-15T00:00:00Z", requestId: "r-init" },
     });
-    vi.spyOn(api, "savePrivateNote").mockRejectedValueOnce(
-      new YuejianApiError({
-        code: "VERSION_CONFLICT",
-        status: 409,
-        retryable: true,
-        requestId: "r-tombstone",
-        message: "笔记正在删除，请稍后重试",
-      }),
-    );
 
     const setupFn = NoteEditor.setup as (p: typeof dummyProps, ctx: any) => () => VNode;
     const render = setupFn(dummyProps, dummyContext);
@@ -283,198 +226,88 @@ describe("Area 3: NoteEditor 保存 409 冲突流转与用户决断出口", () =
     const actionsDiv = children.find(
       (c) => typeof c === "object" && c?.props?.class === "yuejian-feature__actions",
     );
-    const saveButton = (actionsDiv?.children as VNode[]).find(
-      (b) => typeof b === "object" && b?.type === "button" && (b.children as string) === "保存",
+    const actionLinks = (actionsDiv?.children as VNode[]).filter(
+      (b) => typeof b === "object" && b?.type === "a",
     );
-    await saveButton?.props?.onClick();
-
-    const updated = render().children as VNode[];
-    const notice = updated.find(
-      (c) => typeof c === "object" && c?.props?.class?.includes("is-conflict"),
-    );
-    expect(notice).toBeDefined();
-    const noticeChildren = notice?.children as VNode[];
-    // 标题中性：不再断言"服务端版本已变化"，墓碑场景也能用
-    expect(noticeChildren[0]?.children).toBe("保存未完成");
-    // 正文仍是服务端返回的文案（用户能看出真正原因）
-    expect(noticeChildren[1]?.children).toContain("笔记正在删除，请稍后重试");
+    const consoleLink = actionLinks.find((a) => (a.children as string) === "去 Console 编辑");
+    expect(consoleLink).toBeDefined();
+    expect(consoleLink?.props?.href).toBe("/console/yuejian/notes?entryId=entry-book-100");
+    expect(consoleLink?.props?.target).toBe("_blank");
   });
 
-  it("墓碑场景点「保留我的输入并覆盖服务端」：最坏只再收到同一错误，编辑器内容仍在", async () => {
+  it("导出 HTML：按钮文案为「导出 HTML」，点击后落盘并提示「已导出 HTML 文件。」", async () => {
     vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
       data: {
         entryId: "entry-book-100",
         exists: true,
-        title: "初始标题",
-        markdown: "初始正文",
-        revision: "1",
-        updatedAt: "2026-10-15T00:00:00Z",
+        title: "我的书评",
+        bodyHtml: "<p>精彩内容</p>",
+        markdown: "精彩内容",
+        revision: "3",
       },
       meta: { timestamp: "2026-10-15T00:00:00Z", requestId: "r-init" },
     });
-    const tombstone = () =>
-      new YuejianApiError({
-        code: "VERSION_CONFLICT",
-        status: 409,
-        retryable: true,
-        requestId: "r-tombstone",
-        message: "笔记正在删除，请稍后重试",
-      });
-    const saveSpy = vi
-      .spyOn(api, "savePrivateNote")
-      .mockRejectedValueOnce(tombstone())
-      .mockRejectedValueOnce(tombstone());
-    const getSpy = vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
-      data: {
-        entryId: "entry-book-100",
-        exists: true,
-        title: "初始标题",
-        markdown: "初始正文",
-        revision: "2",
-        updatedAt: "2026-10-15T00:00:00Z",
-      },
-      meta: { timestamp: "2026-10-15T00:00:00Z", requestId: "r-reload" },
+
+    const exportSpy = vi.spyOn(api, "exportPrivateNoteMarkdown").mockResolvedValueOnce({
+      status: 200,
+      text: "<html><body><p>精彩内容</p></body></html>",
+      contentDisposition: 'attachment; filename="note-entry-book-100.html"',
+      contentType: "text/html;charset=utf-8",
     });
+
+    // 模拟 URL.createObjectURL 与 DOM 操作
+    globalThis.URL.createObjectURL = vi.fn().mockReturnValue("blob:test");
+    globalThis.URL.revokeObjectURL = vi.fn();
 
     const setupFn = NoteEditor.setup as (p: typeof dummyProps, ctx: any) => () => VNode;
     const render = setupFn(dummyProps, dummyContext);
     await vi.waitFor(() => expect(render().type).toBe("section"));
 
-    const findSave = () => {
-      const children = render().children as VNode[];
-      const actionsDiv = children.find(
-        (c) => typeof c === "object" && c?.props?.class === "yuejian-feature__actions",
-      );
-      return (actionsDiv?.children as VNode[]).find(
-        (b) => typeof b === "object" && b?.type === "button" && (b.children as string) === "保存",
-      );
-    };
-    await findSave()?.props?.onClick();
-
-    // 冲突面板出现后点「保留我的输入并覆盖服务端」
-    const conflictChildren = (render().children as VNode[]).find(
-      (c) => typeof c === "object" && c?.props?.class?.includes("is-conflict"),
-    )?.children as VNode[];
-    const overwriteButton = (conflictChildren[2]?.children as VNode[])[1];
-    await overwriteButton.props?.onClick();
-
-    // 覆盖动作：恰好一次 GET + 一次 PUT；再收到同一错误后仍停在冲突态（不递归重试）
-    expect(getSpy).toHaveBeenCalledTimes(2);
-    expect(saveSpy).toHaveBeenCalledTimes(2);
-    const stillConflict = (render().children as VNode[]).find(
-      (c) => typeof c === "object" && c?.props?.class?.includes("is-conflict"),
-    );
-    expect(stillConflict).toBeDefined();
-    expect((stillConflict?.children as VNode[])[1]?.children).toContain(
-      "笔记正在删除，请稍后重试",
-    );
-
-    // 编辑器内容仍在（标题输入框仍是用户看到的那份内容）
-    const inputs = (render().children as VNode[]) as any[];
-    const titleInput = JSON.stringify(inputs).includes("初始标题");
-    expect(titleInput).toBe(true);
-  });
-
-  it("用户决断出口②（覆盖服务端）：单次 GET 最新版本 + 单次 PUT，再次 409 仍保持冲突态且不递归", async () => {
-    // 初始加载
-    const getSpy = vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
-      data: {
-        entryId: "entry-book-100",
-        exists: true,
-        title: "初始标题",
-        markdown: "初始正文",
-        revision: "1",
-        updatedAt: null,
-      },
-      meta: { timestamp: "2026-10-15T00:00:00Z", requestId: "r-init" },
-    });
-
-    // 首次保存触发 409
-    const saveSpy = vi.spyOn(api, "savePrivateNote").mockRejectedValueOnce(
-      new YuejianApiError({
-        code: "VERSION_CONFLICT",
-        status: 409,
-        retryable: false,
-        requestId: "r-409-1",
-        message: "版本冲突",
-      }),
-    );
-
-    const setupFn = NoteEditor.setup as (p: typeof dummyProps, ctx: any) => () => VNode;
-    const render = setupFn(dummyProps, dummyContext);
-
-    await vi.waitFor(() => {
-      const vnode = render();
-      expect(vnode.type).toBe("section");
-    });
-
-    // 点击保存触发 409
-    let vnode = render();
-    let children = vnode.children as VNode[];
-    let actionsDiv = children.find(
+    const actionsDiv = (render().children as VNode[]).find(
       (c) => typeof c === "object" && c?.props?.class === "yuejian-feature__actions",
     );
-    let saveButton = (actionsDiv?.children as VNode[]).find(
-      (b) => typeof b === "object" && b?.type === "button" && (b.children as string) === "保存",
+    const exportButton = (actionsDiv?.children as VNode[]).find(
+      (b) => typeof b === "object" && b?.type === "button" && (b.children as string) === "导出 HTML",
     );
-    await saveButton?.props?.onClick();
+    expect(exportButton).toBeDefined();
 
-    // 此时进入冲突态
-    vnode = render();
-    children = vnode.children as VNode[];
-    const conflictNotice = children.find(
-      (c) => typeof c === "object" && c?.props?.class?.includes("is-conflict"),
-    );
-    expect(conflictNotice).toBeDefined();
+    // 点击导出
+    await exportButton?.props?.onClick();
 
-    // 验证初始加载消耗了 1 次 getPrivateNote，保存消耗了 1 次
-    expect(getSpy).toHaveBeenCalledTimes(1);
-    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(exportSpy).toHaveBeenCalledWith("entry-book-100", dummyOwner, expect.anything());
 
-    // 模拟用户点击「保留我的输入并覆盖服务端」
-    // 服务端返回了最新 revision=2
-    getSpy.mockResolvedValueOnce({
+    const updated = render();
+    expect(JSON.stringify(updated)).toContain("已导出 HTML 文件。");
+  });
+
+  it("未创建笔记（exists=false）时：展示暂无笔记提示，提供 Console 链接，禁用导出按钮", async () => {
+    vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
       data: {
-        entryId: "entry-book-100",
-        exists: true,
-        title: "他人修改的标题",
-        markdown: "他人修改的内容",
-        revision: "2",
-        updatedAt: null,
+        entryId: "entry-book-empty",
+        exists: false,
+        title: "",
+        bodyHtml: "",
+        markdown: "",
+        revision: null,
       },
-      meta: { timestamp: "2026-10-15T00:00:00Z", requestId: "r-latest" },
+      meta: { timestamp: "2026-10-15T00:00:00Z", requestId: "r-empty" },
     });
 
-    // 第二次保存依然发生 409（例如又有人抢先写入）
-    saveSpy.mockRejectedValueOnce(
-      new YuejianApiError({
-        code: "VERSION_CONFLICT",
-        status: 409,
-        retryable: false,
-        requestId: "r-409-2",
-        message: "再次发生冲突",
-      }),
+    const setupFn = NoteEditor.setup as (p: typeof dummyProps, ctx: any) => () => VNode;
+    const render = setupFn({ ...dummyProps, entryId: "entry-book-empty" }, dummyContext);
+    await vi.waitFor(() => expect(render().type).toBe("section"));
+
+    const serialized = JSON.stringify(render());
+    expect(serialized).toContain("当前书籍尚未创建私人笔记。如需记录，请前往 Console 编辑。");
+    expect(serialized).toContain("尚未创建笔记");
+
+    const actionsDiv = (render().children as VNode[]).find(
+      (c) => typeof c === "object" && c?.props?.class === "yuejian-feature__actions",
     );
-
-    const noticeActions = (conflictNotice?.children as VNode[])[2];
-    const overwriteButton = (noticeActions.children as VNode[])[1];
-    expect(overwriteButton.children).toContain("保留我的输入并覆盖服务端");
-
-    // 点击覆盖
-    await overwriteButton.props?.onClick();
-
-    // 验证：覆盖过程严格执行了且仅执行了一次 GET 最新版本 + 一次 PUT
-    expect(getSpy).toHaveBeenCalledTimes(2); // 1(初始) + 1(覆盖读取)
-    expect(saveSpy).toHaveBeenCalledTimes(2); // 1(首次保存) + 1(覆盖保存)
-
-    // 验证再次渲染依然为 conflict 态，绝不会抛异常或陷入静默空白
-    vnode = render();
-    children = vnode.children as VNode[];
-    const renewedConflict = children.find(
-      (c) => typeof c === "object" && c?.props?.class?.includes("is-conflict"),
+    const exportButton = (actionsDiv?.children as VNode[]).find(
+      (b) => typeof b === "object" && b?.type === "button" && (b.children as string) === "导出 HTML",
     );
-    expect(renewedConflict).toBeDefined();
-    expect(renewedConflict?.props?.role).toBe("alert");
+    expect(exportButton?.props?.disabled).toBe(true);
   });
 
   it("renderOwnerOnly 占位渲染", () => {
