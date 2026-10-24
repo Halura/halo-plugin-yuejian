@@ -197,8 +197,36 @@ class BackupServiceTest {
         assertThat(note("e-1").getSpec().getBodyFormat())
             .describedAs("缺失的 bodyFormat 按 HTML 补")
             .isEqualTo(YuejianPrivateNote.BODY_FORMAT_HTML);
-        // markdown 原样保留：迁移（F05-4）才会清空它
-        assertThat(note("e-1").getSpec().getMarkdown()).isEqualTo("正文");
+    }
+
+    @Test
+    @DisplayName("旧 v1 备份包导入：从原始 JSON 读 markdown 键并走迁移转 HTML，正文不丢")
+    void restoreMigratesLegacyV1PackageWithMarkdown() {
+        seedState();
+        seedEntry("e-1", "书");
+        seedNote("e-1", "旧标题", "临时正文", NOTE_TIME);
+        BackupPackage pkg = service.export().block();
+
+        // 模拟旧 v1 备份包：spec 只有 markdown 键，无 bodyHtml
+        com.fasterxml.jackson.databind.node.ObjectNode spec =
+            (com.fasterxml.jackson.databind.node.ObjectNode) pkg.getData().getPrivateNote().get(0).getSpec();
+        spec.remove("bodyHtml");
+        spec.remove("bodyFormat");
+        spec.remove("legacyMarkdown");
+        spec.remove("legacyMarkdownMigratedAt");
+        spec.put("markdown", "# 旧标题\n\n正文");
+        service.seal(pkg);
+
+        store.clear();
+        gate.open();
+
+        service.restore(pkg).block();
+
+        YuejianPrivateNote.YuejianPrivateNoteSpec imported = note("e-1").getSpec();
+        assertThat(imported.getBodyHtml()).contains("<h1>旧标题</h1>", "<p>正文</p>");
+        assertThat(imported.getBodyFormat()).isEqualTo(YuejianPrivateNote.BODY_FORMAT_HTML);
+        assertThat(imported.getLegacyMarkdown()).isEqualTo("# 旧标题\n\n正文");
+        assertThat(imported.getLegacyMarkdownMigratedAt()).isNotNull();
     }
 
     @Test
@@ -229,7 +257,7 @@ class BackupServiceTest {
         assertThat(report.getSchemaVersionAfter()).isEqualTo(1);
         assertThat(state().getSpec().getMigrationState()).isEqualTo(YuejianState.MIGRATION_COMPLETED);
         // 正文逐字一致
-        assertThat(note("e-1").getSpec().getMarkdown()).isEqualTo("正文");
+        assertThat(note("e-1").getSpec().getBodyHtml()).isEqualTo("正文");
         assertThat(note("e-1").getSpec().getUpdatedAt()).isEqualTo(NOTE_TIME);
     }
 
@@ -266,7 +294,7 @@ class BackupServiceTest {
         RestoreReport report = service.restore(pkg).block();
 
         assertThat(note("e-1").getSpec().getTitle()).isEqualTo("本地标题");
-        assertThat(note("e-1").getSpec().getMarkdown()).isEqualTo("本地正文");
+        assertThat(note("e-1").getSpec().getBodyHtml()).isEqualTo("本地正文");
         RestoreReport.ModelCount notes = modelCount(report, "privateNote");
         assertThat(notes.keptLocal()).isEqualTo(1);
         assertThat(notes.created()).isZero();
@@ -290,7 +318,7 @@ class BackupServiceTest {
 
         RestoreReport report = service.restore(pkg).block();
 
-        assertThat(note("e-1").getSpec().getMarkdown()).isEqualTo("本地正文");
+        assertThat(note("e-1").getSpec().getBodyHtml()).isEqualTo("本地正文");
         assertThat(report.getNoteConflicts()).singleElement().satisfies(conflict ->
             assertThat(conflict.reason())
                 .isEqualTo(RestoreReport.NoteConflict.LOCAL_NEWER_OR_SAME));
@@ -580,7 +608,7 @@ class BackupServiceTest {
         put(entry);
     }
 
-    private void seedNote(String entryId, String title, String markdown, Instant updatedAt) {
+    private void seedNote(String entryId, String title, String bodyHtml, Instant updatedAt) {
         YuejianPrivateNote note = new YuejianPrivateNote();
         note.setMetadata(metadata(entryId));
         YuejianPrivateNote.YuejianPrivateNoteSpec spec =
@@ -588,7 +616,8 @@ class BackupServiceTest {
         spec.setEntryId(entryId);
         spec.setOwnerUsername(OWNER);
         spec.setTitle(title);
-        spec.setMarkdown(markdown);
+        spec.setBodyHtml(bodyHtml);
+        spec.setBodyFormat(YuejianPrivateNote.BODY_FORMAT_HTML);
         spec.setUpdatedAt(updatedAt);
         note.setSpec(spec);
         put(note);

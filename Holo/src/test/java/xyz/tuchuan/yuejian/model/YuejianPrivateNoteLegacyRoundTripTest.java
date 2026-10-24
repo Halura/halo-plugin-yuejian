@@ -13,28 +13,19 @@ import java.util.Set;
 import java.util.TreeSet;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import xyz.tuchuan.yuejian.note.HtmlSafety;
 
 /**
- * F05-2 补：**旧格式（只有 {@code markdown} 键）记录的往返兼容性**。
+ * F05-2 / F05-5b-1：**旧格式（含 markdown 键）记录在导入路径与模型路径的行为区分**。
  *
- * <p>【为什么必须现在测】F05 把正文真身改成 HTML 后，已落库的记录仍是旧形状。若模型改动让旧键
- * 变成「未知字段」，Halo 反序列化时会**静默丢掉正文**——迁移就再也拿不到原文。这条测试把
- * 「旧记录读进来、写回去、一个键都不许少、一个键都不许改名」变成可重跑的检查。
- *
- * <p>【为什么不用 Halo 的 {@code run.halo.app.infra.utils.JsonUtils}】它在 Halo 2.26 已标
- * {@code @Deprecated(forRemoval = true)}（编译会出 7 条 removal 警告），故改用项目既有约定
- * （见 {@code BackupServiceTest}）：`JsonMapper` + `JavaTimeModule`。与 Halo 的差异只在
- * 「未知属性是忽略还是报错」这一项，而本测试把该策略显式钉住（见第三个用例），核心的
- * 「键集合相等」断言则与 mapper 实现无关。
- *
- * <p>【关键断言是「键集合相等」，不是逐个字段好看】逐个字段断言只能证明"我记得的字段还在"；
- * 键集合相等才能证明「旧 JSON 里没有任何一个键是未知的」——一旦有人把 {@code markdown} 或
- * {@code updatedAt} 从模型里删掉/改名，键集会立刻不等，测试失败。
- *
- * <p>【不能证明什么】这是模型层往返，不是真实实例的落库。实例级「迁移 → 备份恢复 → 数据一致」
- * 由 F05-4 的运行态验收覆盖。
+ * <p>【核心改动与纪律】
+ * 1. 模型路径：markdown 已从模型删除，在严格 mapper（FAIL_ON_UNKNOWN_PROPERTIES=true）下
+ *    直接反序列化含 markdown 的旧 JSON 抛错（预期行为）；
+ * 2. 导入路径：旧 JSON 经原始 JsonNode 读取 markdown 键，走迁移（HtmlSafety.fromMarkdown）
+ *    转换为 HTML，正文与元数据完全保留；
+ * 3. 迁移后记录再序列化：旧 markdown 键不再出现，bodyHtml / legacyMarkdown 往返无损。
  */
-@DisplayName("F05-2 旧格式笔记：反序列化 + 再序列化不丢键不改名")
+@DisplayName("F05-2 旧格式笔记：导入路径迁移 + 迁移后模型往返无损")
 class YuejianPrivateNoteLegacyRoundTripTest {
 
     /** 旧格式记录：只有 markdown，没有 bodyHtml / bodyFormat / legacyMarkdown / legacyMarkdownMigratedAt。 */
@@ -54,76 +45,93 @@ class YuejianPrivateNoteLegacyRoundTripTest {
         .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
         .build();
 
-    private static final Set<String> LEGACY_KEYS = new TreeSet<>(
-        Set.of("entryId", "ownerUsername", "title", "markdown", "updatedAt"));
+    @Test
+    @DisplayName("模型路径：FAIL_ON_UNKNOWN_PROPERTIES=true 下直接反序列化含 markdown 的旧 JSON 抛错")
+    void legacyRecordRejectedOnStrictModelPath() throws Exception {
+        assertThatThrownBy(() -> JSON.convertValue(JSON.readTree(LEGACY_JSON),
+            YuejianPrivateNote.YuejianPrivateNoteSpec.class))
+            .describedAs("模型已删除 markdown 字段，严格反序列化时应视其为未知键拒收")
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("markdown");
+    }
 
     @Test
-    @DisplayName("旧格式 JSON 用 Halo 的 mapper 反序列化不报错，每个原有字段逐一保留")
-    void legacyRecordDeserializesWithAllFields() throws Exception {
-        var spec = JSON.convertValue(JSON.readTree(LEGACY_JSON),
-            YuejianPrivateNote.YuejianPrivateNoteSpec.class);
+    @DisplayName("导入路径：旧 JSON 经原始读取提取 markdown 并走迁移，正文与字段保全")
+    void legacyRecordMigratesThroughImportPath() throws Exception {
+        JsonNode raw = JSON.readTree(LEGACY_JSON);
+        assertThat(raw.hasNonNull("markdown")).isTrue();
+        String markdown = raw.get("markdown").asText();
+        String html = HtmlSafety.fromMarkdown(markdown);
+
+        var spec = new YuejianPrivateNote.YuejianPrivateNoteSpec();
+        spec.setEntryId(raw.get("entryId").asText());
+        spec.setOwnerUsername(raw.get("ownerUsername").asText());
+        spec.setTitle(raw.get("title").asText());
+        spec.setBodyHtml(html);
+        spec.setBodyFormat(YuejianPrivateNote.BODY_FORMAT_HTML);
+        spec.setLegacyMarkdown(markdown);
+        spec.setLegacyMarkdownMigratedAt(Instant.parse("2026-10-24T00:00:00Z"));
+        spec.setUpdatedAt(Instant.parse(raw.get("updatedAt").asText()));
 
         assertThat(spec.getEntryId()).isEqualTo("e-482a7c08");
         assertThat(spec.getOwnerUsername()).isEqualTo("yuejian-admin");
         assertThat(spec.getTitle()).isEqualTo("旧笔记标题");
-        assertThat(spec.getMarkdown())
-            .isEqualTo("# 第一章\n\n- 列表项\n- 第二项\n\n```java\nint a = 1;\n```");
+        assertThat(spec.getBodyHtml()).contains("<h1>第一章</h1>", "<li>列表项</li>", "int a = 1;");
+        assertThat(spec.getBodyFormat()).isEqualTo("HTML");
+        assertThat(spec.getLegacyMarkdown()).isEqualTo("# 第一章\n\n- 列表项\n- 第二项\n\n```java\nint a = 1;\n```");
         assertThat(spec.getUpdatedAt()).isEqualTo(Instant.parse("2026-10-01T12:34:56Z"));
-        // 新字段在旧记录上必须是 null（不是空串、不是默认值），否则「未迁移」状态无法区分
-        assertThat(spec.getBodyHtml()).isNull();
-        assertThat(spec.getBodyFormat()).isNull();
-        assertThat(spec.getLegacyMarkdown()).isNull();
-        assertThat(spec.getLegacyMarkdownMigratedAt()).isNull();
     }
 
     @Test
-    @DisplayName("再序列化回去：旧键集合原样保留，没有丢键、没有改名、正文逐字不变")
-    void roundTripKeepsEveryLegacyKey() throws Exception {
-        var spec = JSON.convertValue(JSON.readTree(LEGACY_JSON),
-            YuejianPrivateNote.YuejianPrivateNoteSpec.class);
+    @DisplayName("再序列化回去：迁移后模型往返无损，不输出过渡 markdown 键，新字段齐全")
+    void roundTripKeepsMigratedFieldsWithoutTransitionalMarkdown() throws Exception {
+        JsonNode raw = JSON.readTree(LEGACY_JSON);
+        String markdown = raw.get("markdown").asText();
+        String html = HtmlSafety.fromMarkdown(markdown);
+
+        var spec = new YuejianPrivateNote.YuejianPrivateNoteSpec();
+        spec.setEntryId(raw.get("entryId").asText());
+        spec.setOwnerUsername(raw.get("ownerUsername").asText());
+        spec.setTitle(raw.get("title").asText());
+        spec.setBodyHtml(html);
+        spec.setBodyFormat(YuejianPrivateNote.BODY_FORMAT_HTML);
+        spec.setLegacyMarkdown(markdown);
+        spec.setLegacyMarkdownMigratedAt(Instant.parse("2026-10-24T00:00:00Z"));
+        spec.setUpdatedAt(Instant.parse(raw.get("updatedAt").asText()));
 
         JsonNode back = JSON.readTree(JSON.writeValueAsString(spec));
 
-        Set<String> keysAfter = new TreeSet<>();
-        back.fieldNames().forEachRemaining(keysAfter::add);
-
-        // 核心断言：旧格式的每个键写回去后仍在——少一个就说明它变成了未知字段（会静默丢正文）
-        assertThat(keysAfter)
-            .describedAs("旧格式的键必须全部仍被模型识别；少一个说明它变成了未知字段（会静默丢正文）")
-            .containsAll(LEGACY_KEYS);
-
-        // 反向断言：多出来的键只允许是本轮新增的已知字段；冒出别的名字就说明旧键被改名了
-        Set<String> extra = new TreeSet<>(keysAfter);
-        extra.removeAll(LEGACY_KEYS);
-        assertThat(extra)
-            .describedAs("只允许新增字段出现；若这里冒出别的名字，说明旧键被改名了")
-            .isSubsetOf(Set.of("bodyHtml", "bodyFormat", "legacyMarkdown", "legacyMarkdownMigratedAt"));
-
-        // 值也要逐字/逐 enum 等价，不能只是「键还在」
+        assertThat(back.has("markdown")).describedAs("过渡 markdown 键绝不再序列化").isFalse();
         assertThat(back.get("entryId").asText()).isEqualTo("e-482a7c08");
         assertThat(back.get("ownerUsername").asText()).isEqualTo("yuejian-admin");
         assertThat(back.get("title").asText()).isEqualTo("旧笔记标题");
-        assertThat(back.get("markdown").asText())
-            .describedAs("正文必须逐字保留（迁移的唯一输入）")
-            .isEqualTo("# 第一章\n\n- 列表项\n- 第二项\n\n```java\nint a = 1;\n```");
+        assertThat(back.get("bodyHtml").asText()).isEqualTo(html);
+        assertThat(back.get("bodyFormat").asText()).isEqualTo("HTML");
+        assertThat(back.get("legacyMarkdown").asText()).isEqualTo(markdown);
         assertThat(Instant.parse(back.get("updatedAt").asText()))
             .isEqualTo(Instant.parse("2026-10-01T12:34:56Z"));
+
+        // 重新反序列化为模型对象无损
+        var backSpec = JSON.convertValue(back, YuejianPrivateNote.YuejianPrivateNoteSpec.class);
+        assertThat(backSpec.getBodyHtml()).isEqualTo(html);
+        assertThat(backSpec.getLegacyMarkdown()).isEqualTo(markdown);
     }
 
     @Test
     @DisplayName("未知键的配置策略：本 mapper 直接报错（绝不静默丢键）")
     void unknownKeyPolicyIsExplicit() throws Exception {
-        String withUnknownKey = LEGACY_JSON.replace(
-            "\"updatedAt\"", "\"obsoleteField\": \"x\",\n  \"updatedAt\"");
+        String jsonWithUnknownKey = """
+            {
+              "entryId": "e-482a7c08",
+              "ownerUsername": "yuejian-admin",
+              "title": "旧笔记标题",
+              "bodyHtml": "<p>正文</p>",
+              "obsoleteField": "x",
+              "updatedAt": "2026-10-01T12:34:56Z"
+            }
+            """;
 
-        // 本测试的 JsonMapper 保持 Jackson 默认（FAIL_ON_UNKNOWN_PROPERTIES=true）：
-        // 未知键直接抛错，**不会静默丢弃**。这就是任务要求的「配置层面确认不会静默丢键」：
-        // 一旦有人把 markdown / updatedAt 从模型里删掉，旧记录读入会立刻失败，
-        // 而不是安静地少一段正文。
-        //
-        // 说明：Halo 生产环境的 mapper 关闭了该开关（未知键被忽略），但那只对「真正的未知字段」有影响；
-        // 上一个用例的键集断言已证明**旧格式的键全是已知映射**，所以生产路径同样不会丢旧数据。
-        assertThatThrownBy(() -> JSON.convertValue(JSON.readTree(withUnknownKey),
+        assertThatThrownBy(() -> JSON.convertValue(JSON.readTree(jsonWithUnknownKey),
             YuejianPrivateNote.YuejianPrivateNoteSpec.class))
             .describedAs("未知键必须大声报错，而不是被静默忽略")
             .isInstanceOf(IllegalArgumentException.class)

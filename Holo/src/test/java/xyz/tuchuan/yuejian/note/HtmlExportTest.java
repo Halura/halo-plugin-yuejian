@@ -63,7 +63,7 @@ class HtmlExportTest {
     @DisplayName("未迁移记录（只有 markdown）回退现场渲染，导出不会空白")
     void fallsBackToLegacyMarkdown() {
         YuejianPrivateNote legacy = note("标题", null, null, Instant.now());
-        legacy.getSpec().setMarkdown("# 旧标题\n\n- 项");
+        legacy.getSpec().setLegacyMarkdown("# 旧标题\n\n- 项");
         var file = HtmlExport.format(legacy, entry("书", "人"));
 
         assertThat(file.content()).contains("<h1>旧标题</h1>", "<li>项</li>");

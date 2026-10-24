@@ -67,39 +67,10 @@ public class NoteRepository {
     }
 
     /**
-     * 创建或更新私人笔记（服务端写 ownerUsername/updatedAt）。
+     * 保存 HTML 正文（唯一写入口）。
      *
-     * @param expectedRevision null 表示要求创建；非 null 必须与当前版本一致
-     */
-    public Mono<YuejianPrivateNote> put(String entryId, String ownerUsername, String title,
-        String markdown, String expectedRevision) {
-        Objects.requireNonNull(entryId, "entryId");
-        Objects.requireNonNull(ownerUsername, "ownerUsername");
-        validateBody(title, markdown);
-        // 写侧保护（T4）：存储层判定存活 / 不存在 / 墓碑。墓碑先 nudge 再短轮询，
-        // 总等待不超过 3 秒；仍不消失就明确报错（409 retryable），绝不把笔记写到墓碑上、也不丢用户输入。
-        return writer.upsert(YuejianPrivateNote.class, entryId,
-                existing -> saveExisting(existing, ownerUsername, title, markdown,
-                    expectedRevision),
-                () -> {
-                    if (expectedRevision != null && !expectedRevision.isBlank()) {
-                        throw YuejianApiException.versionConflict("笔记不存在，不能按版本更新");
-                    }
-                    return newNoteWithBody(entryId, ownerUsername, title, markdown);
-                },
-                TombstoneAwareWriter.Policy.NOTE_SAVE)
-            .flatMap(result -> unwrap(entryId, result));
-    }
-
-    /**
-     * 保存 HTML 正文（F05-3 起可用的写入口，F05-5 由端点接线）。
-     *
-     * <p>与 {@link #put} 的差别只有正文形态：这里收 {@code bodyHtml}，**先过
-     * {@link HtmlSafety#sanitize} 再落库**，并写入 {@code bodyFormat=HTML}；
-     * 版本冲突、墓碑（409 retryable）、归属校验与超时口径全部与 {@code put} 共享同一套实现。
-     *
-     * <p>为什么不在这里动 {@code markdown}：迁移前的老记录仍以 {@code markdown} 为源，
-     * 清空与改名由 F05-4 的迁移统一处理（CCP-F05-01 约束 a）。
+     * <p>收 {@code bodyHtml}，**先过 {@link HtmlSafety#sanitize} 再落库**，
+     * 并写入 {@code bodyFormat=HTML}；版本冲突、墓碑（409 retryable）、归属校验与超时口径均在此统一处理。
      */
     public Mono<YuejianPrivateNote> putHtml(String entryId, String ownerUsername, String title,
         String bodyHtml, String expectedRevision) {
@@ -162,21 +133,6 @@ public class NoteRepository {
             });
     }
 
-    /** 存活对象上的写入：归属校验 + 版本校验 + 写正文（原行为不变）。 */
-    private Mono<YuejianPrivateNote> saveExisting(YuejianPrivateNote existing, String ownerUsername,
-        String title, String markdown, String expectedRevision) {
-        Mono<Void> guard = requireUpdatable(existing, ownerUsername, expectedRevision);
-        if (guard != null) {
-            return guard.then(Mono.empty());
-        }
-        YuejianPrivateNote.YuejianPrivateNoteSpec spec = existing.getSpec();
-        spec.setTitle(title);
-        spec.setMarkdown(markdown);
-        spec.setUpdatedAt(Instant.now());
-        return client.update(existing).onErrorMap(Retries::isConflict,
-            error -> YuejianApiException.versionConflict("笔记已被其他请求更新，请重新读取"));
-    }
-
     private void validateTitle(String title) {
         if (title != null) {
             Validations.require(title.codePointCount(0, title.length()) <= YuejianConstants.NOTE_TITLE_MAX,
@@ -199,19 +155,6 @@ public class NoteRepository {
             throw new YuejianApiException(ApiErrorCode.CONTENT_TOO_LARGE,
                 "笔记正文超过上限 " + YuejianConstants.NOTE_HTML_MAX_BYTES
                     + " 字节，请精简后重试");
-        }
-    }
-
-    private void validateBody(String title, String markdown) {
-        validateTitle(title);
-        Validations.require(markdown != null, "markdown 不能为空");
-        // F05-1：超限按 §5.5 返回 413 CONTENT_TOO_LARGE（"展示上限，不丢弃输入"），
-        // 不是 400 VALIDATION_FAILED——400 会让前端把"内容太长"当格式错误。
-        if (markdown.getBytes(StandardCharsets.UTF_8).length
-            > YuejianConstants.NOTE_MARKDOWN_MAX_BYTES) {
-            throw new YuejianApiException(ApiErrorCode.CONTENT_TOO_LARGE,
-                "笔记正文超过上限 " + YuejianConstants.NOTE_MARKDOWN_MAX_BYTES
-                    + " 字节，请精简后重试或导出草稿");
         }
     }
 
@@ -239,15 +182,6 @@ public class NoteRepository {
         note.getSpec().setTitle(title);
         note.getSpec().setBodyHtml(bodyHtml);
         note.getSpec().setBodyFormat(YuejianPrivateNote.BODY_FORMAT_HTML);
-        note.getSpec().setUpdatedAt(Instant.now());
-        return note;
-    }
-
-    private YuejianPrivateNote newNoteWithBody(String entryId, String ownerUsername, String title,
-        String markdown) {
-        YuejianPrivateNote note = newNote(entryId, ownerUsername);
-        note.getSpec().setTitle(title);
-        note.getSpec().setMarkdown(markdown);
         note.getSpec().setUpdatedAt(Instant.now());
         return note;
     }

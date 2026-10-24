@@ -64,13 +64,11 @@ class NoteRepositoryHtmlTest {
             .contains("<h1>标题</h1>", "正文", "https://example.com")
             .doesNotContain("<script", "onclick", "javascript:", "<img");
         assertThat(spec.getBodyFormat()).isEqualTo(YuejianPrivateNote.BODY_FORMAT_HTML);
-        // markdown 不被写入：迁移前源字段保持 null，清空/改名由 F05-4 处理
-        assertThat(spec.getMarkdown()).isNull();
     }
 
     @Test
-    @DisplayName("更新：只改 bodyHtml/时间，不动 markdown（迁移前源字段）")
-    void updateSanitizesAndKeepsMarkdown() {
+    @DisplayName("更新：净化正文并更新标题与时间")
+    void updateSanitizesHtmlAndUpdatesTimestamp() {
         YuejianPrivateNote existing = new YuejianPrivateNote();
         Metadata metadata = new Metadata();
         metadata.setName(ENTRY_ID);
@@ -79,7 +77,6 @@ class NoteRepositoryHtmlTest {
         YuejianPrivateNote.YuejianPrivateNoteSpec spec = new YuejianPrivateNote.YuejianPrivateNoteSpec();
         spec.setEntryId(ENTRY_ID);
         spec.setOwnerUsername("owner");
-        spec.setMarkdown("旧 Markdown 原文");
         existing.setSpec(spec);
         when(client.fetch(eq(YuejianPrivateNote.class), anyString())).thenReturn(Mono.just(existing));
         when(client.update(any())).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
@@ -88,11 +85,10 @@ class NoteRepositoryHtmlTest {
 
         ArgumentCaptor<YuejianPrivateNote> captor = ArgumentCaptor.forClass(YuejianPrivateNote.class);
         org.mockito.Mockito.verify(client).update(captor.capture());
+        assertThat(captor.getValue().getSpec().getTitle()).isEqualTo("新标题");
         assertThat(captor.getValue().getSpec().getBodyHtml())
             .isEqualTo("<p>新正文</p>").doesNotContain("<script");
-        assertThat(captor.getValue().getSpec().getMarkdown())
-            .describedAs("F05-4 迁移前，markdown 源字段不能被 HTML 保存路径清掉")
-            .isEqualTo("旧 Markdown 原文");
+        assertThat(captor.getValue().getSpec().getUpdatedAt()).isNotNull();
     }
 
     @Test

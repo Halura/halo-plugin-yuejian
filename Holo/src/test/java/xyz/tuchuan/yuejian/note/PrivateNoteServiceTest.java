@@ -145,7 +145,6 @@ class PrivateNoteServiceTest {
 
         assertThat(detail).isNotNull();
         verify(notes).putHtml(ENTRY_ID, "owner", "标题", "<script>alert(1)</script>", null);
-        verify(notes, never()).put(anyString(), anyString(), anyString(), anyString(), any());
     }
 
     @Test

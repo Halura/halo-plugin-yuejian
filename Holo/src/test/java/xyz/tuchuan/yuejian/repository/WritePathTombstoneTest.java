@@ -67,7 +67,7 @@ class WritePathTombstoneTest {
         var repository = new NoteRepository(client, new TombstoneAwareWriter(client));
 
         long started = System.nanoTime();
-        assertThatThrownBy(() -> repository.put("e-1", "yuejian-admin", "标题", "正文", "v1").block())
+        assertThatThrownBy(() -> repository.putHtml("e-1", "yuejian-admin", "标题", "<p>正文</p>", "v1").block())
             .isInstanceOf(YuejianApiException.class)
             .satisfies(error -> {
                 var api = (YuejianApiException) error;

@@ -1,25 +1,27 @@
 package xyz.tuchuan.yuejian.model;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.time.Instant;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import xyz.tuchuan.yuejian.YuejianConstants;
+import xyz.tuchuan.yuejian.note.HtmlSafety;
 
 /**
- * F05-2：私人笔记模型新增 HTML 字段后的**落库兼容性**。
+ * F05-2 / F05-5b-1：私人笔记模型删除过渡 markdown 字段后的**落库与序列化表现**。
  *
- * <p>【为什么需要】已落库的记录 JSON 里只有 {@code markdown}，没有 {@code bodyHtml}。
- * 如果新模型读旧记录会崩、或把旧内容读丢，F05-4 的迁移就没有输入。这里用 Jackson 直接
- * 反序列化两种形状，把「旧记录可读」「新字段可落」「两个键过渡期共存」变成可重跑的检查。
- *
- * <p>【不能证明什么】这不是 Halo 的 {@code JSONExtensionConverter} 本体——
- * 真实实例上的读写仍要由 F05-4 的运行态验收覆盖（迁移 → 备份恢复 → 数据一致）。
+ * <p>【核心断言】
+ * 1. 严格模型路径：由于 markdown 字段已从模型删除，默认 FAIL_ON_UNKNOWN_PROPERTIES=true 的 mapper
+ *    直接反序列化含 markdown 的旧 JSON 会报错（未知属性）；
+ * 2. 原始读取路径：从原始 JsonNode 可直接读取 markdown 键并由 HtmlSafety.fromMarkdown 迁移为 HTML；
+ * 3. 迁移后模型仅序列化 bodyHtml/bodyFormat/legacyMarkdown，不再输出过渡 markdown 键。
  */
 @DisplayName("F05-2 私人笔记模型：HTML 字段的落库兼容性")
 class YuejianPrivateNoteJsonTest {
@@ -29,8 +31,8 @@ class YuejianPrivateNoteJsonTest {
         .build();
 
     @Test
-    @DisplayName("旧记录（只有 markdown，无 bodyHtml）可反序列化，不崩也不丢内容")
-    void legacyRecordWithoutHtmlStillReadable() throws Exception {
+    @DisplayName("旧记录（含 markdown）在模型路径拒收，在原始 JSON 导入路径可直接读出并迁移")
+    void legacyRecordWithoutHtmlReadableViaRawJson() throws Exception {
         String legacy = """
             {
               "entryId": "e-legacy",
@@ -41,13 +43,18 @@ class YuejianPrivateNoteJsonTest {
             }
             """;
 
-        var spec = JSON.readValue(legacy, YuejianPrivateNote.YuejianPrivateNoteSpec.class);
+        // 模型路径：FAIL_ON_UNKNOWN_PROPERTIES=true 下拒收 markdown
+        assertThatThrownBy(() -> JSON.readValue(legacy, YuejianPrivateNote.YuejianPrivateNoteSpec.class))
+            .isInstanceOf(UnrecognizedPropertyException.class)
+            .hasMessageContaining("markdown");
 
-        assertThat(spec.getMarkdown()).isEqualTo("# 标题\n\n正文");
-        assertThat(spec.getBodyHtml()).isNull();
-        assertThat(spec.getBodyFormat()).isNull();
-        assertThat(spec.getLegacyMarkdown()).isNull();
-        assertThat(spec.getLegacyMarkdownMigratedAt()).isNull();
+        // 原始 JSON 导入路径：能读出 markdown 并走迁移
+        JsonNode raw = JSON.readTree(legacy);
+        assertThat(raw.hasNonNull("markdown")).isTrue();
+        String markdown = raw.get("markdown").asText();
+        assertThat(markdown).isEqualTo("# 标题\n\n正文");
+        String html = HtmlSafety.fromMarkdown(markdown);
+        assertThat(html).contains("<h1>标题</h1>", "<p>正文</p>");
     }
 
     @Test
@@ -75,13 +82,12 @@ class YuejianPrivateNoteJsonTest {
     }
 
     @Test
-    @DisplayName("过渡期序列化：markdown 与 legacyMarkdown 两个键同时存在，bodyFormat 写 HTML")
-    void transitionKeepsBothKeys() throws Exception {
+    @DisplayName("序列化：仅输出 bodyHtml 与 legacyMarkdown，过渡 markdown 键已从模型删除")
+    void serializationOmitsTransitionalMarkdownKey() throws Exception {
         var spec = new YuejianPrivateNote.YuejianPrivateNoteSpec();
         spec.setEntryId("e-1");
         spec.setOwnerUsername("owner");
         spec.setTitle("标题");
-        spec.setMarkdown("旧正文");                      // 过渡期源字段（F05-4 迁移后清空）
         spec.setBodyHtml("<p>新正文</p>");
         spec.setBodyFormat(YuejianPrivateNote.BODY_FORMAT_HTML);
         spec.setLegacyMarkdown("旧正文");                // Q1 的只读回滚字段
@@ -90,8 +96,7 @@ class YuejianPrivateNoteJsonTest {
 
         JsonNode node = JSON.readTree(JSON.writeValueAsString(spec));
 
-        assertThat(node.has("markdown")).describedAs("F05-4 迁移的输入键必须还在").isTrue();
-        assertThat(node.get("markdown").asText()).isEqualTo("旧正文");
+        assertThat(node.has("markdown")).describedAs("过渡 markdown 键已从模型中删除").isFalse();
         assertThat(node.get("legacyMarkdown").asText()).isEqualTo("旧正文");
         assertThat(node.get("bodyHtml").asText()).isEqualTo("<p>新正文</p>");
         assertThat(node.get("bodyFormat").asText()).isEqualTo("HTML");
@@ -108,7 +113,7 @@ class YuejianPrivateNoteJsonTest {
     }
 
     @Test
-    @DisplayName("空 HTML 与空 Markdown 都不触发「非空」假设（由调用方决定是否必填）")
+    @DisplayName("空 HTML 与空 legacyMarkdown 都不触发「非空」假设（由调用方决定是否必填）")
     void nullBodiesDoNotThrow() throws Exception {
         var spec = new YuejianPrivateNote.YuejianPrivateNoteSpec();
         spec.setEntryId("e-2");
@@ -117,6 +122,6 @@ class YuejianPrivateNoteJsonTest {
         var parsed = JSON.readValue(json, YuejianPrivateNote.YuejianPrivateNoteSpec.class);
 
         assertThat(parsed.getBodyHtml()).isNull();
-        assertThat(parsed.getMarkdown()).isNull();
+        assertThat(parsed.getLegacyMarkdown()).isNull();
     }
 }

@@ -49,17 +49,6 @@ public class YuejianPrivateNote extends AbstractExtension {
         private String title;
 
         /**
-         * 迁移前的 Markdown 源（过渡字段，JSON 键保持 {@code markdown}）。
-         *
-         * <p>F05（DEC-030 / CCP-F05-01）把正文真身改为 HTML 后，本字段只用于两件事：
-         * 迁移时读取旧内容、回滚时取回原文。**F05-4 迁移会把内容搬到
-         * {@link #legacyMarkdown} 并清空本字段，F05-5 删除本字段**。
-         * 之所以不在本步直接换 JSON 键：已落库记录的键是 {@code markdown}，
-         * 先改键会让迁移读不到旧正文（数据丢失风险），换键必须与迁移同一 commit。
-         */
-        private String markdown;
-
-        /**
          * HTML 正文（**唯一真身**，Q1=C）。
          *
          * <p>由 Console 富文本编辑器产生，保存前必须过 HTML 白名单净化（F05-3）。
@@ -107,14 +96,6 @@ public class YuejianPrivateNote extends AbstractExtension {
 
         public void setTitle(String title) {
             this.title = title;
-        }
-
-        public String getMarkdown() {
-            return markdown;
-        }
-
-        public void setMarkdown(String markdown) {
-            this.markdown = markdown;
         }
 
         public String getBodyHtml() {

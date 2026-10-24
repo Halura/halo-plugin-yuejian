@@ -393,7 +393,7 @@ public class BackupService {
                 (entity, spec) -> {
                     YuejianPrivateNote.YuejianPrivateNoteSpec parsed =
                         toSpec(spec, YuejianPrivateNote.YuejianPrivateNoteSpec.class);
-                    sanitizeImportedNote(parsed);
+                    sanitizeImportedNote(parsed, spec);
                     entity.setSpec(parsed);
                 },
                 data.getPrivateNote(),
@@ -591,18 +591,34 @@ public class BackupService {
     // ------------------------------------------------------------------ 工具
 
     /**
-     * F05-3：备份包里的 HTML 正文**也必须**过同一白名单（三条路径同一入口）。
-     *
-     * <p>旧 v1 包只有 {@code markdown}、没有 {@code bodyHtml}，此时原样保留，交给 F05-4 迁移处理；
-     * 只有真的带 {@code bodyHtml} 才净化，并补 {@code bodyFormat}（缺失时按 HTML 记）。
+     * F05-3 / F05-5b-1：备份包里的 HTML 正文必须过白名单；
+     * 旧 v1 包只有 markdown 没有 bodyHtml 时，直接读原始 JSON 中的 markdown 键，
+     * 走迁移转 HTML + 净化 + 写 bodyHtml/legacyMarkdown，不得因模型无该字段而丢正文。
      */
-    private void sanitizeImportedNote(YuejianPrivateNote.YuejianPrivateNoteSpec spec) {
-        if (spec == null || spec.getBodyHtml() == null) {
+    private void sanitizeImportedNote(YuejianPrivateNote.YuejianPrivateNoteSpec spec, JsonNode rawSpec) {
+        if (spec == null) {
             return;
         }
-        spec.setBodyHtml(HtmlSafety.sanitize(spec.getBodyHtml()));
-        if (spec.getBodyFormat() == null || spec.getBodyFormat().isBlank()) {
-            spec.setBodyFormat(YuejianPrivateNote.BODY_FORMAT_HTML);
+        if (spec.getBodyHtml() != null && !spec.getBodyHtml().isBlank()) {
+            spec.setBodyHtml(HtmlSafety.sanitize(spec.getBodyHtml()));
+            if (spec.getBodyFormat() == null || spec.getBodyFormat().isBlank()) {
+                spec.setBodyFormat(YuejianPrivateNote.BODY_FORMAT_HTML);
+            }
+            if (spec.getLegacyMarkdown() == null && rawSpec != null && rawSpec.hasNonNull("markdown")) {
+                spec.setLegacyMarkdown(rawSpec.get("markdown").asText());
+                if (spec.getLegacyMarkdownMigratedAt() == null) {
+                    spec.setLegacyMarkdownMigratedAt(Instant.now());
+                }
+            }
+        } else if (rawSpec != null && rawSpec.hasNonNull("markdown")) {
+            String markdown = rawSpec.get("markdown").asText();
+            if (!markdown.isBlank()) {
+                String html = HtmlSafety.fromMarkdown(markdown);
+                spec.setBodyHtml(html);
+                spec.setBodyFormat(YuejianPrivateNote.BODY_FORMAT_HTML);
+                spec.setLegacyMarkdown(markdown);
+                spec.setLegacyMarkdownMigratedAt(Instant.now());
+            }
         }
     }
 

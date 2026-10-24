@@ -4,13 +4,16 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.data.domain.Sort;
 import reactor.core.publisher.Mono;
+import run.halo.app.extension.GroupVersionKind;
 import run.halo.app.extension.ListOptions;
 import run.halo.app.extension.ReactiveExtensionClient;
+import run.halo.app.extension.Unstructured;
 import xyz.tuchuan.yuejian.YuejianConstants;
 import xyz.tuchuan.yuejian.model.YuejianPrivateNote;
 import xyz.tuchuan.yuejian.note.HtmlSafety;
@@ -113,51 +116,76 @@ public class NoteHtmlMigration {
             return Mono.just(new Step(Outcome.SKIPPED_ALREADY, nameOf(note),
                 byteLength(spec.getBodyHtml()), 0d));
         }
-        // 中断续做：上次已写完 HTML 但没清空 markdown → 只核对并清空，不重新渲染
-        if (notBlank(spec.getBodyHtml()) && notBlank(spec.getMarkdown())) {
-            return verifyThenClear(note, spec.getBodyHtml(), now);
-        }
-        String markdown = spec.getMarkdown();
-        if (!notBlank(markdown)) {
-            return Mono.just(new Step(Outcome.SKIPPED_EMPTY, nameOf(note), 0, 0d));
-        }
 
-        String html = HtmlSafety.fromMarkdown(markdown);
-        long htmlBytes = byteLength(html);
-        if (htmlBytes > YuejianConstants.NOTE_HTML_MAX_BYTES) {
-            // 不截断、不丢弃：保留原 markdown，交给人工处理
-            return Mono.just(new Step(Outcome.OVER_LIMIT, nameOf(note), htmlBytes, 0d));
-        }
+        GroupVersionKind gvk = GroupVersionKind.fromExtension(YuejianPrivateNote.class);
+        return client.fetch(gvk, nameOf(note))
+            .flatMap(unstructured -> {
+                Map<String, Object> data = unstructured.getData();
+                String markdown = Unstructured.getNestedValue(data, "spec", "markdown")
+                    .map(Object::toString)
+                    .orElse(null);
+                String bodyHtml = Unstructured.getNestedValue(data, "spec", "bodyHtml")
+                    .map(Object::toString)
+                    .orElse(null);
 
-        // 第一步：写 HTML 与 legacy，**不动 markdown**
-        spec.setBodyHtml(html);
-        spec.setBodyFormat(YuejianPrivateNote.BODY_FORMAT_HTML);
-        spec.setLegacyMarkdown(markdown);
-        spec.setLegacyMarkdownMigratedAt(now);
-        return client.update(note)
-            .then(verifyThenClear(note, html, now))
-            .map(step -> step.withHtml(htmlBytes, expansionRatio(markdown, htmlBytes)));
+                // 中断续做：上次已写完 HTML 但没清空 markdown → 只核对并清空，不重新渲染
+                if (notBlank(bodyHtml) && notBlank(markdown)) {
+                    return verifyThenClear(note, bodyHtml, now)
+                        .map(step -> step.withHtml(byteLength(bodyHtml), 0d));
+                }
+                if (!notBlank(markdown)) {
+                    return Mono.just(new Step(Outcome.SKIPPED_EMPTY, nameOf(note), 0, 0d));
+                }
+
+                String html = HtmlSafety.fromMarkdown(markdown);
+                long htmlBytes = byteLength(html);
+                if (htmlBytes > YuejianConstants.NOTE_HTML_MAX_BYTES) {
+                    // 不截断、不丢弃：保留原 markdown，交给人工处理
+                    return Mono.just(new Step(Outcome.OVER_LIMIT, nameOf(note), htmlBytes, 0d));
+                }
+
+                // 第一步：写 HTML 与 legacy，不动 markdown，核对通过才在第二步清空并盖迁移章
+                spec.setBodyHtml(html);
+                spec.setBodyFormat(YuejianPrivateNote.BODY_FORMAT_HTML);
+                spec.setLegacyMarkdown(markdown);
+                spec.setLegacyMarkdownMigratedAt(null);
+                return client.update(note)
+                    .then(verifyThenClear(note, html, now))
+                    .map(step -> step.withHtml(htmlBytes, expansionRatio(markdown, htmlBytes)));
+            })
+            .switchIfEmpty(Mono.just(new Step(Outcome.FAILED, nameOf(note),
+                "entryId=" + nameOf(note) + " reason=fetch_raw_empty", 0, 0d)));
     }
 
-    /** 第二步：读回核对（用户约束 a）——核对通过才清空 markdown。 */
+    /** 第二步：读回核对（用户约束 a）——核对通过才用 Unstructured 清空 markdown 并盖迁移章。 */
+    @SuppressWarnings("unchecked")
     private Mono<Step> verifyThenClear(YuejianPrivateNote note, String expectedHtml, Instant now) {
-        return client.fetch(YuejianPrivateNote.class, nameOf(note))
+        GroupVersionKind gvk = GroupVersionKind.fromExtension(YuejianPrivateNote.class);
+        return client.fetch(gvk, nameOf(note))
             .flatMap(reloaded -> {
-                YuejianPrivateNote.YuejianPrivateNoteSpec spec = reloaded.getSpec();
-                boolean htmlOk = spec != null && expectedHtml.equals(spec.getBodyHtml());
-                boolean legacyOk = spec != null && spec.getLegacyMarkdown() != null;
+                Map<String, Object> data = reloaded.getData();
+                String bodyHtml = Unstructured.getNestedValue(data, "spec", "bodyHtml")
+                    .map(Object::toString)
+                    .orElse(null);
+                Object legacyMarkdown = Unstructured.getNestedValue(data, "spec", "legacyMarkdown")
+                    .orElse(null);
+                boolean htmlOk = expectedHtml.equals(bodyHtml);
+                boolean legacyOk = legacyMarkdown != null;
                 if (!htmlOk || !legacyOk) {
                     // 核对失败：保持原样（markdown 未清空），记报告，不 throw（不中断整批）
                     log.warn("笔记 HTML 迁移读回核对失败，保持原样：entryId={} htmlOk={} legacyOk={}",
-                        nameOf(reloaded), htmlOk, legacyOk);
-                    return Mono.just(new Step(Outcome.FAILED, nameOf(reloaded),
-                        "entryId=" + nameOf(reloaded) + " reason=verify_mismatch", 0, 0d));
+                        nameOf(note), htmlOk, legacyOk);
+                    return Mono.just(new Step(Outcome.FAILED, nameOf(note),
+                        "entryId=" + nameOf(note) + " reason=verify_mismatch", 0, 0d));
                 }
-                spec.setMarkdown(null);
-                spec.setLegacyMarkdownMigratedAt(now);
-                long bytes = byteLength(spec.getBodyHtml());
+                Unstructured.getNestedMap(data, "spec")
+                    .ifPresent(specMap -> {
+                        ((Map<String, Object>) specMap).remove("markdown");
+                        ((Map<String, Object>) specMap).put("legacyMarkdownMigratedAt", now.toString());
+                    });
+                long bytes = byteLength(bodyHtml);
                 return client.update(reloaded)
-                    .thenReturn(new Step(Outcome.MIGRATED, nameOf(reloaded), bytes, 0d));
+                    .thenReturn(new Step(Outcome.MIGRATED, nameOf(note), bytes, 0d));
             })
             .switchIfEmpty(Mono.just(new Step(Outcome.FAILED, nameOf(note),
                 "entryId=" + nameOf(note) + " reason=vanished", 0, 0d)));

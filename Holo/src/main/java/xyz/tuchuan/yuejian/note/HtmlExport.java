@@ -85,7 +85,7 @@ public final class HtmlExport {
         if (html != null && !html.isBlank()) {
             return HtmlSafety.sanitize(html);
         }
-        return HtmlSafety.fromMarkdown(spec.getMarkdown());
+        return HtmlSafety.fromMarkdown(spec.getLegacyMarkdown());
     }
 
     /** 固定文件名：{@code note-<entryId>.html}（entryId 是稳定 ID，字符集安全）。 */

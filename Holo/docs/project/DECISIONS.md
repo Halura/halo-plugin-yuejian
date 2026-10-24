@@ -374,6 +374,7 @@
 - **落地**：`docs/project/F05_IMPLEMENTATION_PLAN.md`（§9 答复区、§10 顺序）、`docs/contract-freeze.md` 的 `CCP-F05-01`、`docs/openapi.yaml` 的 `x-f05-ccp-draft`（草案键，不参与运行时契约）。
 - **批准与条件（2026-10-24 追加）**：**CCP-F05-01 整包批准**；F05-1 契约草案经用户审阅后才动模型（已满足）；**整包之外任何契约改动都要停下问**；**不新增错误码**。用户附 6 条实现要求（依赖先核实、三路径同一净化、`bodyHtml` 上限 + 超限 413 且迁移不截断、`legacyMarkdown` 读取/导出不返回但备份必须含、导出响应头、`x-f05-ccp-draft` 在 F05-5 收口并入正式 schema 且 missing ref 为 0），逐条见 `contract-freeze.md` §6。另：旧页面升级后保存失败必须保留用户输入并提示刷新页面（F05-7 写入发布说明）。
 - **落地说明（2026-10-24，F05-5a 追加）**：`GET/PUT O/private-notes/{entryId}` 已切到 `bodyHtml`（读取不再返回 `markdown`，旧客户端发 `markdown` 得 `400 VALIDATION_FAILED`）；导出改 `text/html` + `note-<entryId>.html` + `nosniff`；`openapi.yaml` 的 `x-f05-ccp-draft` 已并入正式 schema 并删除（missing ref=0）。`legacyMarkdown` 仍只用于回滚与备份，不出现在任何读/导出响应里。
+- **落地说明（2026-10-24，F05-5b-1 追加）**：已删除 `YuejianPrivateNote.YuejianPrivateNoteSpec` 中的过渡 `markdown` 字段及 `NoteRepository.put(...,markdown,...)`。未迁移数据的旧内容读取及迁移后 spec.markdown 清空改为通过 `ReactiveExtensionClient.fetch(GroupVersionKind, String)` / `Unstructured` 原始数据操作，备份恢复直接从 raw JSON 读取 markdown 键并迁移，确保不残留旧字段、不静默丢正文。
 
 ### 勘误（2026-10-24，T9 文档偏差修正）
 
