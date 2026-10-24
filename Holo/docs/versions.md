@@ -82,4 +82,6 @@
 | 同文件（T7 时代构建产物，历史参考，已被 T8 修复后的构建取代） | 1,315,181 B | `07d961a564c3f3e0b5473c9c14f47653eec549a762130cc1bf90b0677115cc13` |
 | 同文件（T01 时代指纹，历史参考） | 45,439 B | `61bc1f8ec1264e3d1f9e2d34c6bef6ee2ad9d4a821266d5debfd720572cb5d03` |
 
-产品 JAR 在 `./gradlew clean test build` 重跑后字节完全一致（可复现构建）。**注（2026-10-24 校正）**：跨不同机器/不同构建目录重建时整体 SHA 会因打包时间戳不同而不同，判「实例里跑的是不是提交代码」应比对**全部 zip 条目的 CRC（包含 static/reading、ui 等前端资源）**，只允许构建元数据差异；不要只比 `.class`，也不要只比 JAR 整体 SHA。本次 Halo 实例安装的 JAR 与当前 HEAD 构建 JAR 经 830 个 zip 条目比对 100% 逐条完全一致。
+产品 JAR 在 `./gradlew clean test build` 重跑后字节完全一致（可复现构建）。
+
+**jsoup（2026-10-24，F05-2 记录）**：版本跟随 Halo 自带版本（当前 **1.23.1**，见 Halo 发行 JAR 的 `BOOT-INF/lib/jsoup-1.23.1.jar`）；声明方式保持 `implementation`（用户 2026-10-24 裁定，不改 build.gradle），因此插件 JAR 内会自带一份。**升级 Halo 时同步核对**：若 Halo 自带的 jsoup 主/次版本变化，须重新评估白名单 API 兼容性（`org.jsoup.safety.Safelist`）后再跟随。**注（2026-10-24 校正）**：跨不同机器/不同构建目录重建时整体 SHA 会因打包时间戳不同而不同，判「实例里跑的是不是提交代码」应比对**全部 zip 条目的 CRC（包含 static/reading、ui 等前端资源）**，只允许构建元数据差异；不要只比 `.class`，也不要只比 JAR 整体 SHA。本次 Halo 实例安装的 JAR 与当前 HEAD 构建 JAR 经 830 个 zip 条目比对 100% 逐条完全一致。

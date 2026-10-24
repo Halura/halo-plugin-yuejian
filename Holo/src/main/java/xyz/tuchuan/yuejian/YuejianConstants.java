@@ -76,6 +76,17 @@ public final class YuejianConstants {
     /** 私人笔记正文上限（字节）。 */
     public static final int NOTE_MARKDOWN_MAX_BYTES = 128 * 1024;
 
+    /**
+     * 私人笔记 HTML 正文上限（字节），F05 之后生效。
+     *
+     * <p>为什么不是 128 KiB：HTML 真身带标签与属性，同样内容通常放大 1.2–3 倍
+     * （列表/表格/代码块最明显），沿用 Markdown 上限会把 F05 之前完全合法的笔记拒之门外。
+     * 取 {@code 4 × NOTE_MARKDOWN_MAX_BYTES}：覆盖实测放大区间并留余量，同时仍把单条正文
+     * 约束在 512 KiB —— 编辑器交互、响应体与数据库行大小都可接受。超限沿用
+     * {@code 413 CONTENT_TOO_LARGE}（与 Markdown 上限同一错误码，用户要求 ③）。
+     */
+    public static final int NOTE_HTML_MAX_BYTES = 4 * NOTE_MARKDOWN_MAX_BYTES;
+
     /** 划线与想法正文上限（字节）。 */
     public static final int ANNOTATION_TEXT_MAX_BYTES = 64 * 1024;
 

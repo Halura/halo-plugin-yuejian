@@ -372,6 +372,7 @@
 - **原因**：Halo 原生富文本只能输出 HTML（E1 结论），而 Markdown 必须保留作为回滚载体；图片涉及新的二进制存储与备份格式变更，风险性质与文本迁移不同，拆批评审更可控。
 - **影响**：`YuejianPrivateNote` 字段、`PUT/GET/export`（`O` 组 4 条）语义、`YuejianConstants.SCHEMA_VERSION` 1→2、`BackupPackage.SCHEMA_VERSION` 1→2；公开面（P 组）与发布/统计端点不受影响；`YuejianMigrator` 仍拒绝降级（回滚 = 恢复迁移前备份）。
 - **落地**：`docs/project/F05_IMPLEMENTATION_PLAN.md`（§9 答复区、§10 顺序）、`docs/contract-freeze.md` 的 `CCP-F05-01`、`docs/openapi.yaml` 的 `x-f05-ccp-draft`（草案键，不参与运行时契约）。
+- **批准与条件（2026-10-24 追加）**：**CCP-F05-01 整包批准**；F05-1 契约草案经用户审阅后才动模型（已满足）；**整包之外任何契约改动都要停下问**；**不新增错误码**。用户附 6 条实现要求（依赖先核实、三路径同一净化、`bodyHtml` 上限 + 超限 413 且迁移不截断、`legacyMarkdown` 读取/导出不返回但备份必须含、导出响应头、`x-f05-ccp-draft` 在 F05-5 收口并入正式 schema 且 missing ref 为 0），逐条见 `contract-freeze.md` §6。另：旧页面升级后保存失败必须保留用户输入并提示刷新页面（F05-7 写入发布说明）。
 
 ### 勘误（2026-10-24，T9 文档偏差修正）
 
