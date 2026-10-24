@@ -272,3 +272,49 @@ grep -n "plugin-yuejian" .local/halo-2.26.1/work/logs/halo.log | tail -20
 - 不把真实阅读内容、账号 Cookie、微信读书凭据写进任何工程文件或日志。
 - 不改动、不重启生产博客（`halo.service`）与 Cloudflare Tunnel；本手册所有命令都只作用于 `127.0.0.1:18090` 的隔离实例。
 - **计划里提到的 `test:e2e` 在 T01 还不存在**（没有 e2e 框架、没有测试文件），本手册故意不把它列成可用命令；等真正落地后再补进来，避免留下「写了跑不了」的命令。
+
+### 5.9 失败后把隔离实例恢复到「旧数据 + 旧 JAR」（整文件恢复）
+
+> 何时用：某次升级把库结构改了（如 F05 的 `schemaVersion` 1→2）但升级本身要撤回，
+> 需要把实例退回升级前的状态。**只做整文件替换，不对 H2 执行任何 SQL、不手工编辑 CR。**
+>
+> 为什么写在 runbook 而不是 `VISUAL_ACCEPTANCE_RUNBOOK.md`：这是**实例运维动作**（备份/替换/启停），
+> 与视觉验收无关；验收手册只描述截图与视口。
+
+1. **另存失败现场**（先保住证据，再动手）
+   ```bash
+   cd REPO_ROOT/Holo
+   source scripts/local-env.sh
+   lsof -nP -iTCP:18090 -sTCP:LISTEN          # 必须无输出（实例已停）
+   DEST=.local/backup/f05-migration/v2-failed-$(date +%Y%m%d-%H%M%S); mkdir -p "$DEST"
+   cp -p .local/halo-2.26.1/work/db/halo-next.mv.db "$DEST/halo-next.mv.db"
+   shasum -a 256 "$DEST/halo-next.mv.db" | tee "$DEST/sha256.txt"
+   ```
+2. **停实例**（若还在跑）：`scripts/halo-test-stop.sh` —— 必须看到「已优雅退出」，并确认 18090 释放。
+3. **整文件恢复 H2**，并**在替换前后各核对一次 sha256**（源文件不符就停手）：
+   ```bash
+   SRC=.local/backup/f05-migration/20261024-134137/halo-next.mv.db
+   shasum -a 256 "$SRC"                      # 期望 ae8f7c6b…bdd3
+   cp -p "$SRC" .local/halo-2.26.1/work/db/halo-next.mv.db
+   shasum -a 256 .local/halo-2.26.1/work/db/halo-next.mv.db   # 必须与源文件一致
+   ```
+4. **换回匹配的 JAR**（新数据配旧 JAR 会触发迁移器的降级保护，必须成对）：
+   ```bash
+   shasum -a 256 .local/halo-2.26.1/work/plugins/plugin-yuejian-1.0.0-alpha.1.jar
+   # 期望 cf96c7bd93f9d848df7469076c05980d1dcdf7034d6f71f5f6f0b8971e39485f（如需换回）
+   ```
+5. **启动并验证**（§2.7 快照 + 8090 守卫）：
+   ```bash
+   bash .local/evidence/T2/snap_logs.sh <任务> before-start
+   scripts/halo-test-start.sh && scripts/halo-test-api.sh login
+   curl -s -b .local/halo-2.26.1/session.cookies \
+     http://127.0.0.1:18090/apis/console.api.yuejian.tuchuan.xyz/v1alpha1/session
+   ```
+   - 期望 `schemaVersion=1`、插件 `phase=STARTED`；
+   - 本次启动段落里 **不应**出现 `SchemaViolationException` / `Failed to validate plugin.halo.run`；
+   - 若出现同类循环：等 5–10 分钟再判定（Halo 的 PluginReconciler 会自愈重试，参见 10-15 的历史日志）。
+6. **收尾**：`scripts/halo-test-stop.sh` → `snap_logs <任务> after-stop` → 确认 18090 释放、8090 未监听。
+
+> ⚠️ 一个容易误判的点：**恢复后启动一次，H2 文件的 sha256 会变**（Halo 打开库会写回）。
+> 「恢复成功」的判据是**替换那一刻**的 sha256 相等 + 启动后接口 `schemaVersion` 与预期一致，
+> 而不是运行后文件哈希不变。
