@@ -450,10 +450,10 @@ export function deletePrivateNote(
 
 /**
  * `GET O/private-notes/{entryId}/export`（docs/openapi.yaml:912-953）。
- * 响应是 `text/markdown;charset=utf-8` **正文**（不是 JSON 信封），文件名在 `Content-Disposition`；
+ * 响应是 `text/html;charset=utf-8` **正文**（不是 JSON 信封），文件名在 `Content-Disposition`；
  * 未保存的笔记 404「笔记尚未保存」。
  */
-export function exportPrivateNoteMarkdown(
+export function exportPrivateNoteHtml(
   entryId: string,
   owner: OwnerContext,
   token?: RequestToken,
@@ -461,10 +461,13 @@ export function exportPrivateNoteMarkdown(
   return requestText({
     group: "owner",
     path: `/private-notes/${encodeURIComponent(entryId)}/export`,
-    headers: { ...csrfHeaders(owner), Accept: "text/markdown" },
+    headers: { ...csrfHeaders(owner), Accept: "text/html" },
     token,
   });
 }
+
+/** 兼容旧引用别名。 */
+export const exportPrivateNoteMarkdown = exportPrivateNoteHtml;
 
 /* ============================================================ O 组：发布与撤回 */
 

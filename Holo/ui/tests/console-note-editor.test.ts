@@ -1,15 +1,138 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  BANNED_RICHTEXT_EXTENSIONS,
+  buildExtensionsKitOptions,
   detectImageInFiles,
   detectImageInHtml,
+  getEntryIdFromQuery,
   usePrivateNoteEditor,
+  validateExtensionsOptions,
 } from "../src/console/private-note-editor-logic";
 import * as api from "../src/shared/api";
 import { YuejianApiError } from "../src/shared/http";
 
-describe("Console 笔记编辑器逻辑测试 (F05-6)", () => {
+describe("Console 笔记编辑器逻辑测试 (F05-6 / F05-8)", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+  });
+
+  describe("ExtensionsKit 扩展配置与 Schema 自洽 (F05-8 防回归)", () => {
+    it("buildExtensionsKitOptions 必须显式禁用所有媒体/外嵌节点，且 figure 必须同时为 false", () => {
+      const options = buildExtensionsKitOptions();
+
+      // Q7: 图片、相册、音视频、上传等必须为 false
+      expect(options.image).toBe(false);
+      expect(options.gallery).toBe(false);
+      expect(options.video).toBe(false);
+      expect(options.audio).toBe(false);
+      expect(options.upload).toBe(false);
+      expect(options.iframe).toBe(false);
+
+      // F-1 核心根因：figure 节点 content 表达式强依赖 (image|video|audio)，若不禁用将导致 ProseMirror 抛 SyntaxError 降级
+      expect(options.figure).toBe(false);
+
+      // 验证全部 BANNED_RICHTEXT_EXTENSIONS 均已被禁用
+      for (const banned of BANNED_RICHTEXT_EXTENSIONS) {
+        expect(options[banned]).toBe(false);
+      }
+    });
+
+    it("validateExtensionsOptions 验证：只要 image/video/audio 禁用，figure 未禁用则报错", () => {
+      // 合法配置
+      const validOptions = buildExtensionsKitOptions();
+      const validRes = validateExtensionsOptions(validOptions);
+      expect(validRes.valid).toBe(true);
+      expect(validRes.errors).toHaveLength(0);
+
+      // 模拟 F-1 缺陷状态（关了 image 但忘了关 figure）
+      const brokenOptions = {
+        image: false,
+        video: false,
+        audio: false,
+        gallery: false,
+        upload: false,
+        iframe: false,
+        figure: true, // 仍处于启用态
+      };
+      const brokenRes = validateExtensionsOptions(brokenOptions);
+      expect(brokenRes.valid).toBe(false);
+      expect(brokenRes.errors.some((e) => e.includes("figure 必须同时被禁用"))).toBe(true);
+    });
+
+    it("buildExtensionsKitOptions 应过滤 customOptions 中企图启用的禁止项", () => {
+      const options = buildExtensionsKitOptions({
+        customOptions: {
+          image: true,
+          figure: true,
+          heading: { levels: [1, 2, 3] },
+        },
+      });
+
+      // 即使 customOptions 传入 true，也必须被白名单安全防护强行覆盖为 false
+      expect(options.image).toBe(false);
+      expect(options.figure).toBe(false);
+      expect(options.heading).toEqual({ levels: [1, 2, 3] });
+    });
+  });
+
+  describe("URL query / hash 自动选定 entryId (观察项 ①)", () => {
+    it("getEntryIdFromQuery 应支持从 search 与 hash 提取 entryId", () => {
+      expect(getEntryIdFromQuery("?entryId=book-abc")).toBe("book-abc");
+      expect(getEntryIdFromQuery("?foo=bar&entryId=book-xyz&other=1")).toBe("book-xyz");
+      expect(getEntryIdFromQuery("", "#/yuejian/notes?entryId=hash-123")).toBe("hash-123");
+      expect(getEntryIdFromQuery("?other=val")).toBeNull();
+      expect(getEntryIdFromQuery("")).toBeNull();
+      expect(getEntryIdFromQuery("?entryId=")).toBeNull();
+    });
+
+    it("controller.initFromQuery 存在 entryId 时应自动加载条目笔记并匹配元数据", async () => {
+      const getSpy = vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
+        data: {
+          entryId: "book-auto",
+          exists: true,
+          title: "自动载入标题",
+          bodyHtml: "<p>自动载入正文</p>",
+          markdown: "自动载入正文",
+          revision: "2",
+        },
+        meta: { timestamp: "2026-10-25T12:00:00Z", requestId: "req-auto" },
+      });
+
+      const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+      controller.searchResults.value = [
+        { entryId: "book-auto", title: "书架书名", author: "书架作者" },
+      ];
+
+      const loadedId = await controller.initFromQuery("?entryId=book-auto");
+
+      expect(loadedId).toBe("book-auto");
+      expect(getSpy).toHaveBeenCalledWith("book-auto", { csrfToken: "csrf-test" });
+      expect(controller.selectedEntryId.value).toBe("book-auto");
+      expect(controller.entryTitle.value).toBe("书架书名");
+      expect(controller.entryAuthor.value).toBe("书架作者");
+      expect(controller.bodyHtml.value).toBe("<p>自动载入正文</p>");
+    });
+  });
+
+  describe("导出请求头规范 (观察项 ③)", () => {
+    it("exportPrivateNoteHtml 必须使用 Accept: text/html 请求头", async () => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response("<html><body>笔记</body></html>", {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html;charset=utf-8",
+            "Content-Disposition": 'attachment; filename="note-1.html"',
+          },
+        }),
+      );
+
+      await api.exportPrivateNoteHtml("book-exp", { csrfToken: "csrf-test" });
+
+      expect(fetchSpy).toHaveBeenCalled();
+      const [, init] = fetchSpy.mock.calls[0];
+      const headers = init?.headers as Headers;
+      expect(headers.get("Accept")).toBe("text/html");
+    });
   });
 
   describe("图片阻断判定纯函数 (Q7 限制)", () => {

@@ -1,26 +1,23 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { ExtensionsKit, RichTextEditor, useEditor } from "@halo-dev/richtext-editor";
-import { usePrivateNoteEditor, type EntryItem } from "./private-note-editor-logic";
+import {
+  buildExtensionsKitOptions,
+  usePrivateNoteEditor,
+  type EntryItem,
+} from "./private-note-editor-logic";
 
 const controller = usePrivateNoteEditor();
 
 const editorLoaded = ref(false);
 
-// 配置 Halo 原生富文本编辑器（Q7：禁用图片、相册、视频、音频、上传等）
+// 配置 Halo 原生富文本编辑器（Q7：禁用图片、相册、视频、音频、上传等；彻底禁用 figure 保证 schema 自洽）
 let editor: any = null;
 try {
   editor = useEditor({
     content: controller.bodyHtml.value,
     extensions: [
-      ExtensionsKit.configure({
-        image: false,
-        gallery: false,
-        video: false,
-        audio: false,
-        upload: false,
-        placeholder: { placeholder: "在此输入富文本正文（本批次不支持插入图片）..." },
-      }),
+      ExtensionsKit.configure(buildExtensionsKitOptions()),
     ],
     editorProps: {
       handleDrop(_view: unknown, event: DragEvent) {
@@ -62,6 +59,7 @@ const hasSelected = computed(() => !!controller.selectedEntryId.value);
 onMounted(async () => {
   await controller.initSession();
   await controller.searchEntries();
+  await controller.initFromQuery();
 });
 </script>
 

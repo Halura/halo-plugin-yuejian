@@ -36,6 +36,107 @@ export function detectImageInHtml(text: string): boolean {
   return /<img[\s>]/i.test(text) || /data:image\//i.test(text);
 }
 
+/**
+ * Q7 与 Schema 自洽规则中明确禁止启用的富文本扩展列表。
+ * - image / video / audio: Q7 规定不支持媒体内容；
+ * - gallery: 相册包含图片；
+ * - upload: 不支持媒体上传；
+ * - iframe: 不支持外部嵌入；
+ * - figure: content 表达式 `(image|video|audio)? figureCaption?` 强制引用媒体节点；
+ *   当媒体节点被禁用时，ProseMirror 编译 schema 将抛出 SyntaxError 导致编辑器崩溃降级。
+ */
+export const BANNED_RICHTEXT_EXTENSIONS = [
+  "image",
+  "video",
+  "audio",
+  "gallery",
+  "upload",
+  "iframe",
+  "figure",
+] as const;
+
+export type BannedRichTextExtension = (typeof BANNED_RICHTEXT_EXTENSIONS)[number];
+
+export interface ExtensionsKitConfigOptions {
+  placeholderText?: string;
+  customOptions?: Record<string, unknown>;
+}
+
+/**
+ * 为 PrivateNoteEditor 构建自洽的 ExtensionsKit 配置。
+ * 显式排除/禁用所有媒体、上传、外嵌与 figure 扩展，保留段落、标题、列表、表格、代码块等文本富文本扩展。
+ */
+export function buildExtensionsKitOptions(options?: ExtensionsKitConfigOptions): Record<string, unknown> {
+  const config: Record<string, unknown> = {};
+
+  // 显式将所有禁用项置为 false
+  for (const ext of BANNED_RICHTEXT_EXTENSIONS) {
+    config[ext] = false;
+  }
+
+  // placeholder 配置
+  config.placeholder = {
+    placeholder: options?.placeholderText ?? "在此输入富文本正文（本批次不支持插入图片）...",
+  };
+
+  // 允许合法的自定义选项，但禁止传入/开启已被禁用的扩展
+  if (options?.customOptions) {
+    for (const [key, value] of Object.entries(options.customOptions)) {
+      if (!BANNED_RICHTEXT_EXTENSIONS.includes(key as BannedRichTextExtension)) {
+        config[key] = value;
+      }
+    }
+  }
+
+  return config;
+}
+
+/**
+ * 校验 ExtensionsKit 配置是否自洽且满足 Q7 规范：
+ * - 只要 image/video/audio 被禁用，figure 必须同时被禁用（防止 ProseMirror 抛 SyntaxError 导致降级）；
+ * - 所有 BANNED_RICHTEXT_EXTENSIONS 必须显式为 false。
+ */
+export function validateExtensionsOptions(options: Record<string, unknown>): {
+  valid: boolean;
+  errors: string[];
+} {
+  const errors: string[] = [];
+  for (const banned of BANNED_RICHTEXT_EXTENSIONS) {
+    if (options[banned] !== false) {
+      errors.push(`禁止项 ${banned} 未被禁用`);
+    }
+  }
+  const mediaDisabled = options.image === false || options.video === false || options.audio === false;
+  if (mediaDisabled && options.figure !== false) {
+    errors.push("当 image/video/audio 被禁用时，figure 必须同时被禁用，否则将触发 ProseMirror SyntaxError 导致降级");
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * 从 URL search 或 hash 中提取 entryId 参数（用于 /console/yuejian/notes?entryId=... 自动选定条目）。
+ */
+export function getEntryIdFromQuery(locationSearch?: string, locationHash?: string): string | null {
+  const searchStr = locationSearch ?? (typeof window !== "undefined" ? window.location.search : "");
+  if (searchStr) {
+    const val = new URLSearchParams(searchStr).get("entryId");
+    if (val?.trim()) {
+      return val.trim();
+    }
+  }
+  const hashStr = locationHash ?? (typeof window !== "undefined" ? window.location.hash : "");
+  if (hashStr) {
+    const qIndex = hashStr.indexOf("?");
+    if (qIndex !== -1) {
+      const val = new URLSearchParams(hashStr.slice(qIndex)).get("entryId");
+      if (val?.trim()) {
+        return val.trim();
+      }
+    }
+  }
+  return null;
+}
+
 export interface PrivateNoteEditorController {
   owner: Ref<OwnerContext | null>;
   loading: Ref<boolean>;
@@ -66,6 +167,7 @@ export interface PrivateNoteEditorController {
   handlePaste: (event: ClipboardEvent) => boolean;
   handleDrop: (event: DragEvent) => boolean;
   clearImageBlocked: () => void;
+  initFromQuery: (search?: string, hash?: string) => Promise<string | null>;
 }
 
 export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEditorController {
@@ -353,6 +455,16 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     imageBlockedMessage.value = "";
   };
 
+  const initFromQuery = async (search?: string, hash?: string): Promise<string | null> => {
+    const entryId = getEntryIdFromQuery(search, hash);
+    if (!entryId) {
+      return null;
+    }
+    const matched = searchResults.value.find((item) => item.entryId === entryId);
+    await selectEntry(entryId, matched ? { title: matched.title, author: matched.author } : undefined);
+    return entryId;
+  };
+
   return {
     owner,
     loading,
@@ -383,5 +495,6 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     handlePaste,
     handleDrop,
     clearImageBlocked,
+    initFromQuery,
   };
 }
