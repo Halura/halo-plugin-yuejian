@@ -233,6 +233,8 @@ export function getEntryIdFromQuery(locationSearch?: string, locationHash?: stri
   return null;
 }
 
+export const CONFLICT_PANEL_TITLE = "保存未完成";
+
 export interface PrivateNoteEditorController {
   owner: Ref<OwnerContext | null>;
   loading: Ref<boolean>;
@@ -245,6 +247,7 @@ export interface PrivateNoteEditorController {
   revision: Ref<string | null>;
   noteExists: Ref<boolean>;
   dirty: Ref<boolean>;
+  isSyncing: Ref<boolean>;
   conflict: Ref<boolean>;
   conflictMessage: Ref<string>;
   isTombstone: Ref<boolean>;
@@ -264,6 +267,7 @@ export interface PrivateNoteEditorController {
   cancelOverwrite: () => void;
   reloadServerVersion: () => Promise<void>;
   overwriteServerVersion: () => Promise<boolean>;
+  onEditorContentChange: (html: string) => void;
   handlePaste: (event: ClipboardEvent) => boolean;
   handleDrop: (event: DragEvent) => boolean;
   clearImageBlocked: () => void;
@@ -282,6 +286,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
   const revision = ref<string | null>(null);
   const noteExists = ref(false);
   const dirty = ref(false);
+  const isSyncing = ref(false);
   const conflict = ref(false);
   const conflictMessage = ref("");
   const isTombstone = ref(false);
@@ -372,6 +377,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     entryTitle.value = meta?.title ?? entryId;
     entryAuthor.value = meta?.author ?? "";
     loading.value = true;
+    isSyncing.value = true;
     errorMessage.value = "";
     statusMessage.value = "";
     conflict.value = false;
@@ -397,6 +403,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
       }
     } finally {
       loading.value = false;
+      isSyncing.value = false;
     }
   };
 
@@ -472,6 +479,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
       return;
     }
     loading.value = true;
+    isSyncing.value = true;
     errorMessage.value = "";
     try {
       const o = owner.value ?? { csrfToken: "" };
@@ -491,6 +499,17 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
       errorMessage.value = err instanceof Error ? err.message : "重新加载失败";
     } finally {
       loading.value = false;
+      isSyncing.value = false;
+    }
+  };
+
+  const onEditorContentChange = (html: string): void => {
+    if (loading.value || isSyncing.value) {
+      return;
+    }
+    if (bodyHtml.value !== html) {
+      bodyHtml.value = html;
+      dirty.value = true;
     }
   };
 
@@ -622,6 +641,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     revision,
     noteExists,
     dirty,
+    isSyncing,
     conflict,
     conflictMessage,
     isTombstone,
@@ -641,6 +661,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     cancelOverwrite,
     reloadServerVersion,
     overwriteServerVersion,
+    onEditorContentChange,
     handlePaste,
     handleDrop,
     clearImageBlocked,

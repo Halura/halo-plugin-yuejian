@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { ExtensionsKit, RichTextEditor, useEditor } from "@halo-dev/richtext-editor";
 import {
+  CONFLICT_PANEL_TITLE,
   buildExtensionsKitOptions,
   usePrivateNoteEditor,
   type EntryItem,
@@ -28,11 +29,7 @@ try {
       },
     },
     onUpdate({ editor: ed }: { editor: { getHTML: () => string } }) {
-      const html = ed.getHTML();
-      if (controller.bodyHtml.value !== html) {
-        controller.bodyHtml.value = html;
-        controller.dirty.value = true;
-      }
+      controller.onEditorContentChange(ed.getHTML());
     },
   });
   editorLoaded.value = true;
@@ -41,14 +38,22 @@ try {
   editorLoaded.value = false;
 }
 
-// 当外部加载新笔记或重载时，同步更新富文本编辑器内容
+// 当外部加载新笔记或重载时，同步更新富文本编辑器内容（D-1 保护：同步过程绝不标记 dirty）
 watch(
   () => controller.bodyHtml.value,
-  (newHtml) => {
+  async (newHtml) => {
     if (editor?.value && typeof editor.value.getHTML === "function") {
       const current = editor.value.getHTML();
       if (current !== newHtml) {
-        editor.value.commands?.setContent?.(newHtml || "");
+        controller.isSyncing.value = true;
+        try {
+          editor.value.commands?.setContent?.(newHtml || "", { emitUpdate: false });
+        } finally {
+          controller.dirty.value = false;
+          await nextTick();
+          controller.dirty.value = false;
+          controller.isSyncing.value = false;
+        }
       }
     }
   },
@@ -57,9 +62,16 @@ watch(
 const hasSelected = computed(() => !!controller.selectedEntryId.value);
 
 onMounted(async () => {
-  await controller.initSession();
-  await controller.searchEntries();
-  await controller.initFromQuery();
+  controller.isSyncing.value = true;
+  try {
+    await controller.initSession();
+    await controller.searchEntries();
+    await controller.initFromQuery();
+    await nextTick();
+  } finally {
+    controller.dirty.value = false;
+    controller.isSyncing.value = false;
+  }
 });
 </script>
 
@@ -147,7 +159,7 @@ onMounted(async () => {
       role="alert"
     >
       <div class="yuejian-note-editor__conflict-header">
-        <strong>⚠️ 保存未完成</strong>
+        <strong>{{ CONFLICT_PANEL_TITLE }}</strong>
         <p class="yuejian-note-editor__conflict-desc">
           {{ controller.conflictMessage.value }}
         </p>

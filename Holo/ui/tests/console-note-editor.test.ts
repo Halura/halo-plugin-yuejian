@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BACKEND_HTML_SAFETY_TAGS,
   BANNED_RICHTEXT_EXTENSIONS,
+  CONFLICT_PANEL_TITLE,
   buildExtensionsKitOptions,
   detectImageInFiles,
   detectImageInHtml,
@@ -662,6 +663,96 @@ describe("Console 笔记编辑器逻辑测试 (F05-6 / F05-8 / F-2 格式白名�
       expect(blocked).toBe(true);
       expect(mockEvent.preventDefault).toHaveBeenCalled();
       expect(controller.imageBlockedMessage.value).toBe("本批次不支持图片");
+    });
+  });
+
+  describe("D-1 初始化不标脏与 409 中性标题收紧", () => {
+    it("409 面板标题必须精确等于「保存未完成」，严禁包含错误码或状态图标", () => {
+      expect(CONFLICT_PANEL_TITLE).toBe("保存未完成");
+      expect(CONFLICT_PANEL_TITLE).not.toContain("409");
+      expect(CONFLICT_PANEL_TITLE).not.toContain("VERSION_CONFLICT");
+      expect(CONFLICT_PANEL_TITLE).not.toContain("⚠️");
+    });
+
+    it("D-1：打开页面通过 URL 自动载入条目内容（不做任何输入）时 dirty 必须保持 false", async () => {
+      vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
+        data: {
+          entryId: "book-d1",
+          exists: true,
+          title: "现有标题",
+          bodyHtml: "<p>现有正文内容</p>",
+          markdown: "现有正文内容",
+          revision: "3",
+        },
+        meta: { timestamp: "2026-10-25T12:00:00Z", requestId: "req-d1" },
+      });
+
+      const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+      controller.searchResults.value = [
+        { entryId: "book-d1", title: "D-1 测试书目", author: "测试作者" },
+      ];
+
+      // 模拟打开页面通过 query 初始化载入
+      const loaded = await controller.initFromQuery("?entryId=book-d1");
+
+      expect(loaded).toBe("book-d1");
+      expect(controller.selectedEntryId.value).toBe("book-d1");
+      expect(controller.bodyHtml.value).toBe("<p>现有正文内容</p>");
+      // 核心断言：纯加载未输入时，不应显示未保存
+      expect(controller.dirty.value).toBe(false);
+    });
+
+    it("D-1：切换到新空条目（无笔记）时，初始化后 dirty 必须保持 false", async () => {
+      vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
+        data: {
+          entryId: "book-empty",
+          exists: false,
+          title: "",
+          bodyHtml: "",
+          markdown: "",
+          revision: null,
+        },
+        meta: { timestamp: "2026-10-25T12:00:00Z", requestId: "req-d1-empty" },
+      });
+
+      const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+      await controller.selectEntry("book-empty");
+
+      expect(controller.selectedEntryId.value).toBe("book-empty");
+      expect(controller.noteExists.value).toBe(false);
+      expect(controller.bodyHtml.value).toBe("");
+      expect(controller.dirty.value).toBe(false);
+    });
+
+    it("D-1：onEditorContentChange 在同步中（isSyncing=true）或加载中（loading=true）调用时严禁标脏", () => {
+      const controller = usePrivateNoteEditor();
+      controller.bodyHtml.value = "<p>初始内容</p>";
+      controller.dirty.value = false;
+
+      // 1. 同步中触发（模拟 setContent 触发 onUpdate）
+      controller.isSyncing.value = true;
+      controller.onEditorContentChange("<p>TipTap 格式化后的初始内容</p>");
+      expect(controller.dirty.value).toBe(false);
+      expect(controller.bodyHtml.value).toBe("<p>初始内容</p>");
+      controller.isSyncing.value = false;
+
+      // 2. 加载中触发
+      controller.loading.value = true;
+      controller.onEditorContentChange("<p>加载中内容</p>");
+      expect(controller.dirty.value).toBe(false);
+      controller.loading.value = false;
+    });
+
+    it("D-1：仅当用户实际输入导致 onEditorContentChange 时才标记 dirty=true", () => {
+      const controller = usePrivateNoteEditor();
+      controller.bodyHtml.value = "<p>原正文</p>";
+      controller.dirty.value = false;
+
+      // 用户正常输入（非 syncing 非 loading）
+      controller.onEditorContentChange("<p>用户编辑后的正文</p>");
+
+      expect(controller.bodyHtml.value).toBe("<p>用户编辑后的正文</p>");
+      expect(controller.dirty.value).toBe(true);
     });
   });
 });
