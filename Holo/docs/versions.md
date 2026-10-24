@@ -78,7 +78,8 @@
 | 产物 | 大小 | SHA-256 |
 | --- | --- | --- |
 | `.local/halo-2.26.1/downloads/halo-2.26.1.jar` | 130,622,311 B | `7a1d6ea0800e8940672aab99a7328b7bd9520e297677169594328004a41991bc` |
-| `build/libs/plugin-yuejian-1.0.0-alpha.1.jar`（当前，2026-10-24 最终树 `724977d`） | 1,315,181 B | `07d961a564c3f3e0b5473c9c14f47653eec549a762130cc1bf90b0677115cc13` |
+| `build/libs/plugin-yuejian-1.0.0-alpha.1.jar`（最终产物，含 T8 前端修复，HEAD 构建 = 实例安装） | 1,314,957 B | `cf96c7bd93f9d848df7469076c05980d1dcdf7034d6f71f5f6f0b8971e39485f` |
+| 同文件（T7 时代构建产物，历史参考，已被 T8 修复后的构建取代） | 1,315,181 B | `07d961a564c3f3e0b5473c9c14f47653eec549a762130cc1bf90b0677115cc13` |
 | 同文件（T01 时代指纹，历史参考） | 45,439 B | `61bc1f8ec1264e3d1f9e2d34c6bef6ee2ad9d4a821266d5debfd720572cb5d03` |
 
-产品 JAR 在 `./gradlew clean test build` 重跑后字节完全一致（可复现构建）。**注（2026-10-24）**：跨不同机器/不同构建目录重建时整体 SHA 会因打包时间戳不同而不同，判「实例里跑的是不是提交代码」应比对 **`.class` 文件 CRC**（T7 用 741 个 class 逐字节核验通过），不要只比 JAR 整体 SHA。
+产品 JAR 在 `./gradlew clean test build` 重跑后字节完全一致（可复现构建）。**注（2026-10-24 校正）**：跨不同机器/不同构建目录重建时整体 SHA 会因打包时间戳不同而不同，判「实例里跑的是不是提交代码」应比对**全部 zip 条目的 CRC（包含 static/reading、ui 等前端资源）**，只允许构建元数据差异；不要只比 `.class`，也不要只比 JAR 整体 SHA。本次 Halo 实例安装的 JAR 与当前 HEAD 构建 JAR 经 830 个 zip 条目比对 100% 逐条完全一致。
