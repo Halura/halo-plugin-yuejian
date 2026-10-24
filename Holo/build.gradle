@@ -53,8 +53,14 @@ test {
 //   ui/build/dist-reading  -> build/resources/main/static/reading（前台阅读栏目静态资源）
 // 前端构建由 pnpm 执行（见 docs/runbook.md 的命令顺序），Gradle 只负责复制打包。
 tasks.register('processUiResources', Copy) {
-    description = '复制 ui 两套构建产物到 JAR 资源目录'
+    description = '复制 ui 两套构建产物到 JAR 资源目录（先清空目标，避免残留被带进 JAR）'
     group = 'build'
+    // T33：之前这里只做 Copy，目标目录里上一次构建的残留（以及 macOS/iCloud 生成的
+    // 「xxx 2.js」冲突副本）会被原样带进 JAR，进而让 Halo 每次启动都要更新反代资源清单，
+    // 撞上 ReverseProxy 并发写导致插件起不来。现在复制前先删掉这两个目标子树。
+    // 注意不要用 Sync 到 resources/main：那会连 plugin.yaml 等 processResources 的产物一起删。
+    delete layout.buildDirectory.dir('resources/main/ui')
+    delete layout.buildDirectory.dir('resources/main/static/reading')
     from(layout.projectDirectory.dir('ui/build/dist')) {
         into 'ui'
     }
@@ -83,6 +89,71 @@ processUiResources.doFirst {
 tasks.named('classes') {
     dependsOn tasks.named('processUiResources')
 }
+
+// ---------------------------------------------------------------- T33 构建卫生门禁
+// 背景：仓库在 ~/Documents 下，macOS「桌面与文档」的 iCloud 同步会在构建目录里生成
+// 「yuejian-reading 2.js」这类带「空格+数字」后缀的冲突副本；它们被打进 JAR 后会让
+// Halo 每次启动都更新插件静态资源清单（系统反代），与 ReverseProxyReconciler 抢写同一条
+// ReverseProxy，插件因此卡在 STARTING。门禁的作用是「宁可构建失败，也不产出脏 JAR」。
+def READING_EXPECTED = ['yuejian-reading.js', 'yuejian-reading.css'] as Set
+def CONFLICT_COPY = ~/.* \d+\.[A-Za-z0-9]+$/
+
+def checkReadingAssets = { String label, List<String> names, Project project ->
+    // 目录条目（以 / 结尾）与本层同名文件之外的一切都算异常
+    def files = names.findAll { !it.endsWith('/') }.collect { it.contains('/') ? it.substring(it.lastIndexOf('/') + 1) : it }
+    def conflicts = files.findAll { CONFLICT_COPY.matcher(it).matches() }
+    if (!conflicts.isEmpty()) {
+        throw new GradleException(
+            "${label} 里出现「空格+数字」后缀的副本：${conflicts.join('、')}。\n" +
+            "原因：构建目录里的残留被原样复制（本仓库在 ~/Documents 下，iCloud 同步会生成这类冲突副本）。\n" +
+            "修复：先执行 ./gradlew clean，再检查 ui/build/dist-reading 与 build/resources/main/static/reading " +
+            "是否只剩 yuejian-reading.js / yuejian-reading.css（删掉带「 2」「 3」后缀的文件），然后重跑完整构建。\n" +
+            "参考：docs/runbook.md 的构建卫生一节、FOLLOWUP_DELIVERY.md 的 T33 记录。")
+    }
+    def unexpected = files.findAll { !READING_EXPECTED.contains(it) }
+    if (!unexpected.isEmpty() || !files.containsAll(READING_EXPECTED)) {
+        throw new GradleException(
+            "${label} 里 static/reading 只允许 ${READING_EXPECTED.join(' 与 ')} 两个文件，" +
+            "实际为：${files.sort().join('、')}。\n" +
+            "修复：./gradlew clean 后重跑 pnpm --dir ui run build && pnpm --dir ui run build:reading && ./gradlew build。")
+    }
+}
+
+tasks.register('verifyReadingAssets') {
+    description = '校验 static/reading 只有两个正式产物、且没有「空格+数字」冲突副本'
+    group = 'verification'
+    dependsOn tasks.named('processUiResources')
+    dependsOn tasks.named('jar')
+    doLast {
+        // 1) 前端产物源目录（冲突副本最先出现在这里）
+        def distReading = layout.projectDirectory.dir('ui/build/dist-reading').asFile
+        if (!distReading.isDirectory()) {
+            throw new GradleException("缺少 ui/build/dist-reading，请先执行 pnpm --dir ui run build:reading")
+        }
+        checkReadingAssets('ui/build/dist-reading', distReading.list().toList(), project)
+        // 2) 复制后的资源目录
+        def resources = layout.buildDirectory.dir('resources/main/static/reading').get().asFile
+        if (!resources.isDirectory()) {
+            throw new GradleException("缺少 build/resources/main/static/reading，processUiResources 未产出该目录")
+        }
+        checkReadingAssets('build/resources/main/static/reading', resources.list().toList(), project)
+        // 3) 最终 JAR（防止 JAR 任务另有过滤/残留）
+        def jarFile = tasks.named('jar').get().archiveFile.get().asFile
+        def zip = new java.util.zip.ZipFile(jarFile)
+        try {
+            def entries = zip.entries().toList().collect { it.name }.findAll { it.startsWith('static/reading/') }
+            checkReadingAssets("${jarFile.name} 的 static/reading", entries, project)
+        } finally {
+            zip.close()
+        }
+        logger.lifecycle("[T33] static/reading 构建卫生校验通过：源目录、资源目录与 JAR 均为 2 个正式产物，无冲突副本")
+    }
+}
+
+tasks.named('build') {
+    dependsOn tasks.named('verifyReadingAssets')
+}
+
 
 // DevTools 只用于本地调试；本项目不采用其 haloServer/watch（可能依赖 Docker）。
 halo {
