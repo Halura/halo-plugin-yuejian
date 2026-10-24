@@ -59,7 +59,14 @@ public final class YuejianConstants {
     public static final String STATE_NAME = "main";
 
     /** 数据 schema 版本，首次成功初始化后写入 YuejianState。 */
-    public static final int SCHEMA_VERSION = 1;
+    /**
+     * 库结构版本（F05-4b：1 → 2）。
+     *
+     * <p>v2 的实质变化是「笔记正文由 Markdown 改为 HTML」：状态步骤本身是空转，
+     * 真正的数据迁移由 {@code migration/NoteHtmlMigration} 承担，并且**必须在把版本推进到 2 之前跑完**
+     * （见 {@code YuejianMigrator} 的执行顺序）。这样「版本=2」就等价于「数据已迁移且核对通过」。
+     */
+    public static final int SCHEMA_VERSION = 2;
 
     /** 标题上限（字符）。 */
     public static final int TITLE_MAX = 512;

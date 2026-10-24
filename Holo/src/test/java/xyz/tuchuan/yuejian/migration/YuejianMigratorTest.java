@@ -54,7 +54,7 @@ class YuejianMigratorTest {
     @Test
     @DisplayName("全新记录：跑基线步骤并把 schemaVersion 落成当前版本、标记 COMPLETED")
     void freshRecordRunsBaselineAndCompletes() {
-        YuejianMigrator migrator = migrator(new BaselineSchemaV1Step());
+        YuejianMigrator migrator = migrator(new BaselineSchemaV1Step(), new SchemaV2Step());
 
         YuejianState state = migrator.migrate().block();
 
@@ -74,7 +74,7 @@ class YuejianMigratorTest {
         spec.setMigrationState(YuejianState.MIGRATION_COMPLETED);
         writeLog.clear();
 
-        YuejianMigrator migrator = migrator(new BaselineSchemaV1Step());
+        YuejianMigrator migrator = migrator(new BaselineSchemaV1Step(), new SchemaV2Step());
         YuejianState first = migrator.migrate().block();
         YuejianState second = migrator.migrate().block();
 
@@ -92,7 +92,7 @@ class YuejianMigratorTest {
         spec.setMigrationState(null);
         writeLog.clear();
 
-        YuejianMigrator migrator = migrator(new BaselineSchemaV1Step());
+        YuejianMigrator migrator = migrator(new BaselineSchemaV1Step(), new SchemaV2Step());
         migrator.migrate().block();
 
         assertThat(current().getSpec().getMigrationState()).isEqualTo(YuejianState.MIGRATION_COMPLETED);
@@ -190,7 +190,7 @@ class YuejianMigratorTest {
         spec.setBoundOwnerUsername("yuejian-admin");
         writeLog.clear();
 
-        YuejianMigrator migrator = migrator(new BaselineSchemaV1Step());
+        YuejianMigrator migrator = migrator(new BaselineSchemaV1Step(), new SchemaV2Step());
 
         assertThatThrownBy(() -> migrator.migrate().block())
             .isInstanceOf(IllegalStateException.class)
@@ -253,8 +253,9 @@ class YuejianMigratorTest {
     @Test
     @DisplayName("内置步骤必须覆盖到发布版本号，防止改了 SCHEMA_VERSION 却忘了加迁移步骤")
     void builtInStepsCoverCurrentSchemaVersion() {
-        assertThat(new BaselineSchemaV1Step().targetVersion())
-            .isEqualTo(YuejianConstants.SCHEMA_VERSION);
+        // F05-4b：v2 步骤必须存在，且最高步骤版本 = 发布版本号（否则「提了版本却没步骤」会静默丢迁移）
+        assertThat(new BaselineSchemaV1Step().targetVersion()).isEqualTo(1);
+        assertThat(new SchemaV2Step().targetVersion()).isEqualTo(YuejianConstants.SCHEMA_VERSION);
     }
 
     private YuejianMigrator migrator(MigrationStep... steps) {

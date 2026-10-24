@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
 import org.springframework.data.domain.Sort;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.ListOptions;
@@ -37,11 +38,12 @@ import xyz.tuchuan.yuejian.support.ExtensionLiveness;
  * <p>超限（净化后 HTML &gt; {@link YuejianConstants#NOTE_HTML_MAX_BYTES}）：**不截断、不丢弃**，
  * 保留原 markdown，记入报告后继续处理其它记录（用户约束 c）。
  */
+@Component
 public class NoteHtmlMigration {
 
     private static final Logger log = LoggerFactory.getLogger(NoteHtmlMigration.class);
 
-    /** 与 {@code YuejianConstants.SCHEMA_VERSION} 提升到 2 时配套使用；本类尚未接线。 */
+    /** 与 {@code YuejianConstants.SCHEMA_VERSION=2} 配套；由 {@code YuejianMigrator} 在 v2 步骤之前执行。 */
     public static final int TARGET_VERSION = 2;
 
     private final ReactiveExtensionClient client;

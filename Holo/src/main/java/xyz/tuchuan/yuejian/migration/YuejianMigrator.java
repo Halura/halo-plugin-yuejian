@@ -44,14 +44,27 @@ public class YuejianMigrator {
 
     private static final Logger log = LoggerFactory.getLogger(YuejianMigrator.class);
 
+    /** 数据迁移落地的版本号（与 {@link NoteHtmlMigration#targetVersion()} 一致）。 */
+    private static final int DATA_MIGRATION_TARGET_VERSION = NoteHtmlMigration.TARGET_VERSION;
+
     private final StateRepository stateRepository;
     private final List<MigrationStep> steps;
 
+    private final NoteHtmlMigration noteHtmlMigration;
+
+    /** 测试用：不带数据迁移（等价于「本版本没有数据迁移」）。 */
     public YuejianMigrator(StateRepository stateRepository, List<MigrationStep> steps) {
+        this(stateRepository, steps, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public YuejianMigrator(StateRepository stateRepository, List<MigrationStep> steps,
+        NoteHtmlMigration noteHtmlMigration) {
         this.stateRepository = stateRepository;
         this.steps = steps.stream()
             .sorted(Comparator.comparingInt(MigrationStep::targetVersion))
             .toList();
+        this.noteHtmlMigration = noteHtmlMigration;
     }
 
     /** 目标 schema 版本（= 最高步骤版本；没有步骤时退回发布版本号）。 */
@@ -99,12 +112,43 @@ public class YuejianMigrator {
             return complete();
         }
 
+        int dataVersion = DATA_MIGRATION_TARGET_VERSION;
+        List<MigrationStep> beforeData = pending.stream()
+            .filter(step -> step.targetVersion() < dataVersion).toList();
+        List<MigrationStep> afterData = pending.stream()
+            .filter(step -> step.targetVersion() >= dataVersion).toList();
+
         return stateRepository.mutate(spec -> spec.setMigrationState(YuejianState.MIGRATION_REQUIRED))
             .doOnNext(state -> log.info("检测到待执行的 schema 迁移：from=v{} to=v{}，共 {} 步",
                 fromVersion, targetVersion(), pending.size()))
-            .thenMany(Flux.fromIterable(pending).concatMap(this::applyStep))
+            .thenMany(Flux.fromIterable(beforeData).concatMap(this::applyStep))
+            // 数据迁移必须在把版本推到 2 之前完成（用户约束：未迁移 0 条才算成功）
+            .then(Mono.defer(() -> runDataMigration(fromVersion)))
+            .thenMany(Flux.fromIterable(afterData).concatMap(this::applyStep))
             .then(Mono.defer(this::complete))
             .onErrorResume(this::markFailed);
+    }
+
+    /**
+     * 数据迁移（v2 的笔记 Markdown→HTML）：**必须在版本推进到 2 之前跑完并核对干净**。
+     *
+     * <p>不干净（未迁移 > 0 或失败 > 0）就抛错：迁移器会把状态置 FAILED、**不推进版本**，
+     * 重启后会重试——绝不带着半迁移的数据把版本标成 2。
+     */
+    private Mono<Void> runDataMigration(int fromVersion) {
+        if (noteHtmlMigration == null || fromVersion >= DATA_MIGRATION_TARGET_VERSION) {
+            return Mono.empty();
+        }
+        return noteHtmlMigration.migrate().flatMap(report -> {
+            log.info("笔记 HTML 迁移报告：{}", NoteHtmlMigration.describe(report));
+            if (report.clean()) {
+                return Mono.empty();
+            }
+            return Mono.error(new IllegalStateException(
+                "笔记 HTML 迁移未完成，版本不推进：unmigrated=" + report.unmigrated()
+                    + " failed=" + report.failed() + " overLimit=" + report.overLimit()
+                    + "（详见迁移报告日志）"));
+        });
     }
 
     /** 单个步骤：应用后立刻把 schemaVersion 提交到该步版本（中断后不重做）。 */
