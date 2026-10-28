@@ -18,6 +18,7 @@ import xyz.tuchuan.yuejian.model.YuejianPrivateNote;
 import xyz.tuchuan.yuejian.note.HtmlSafety;
 import xyz.tuchuan.yuejian.support.ApiErrorCode;
 import xyz.tuchuan.yuejian.support.ExtensionLiveness;
+import xyz.tuchuan.yuejian.support.NoteMessages;
 import xyz.tuchuan.yuejian.support.Revisions;
 import xyz.tuchuan.yuejian.support.Validations;
 import xyz.tuchuan.yuejian.support.YuejianApiException;
@@ -37,8 +38,8 @@ public class NoteRepository {
 
     private static final Logger log = LoggerFactory.getLogger(NoteRepository.class);
 
-    /** 墓碑未消失时的对外文案（不新增错误码，沿用 409 VERSION_CONFLICT + retryable）。 */
-    public static final String TOMBSTONE_MESSAGE = "笔记正在删除，请稍后重试";
+    /** 墓碑未消失时的对外文案契约（沿用 409 VERSION_CONFLICT + retryable），见 {@link NoteMessages#TOMBSTONE_MESSAGE}。 */
+    public static final String TOMBSTONE_MESSAGE = NoteMessages.TOMBSTONE_MESSAGE;
 
     private final ReactiveExtensionClient client;
     private final TombstoneAwareWriter writer;

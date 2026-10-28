@@ -18,6 +18,7 @@ import run.halo.app.extension.ReactiveExtensionClient;
 import xyz.tuchuan.yuejian.YuejianConstants;
 import xyz.tuchuan.yuejian.model.YuejianPrivateNote;
 import xyz.tuchuan.yuejian.support.ApiErrorCode;
+import xyz.tuchuan.yuejian.support.NoteMessages;
 import xyz.tuchuan.yuejian.support.YuejianApiException;
 
 /**
@@ -117,6 +118,42 @@ class NoteRepositoryHtmlTest {
                 YuejianApiException api = (YuejianApiException) error;
                 assertThat(api.code()).isEqualTo(ApiErrorCode.VERSION_CONFLICT);
                 assertThat(api.getMessage()).isEqualTo(NoteRepository.TOMBSTONE_MESSAGE);
+                assertThat(api.getMessage()).isEqualTo(NoteMessages.TOMBSTONE_MESSAGE);
             });
+    }
+
+    @Test
+    @DisplayName("契约测试：墓碑 409 响应的 message 精确等于 NoteMessages.TOMBSTONE_MESSAGE 且 retryable=true")
+    void tombstoneConflictResponseContract() {
+        TombstoneAwareWriter writer = mock(TombstoneAwareWriter.class);
+        when(writer.upsert(any(), anyString(), any(), any(), any()))
+            .thenReturn(Mono.just(new TombstoneAwareWriter.Result.Skipped<>(ENTRY_ID, "墓碑未释放")));
+        NoteRepository htmlRepo = new NoteRepository(client, writer);
+
+        assertThatThrownBy(() -> htmlRepo.putHtml(ENTRY_ID, "owner", "t", "<p>x</p>", null).block())
+            .isInstanceOf(YuejianApiException.class)
+            .satisfies(error -> {
+                YuejianApiException api = (YuejianApiException) error;
+                assertThat(api.code()).isEqualTo(ApiErrorCode.VERSION_CONFLICT);
+                assertThat(api.code().retryable()).as("409 VERSION_CONFLICT retryable 恒为 true").isTrue();
+                assertThat(api.getMessage())
+                    .as("墓碑 409 响应 message 必须精确等于常量契约")
+                    .isEqualTo(NoteMessages.TOMBSTONE_MESSAGE);
+                assertThat(NoteRepository.TOMBSTONE_MESSAGE).isEqualTo(NoteMessages.TOMBSTONE_MESSAGE);
+            });
+    }
+
+    @Test
+    @DisplayName("契约测试：普通 VERSION_CONFLICT 也是 retryable=true（固定现状：retryable 不能区分两者，必须依靠文案常量）")
+    void normalVersionConflictIsAlsoRetryable() {
+        // 普通版本冲突示例：并发修改、版本号过期等
+        YuejianApiException normalConflict = YuejianApiException.versionConflict("笔记已被其他请求更新，请重新读取");
+        assertThat(normalConflict.code()).isEqualTo(ApiErrorCode.VERSION_CONFLICT);
+        assertThat(normalConflict.code().retryable())
+            .as("普通 VERSION_CONFLICT 的 retryable 也是 true，因此 retryable 不能用作区分墓碑冲突的条件")
+            .isTrue();
+        assertThat(normalConflict.getMessage())
+            .as("普通冲突文案与墓碑文案严格不同")
+            .isNotEqualTo(NoteMessages.TOMBSTONE_MESSAGE);
     }
 }

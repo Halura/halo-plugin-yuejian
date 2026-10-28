@@ -235,6 +235,13 @@ export function getEntryIdFromQuery(locationSearch?: string, locationHash?: stri
 
 export const CONFLICT_PANEL_TITLE = "保存未完成";
 
+/**
+ * 笔记墓碑未释放时的 409 VERSION_CONFLICT 响应文案契约。
+ * 与后端 NoteMessages.TOMBSTONE_MESSAGE / NoteRepository.TOMBSTONE_MESSAGE 保持逐字完全一致。
+ * 前端依据此常量进行精确相等匹配（===）以判定墓碑冲突态（不再使用 includes 模糊匹配，亦不依赖 retryable 区分）。
+ */
+export const NOTE_TOMBSTONE_MESSAGE = "笔记正在删除，请稍后重试";
+
 export interface PrivateNoteEditorController {
   owner: Ref<OwnerContext | null>;
   loading: Ref<boolean>;
@@ -440,7 +447,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
           conflict.value = true;
           // 409 保存未完成：继续显示服务端正文文案（v4.2 统一规则）
           conflictMessage.value = err.message || "服务端版本已变更，请重新读取或重试";
-          isTombstone.value = (!!err.message && err.message.includes("笔记正在删除")) || (err.retryable && !!err.message && err.message.includes("删除"));
+          isTombstone.value = err.message === NOTE_TOMBSTONE_MESSAGE;
         } else if (err.code === "CONTENT_TOO_LARGE") {
           errorMessage.value = err.message || "正文过长，超出 512 KiB 上限，已保留当前输入";
         } else {
@@ -520,7 +527,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     // 墓碑冲突安全防御：禁止执行覆盖服务端
     if (isTombstone.value) {
       conflict.value = true;
-      conflictMessage.value = "笔记正在删除，请稍后重试";
+      conflictMessage.value = NOTE_TOMBSTONE_MESSAGE;
       confirmingOverwrite.value = false;
       return false;
     }
@@ -538,7 +545,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
       // 核心墓碑保护（F-3）：如果服务端笔记已删除或已成墓碑，覆盖必须失败并返回墓碑文案，不得把笔记复活/重建！
       if (!detail.exists || !detail.revision) {
         conflict.value = true;
-        conflictMessage.value = "笔记正在删除，请稍后重试";
+        conflictMessage.value = NOTE_TOMBSTONE_MESSAGE;
         isTombstone.value = true;
         confirmingOverwrite.value = false;
         return false;
@@ -567,7 +574,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
         if (err.code === "VERSION_CONFLICT") {
           conflict.value = true;
           conflictMessage.value = err.message || "再次发生版本冲突，已保留当前输入，请重试";
-          isTombstone.value = (!!err.message && err.message.includes("笔记正在删除")) || (err.retryable && !!err.message && err.message.includes("删除"));
+          isTombstone.value = err.message === NOTE_TOMBSTONE_MESSAGE;
           confirmingOverwrite.value = false;
         } else {
           errorMessage.value = err.message || `覆盖失败（${err.code}）`;

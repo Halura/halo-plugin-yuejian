@@ -1053,7 +1053,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/Failure'
         '409':
-          description: 版本冲突（`VERSION_CONFLICT`：已存在却传 null，或 expectedRevision 不符）
+          description: >-
+            版本冲突（`VERSION_CONFLICT`：已存在却传 null，或 expectedRevision 不符；或正在删除中命中墓碑未释放）。
+            说明：普通版本冲突与墓碑冲突 retryable 均为 true；缺口文案「笔记正在删除，请稍后重试」是墓碑判定依据，前后端常量必须同步（不改契约字段、不加错误码）。
           content:
             application/json:
               schema:

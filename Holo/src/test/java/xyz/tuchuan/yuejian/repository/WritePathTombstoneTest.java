@@ -24,6 +24,7 @@ import xyz.tuchuan.yuejian.model.YuejianPrivateNote;
 import xyz.tuchuan.yuejian.model.YuejianReadingStats;
 import xyz.tuchuan.yuejian.model.YuejianState;
 import xyz.tuchuan.yuejian.support.ApiErrorCode;
+import xyz.tuchuan.yuejian.support.NoteMessages;
 import xyz.tuchuan.yuejian.support.YuejianApiException;
 
 /**
@@ -74,6 +75,7 @@ class WritePathTombstoneTest {
                 assertThat(api.code()).isEqualTo(ApiErrorCode.VERSION_CONFLICT);
                 assertThat(api.code().retryable()).isTrue();
                 assertThat(api.getMessage()).isEqualTo(NoteRepository.TOMBSTONE_MESSAGE);
+                assertThat(api.getMessage()).isEqualTo(NoteMessages.TOMBSTONE_MESSAGE);
             });
         long elapsedMs = (System.nanoTime() - started) / 1_000_000;
 

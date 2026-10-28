@@ -3,6 +3,7 @@ import {
   BACKEND_HTML_SAFETY_TAGS,
   BANNED_RICHTEXT_EXTENSIONS,
   CONFLICT_PANEL_TITLE,
+  NOTE_TOMBSTONE_MESSAGE,
   buildExtensionsKitOptions,
   detectImageInFiles,
   detectImageInHtml,
@@ -753,6 +754,138 @@ describe("Console 笔记编辑器逻辑测试 (F05-6 / F05-8 / F-2 格式白名�
 
       expect(controller.bodyHtml.value).toBe("<p>用户编辑后的正文</p>");
       expect(controller.dirty.value).toBe(true);
+    });
+  });
+
+  describe("墓碑冲突精确匹配判定契约 (F05-8 / t50)", () => {
+    it("NOTE_TOMBSTONE_MESSAGE 必须逐字等于后端 NoteMessages.TOMBSTONE_MESSAGE 常量", () => {
+      expect(NOTE_TOMBSTONE_MESSAGE).toBe("笔记正在删除，请稍后重试");
+    });
+
+    it("save：当 409 消息精确等于 NOTE_TOMBSTONE_MESSAGE 时判定进入墓碑态（isTombstone=true）", async () => {
+      vi.spyOn(api, "savePrivateNote").mockRejectedValueOnce(
+        new YuejianApiError({
+          code: "VERSION_CONFLICT",
+          status: 409,
+          retryable: true,
+          requestId: "req-tombstone-exact",
+          message: NOTE_TOMBSTONE_MESSAGE,
+        }),
+      );
+
+      const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+      controller.selectedEntryId.value = "book-exact-tombstone";
+      controller.revision.value = "1";
+
+      const ok = await controller.save();
+
+      expect(ok).toBe(false);
+      expect(controller.conflict.value).toBe(true);
+      expect(controller.isTombstone.value).toBe(true);
+      expect(controller.conflictMessage.value).toBe(NOTE_TOMBSTONE_MESSAGE);
+    });
+
+    it("save：当 409 消息为变体或包含删除关键词时，不再误判为墓碑态（isTombstone=false，不依赖 includes 与 retryable）", async () => {
+      // 测试各变体文案（即使包含“删除”字样，retryable 为 true）
+      const variantMessages = [
+        "笔记正在删除",
+        "笔记正在删除中...",
+        "笔记已被删除，请重新读取",
+        "存在删除墓碑",
+        "已删除对象无法修改",
+      ];
+
+      for (const msg of variantMessages) {
+        vi.spyOn(api, "savePrivateNote").mockRejectedValueOnce(
+          new YuejianApiError({
+            code: "VERSION_CONFLICT",
+            status: 409,
+            retryable: true,
+            requestId: "req-variant-test",
+            message: msg,
+          }),
+        );
+
+        const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+        controller.selectedEntryId.value = "book-variant";
+        controller.revision.value = "1";
+
+        const ok = await controller.save();
+
+        expect(ok).toBe(false);
+        expect(controller.conflict.value).toBe(true);
+        // 精确匹配：必须为 false！
+        expect(controller.isTombstone.value).toBe(false);
+        expect(controller.conflictMessage.value).toBe(msg);
+      }
+    });
+
+    it("save：普通 VERSION_CONFLICT（retryable=true）绝不进入墓碑态", async () => {
+      vi.spyOn(api, "savePrivateNote").mockRejectedValueOnce(
+        new YuejianApiError({
+          code: "VERSION_CONFLICT",
+          status: 409,
+          retryable: true,
+          requestId: "req-normal-conflict",
+          message: "笔记已被其他请求更新，请重新读取",
+        }),
+      );
+
+      const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+      controller.selectedEntryId.value = "book-normal-conflict";
+      controller.revision.value = "3";
+
+      const ok = await controller.save();
+
+      expect(ok).toBe(false);
+      expect(controller.conflict.value).toBe(true);
+      expect(controller.isTombstone.value).toBe(false);
+      expect(controller.conflictMessage.value).toBe("笔记已被其他请求更新，请重新读取");
+    });
+
+    it("overwriteServerVersion：再次冲突时仅精确匹配 NOTE_TOMBSTONE_MESSAGE 才置 isTombstone=true", async () => {
+      vi.spyOn(api, "getPrivateNote").mockResolvedValue({
+        data: {
+          entryId: "book-ov-test",
+          exists: true,
+          revision: "5",
+        },
+        meta: { timestamp: "2026-10-25T12:00:00Z", requestId: "req-get" },
+      });
+
+      // 1. 精确匹配 -> isTombstone = true
+      vi.spyOn(api, "savePrivateNote").mockRejectedValueOnce(
+        new YuejianApiError({
+          code: "VERSION_CONFLICT",
+          status: 409,
+          retryable: true,
+          requestId: "req-ov-tomb",
+          message: NOTE_TOMBSTONE_MESSAGE,
+        }),
+      );
+
+      const c1 = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+      c1.selectedEntryId.value = "book-ov-test";
+      const ok1 = await c1.overwriteServerVersion();
+      expect(ok1).toBe(false);
+      expect(c1.isTombstone.value).toBe(true);
+
+      // 2. 普通冲突文案 -> isTombstone = false
+      vi.spyOn(api, "savePrivateNote").mockRejectedValueOnce(
+        new YuejianApiError({
+          code: "VERSION_CONFLICT",
+          status: 409,
+          retryable: true,
+          requestId: "req-ov-normal",
+          message: "笔记已被其他请求修改，请重新读取",
+        }),
+      );
+
+      const c2 = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+      c2.selectedEntryId.value = "book-ov-test";
+      const ok2 = await c2.overwriteServerVersion();
+      expect(ok2).toBe(false);
+      expect(c2.isTombstone.value).toBe(false);
     });
   });
 });
