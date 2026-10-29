@@ -312,7 +312,7 @@
 ### F4（Q4）`PageTokenService.hmacKey`：**删除**（属死代码，非「接入」）
 
 - **结论**：删除该私有方法，不接入。
-- **依据**：命令 `grep -rn "hmacKey" src/ docs/` 在 `src/` 中**只命中定义行** `src/main/java/xyz/tuchuan/yuejian/query/PageTokenService.java:193`（`private static byte[] hmacKey(String secret)`）；该类真正使用的是实例方法 `hmac(String)`，在 `:186` 通过 `mac.init(new SecretKeySpec(key, HMAC_ALGO))` **直接引用字段 `key`**（`:178` 定义），与 `hmacKey` 无调用关系；`docs/project/CLEANUP_PLAN.md:79-85` 给出同样判断与影响面，`:252` 列出需回归的用例面。
+- **依据**：命令 `grep -rn "hmacKey" src/ docs/` 在 `src/` 中**只命中定义行** `src/main/java/xyz/tuchuan/yuejian/query/PageTokenService.java:193`（`private static byte[] hmacKey(String secret)`）；该类真正使用的是实例方法 `hmac(String)`，在 `:186` 通过 `mac.init(new SecretKeySpec(key, HMAC_ALGO))` **直接引用字段 `key`**（`:178` 定义），与 `hmacKey` 无调用关系；`docs/history/cleanup/CLEANUP_PLAN.md:79-85` 给出同样判断与影响面，`:252` 列出需回归的用例面。
 - **影响范围**：分页令牌签发/校验路径的**死代码清理**（不改行为）；回归需覆盖分页相关单测与 `scripts/halo-test-t06-smoke.sh`（含分页）。
 - **实施归属 / owner / 时点**：owner = **B04**；时点 = B04 内完成并附回归证据（B02 不执行 Gradle、不改 Java）。
 
@@ -371,7 +371,7 @@
   8. **Q8 = 推迟到图片批**：本批备份仍是 JSON 信封，只加 HTML 相关字段；schema 有变化就提升版本号，并保证**迁移前导出的旧备份仍可导入**。
 - **原因**：Halo 原生富文本只能输出 HTML（E1 结论），而 Markdown 必须保留作为回滚载体；图片涉及新的二进制存储与备份格式变更，风险性质与文本迁移不同，拆批评审更可控。
 - **影响**：`YuejianPrivateNote` 字段、`PUT/GET/export`（`O` 组 4 条）语义、`YuejianConstants.SCHEMA_VERSION` 1→2、`BackupPackage.SCHEMA_VERSION` 1→2；公开面（P 组）与发布/统计端点不受影响；`YuejianMigrator` 仍拒绝降级（回滚 = 恢复迁移前备份）。
-- **落地**：`docs/project/F05_IMPLEMENTATION_PLAN.md`（§9 答复区、§10 顺序）、`docs/contract-freeze.md` 的 `CCP-F05-01`、`docs/openapi.yaml` 的 `x-f05-ccp-draft`（草案键，不参与运行时契约）。
+- **落地**：`docs/history/f05/F05_IMPLEMENTATION_PLAN.md`（§9 答复区、§10 顺序）、`docs/contract-freeze.md` 的 `CCP-F05-01`、`docs/openapi.yaml` 的 `x-f05-ccp-draft`（草案键，不参与运行时契约）。
 - **批准与条件（2026-10-24 追加）**：**CCP-F05-01 整包批准**；F05-1 契约草案经用户审阅后才动模型（已满足）；**整包之外任何契约改动都要停下问**；**不新增错误码**。用户附 6 条实现要求（依赖先核实、三路径同一净化、`bodyHtml` 上限 + 超限 413 且迁移不截断、`legacyMarkdown` 读取/导出不返回但备份必须含、导出响应头、`x-f05-ccp-draft` 在 F05-5 收口并入正式 schema 且 missing ref 为 0），逐条见 `contract-freeze.md` §6。另：旧页面升级后保存失败必须保留用户输入并提示刷新页面（F05-7 写入发布说明）。
 - **落地说明（2026-10-24，F05-5a 追加）**：`GET/PUT O/private-notes/{entryId}` 已切到 `bodyHtml`（读取不再返回 `markdown`，旧客户端发 `markdown` 得 `400 VALIDATION_FAILED`）；导出改 `text/html` + `note-<entryId>.html` + `nosniff`；`openapi.yaml` 的 `x-f05-ccp-draft` 已并入正式 schema 并删除（missing ref=0）。`legacyMarkdown` 仍只用于回滚与备份，不出现在任何读/导出响应里。
 - **落地说明（2026-10-24，F05-5b-1 追加）**：已删除 `YuejianPrivateNote.YuejianPrivateNoteSpec` 中的过渡 `markdown` 字段及 `NoteRepository.put(...,markdown,...)`。未迁移数据的旧内容读取及迁移后 spec.markdown 清空改为通过 `ReactiveExtensionClient.fetch(GroupVersionKind, String)` / `Unstructured` 原始数据操作，备份恢复直接从 raw JSON 读取 markdown 键并迁移，确保不残留旧字段、不静默丢正文。
