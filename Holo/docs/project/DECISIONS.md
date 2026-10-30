@@ -382,4 +382,4 @@
 
 - **DEC-015**：已在本文件 DEC-015 条下追加 2026-10-23 的补充——「请求合并」从未落地，唯一实现 `sync/RequestCoalescer.java` 已按用户决定 4A 在 T6.6（commit `724977d`）删除；互斥（`SyncMutex`）与定时三重门禁不变，且不把「请求合并」记为已交付能力。
 - **DEC-028**（`GET O/sync-runs` 占位）：2026-10-23 用户再次确认维持占位（Q16 决策 2A），**代码与 `docs/openapi.yaml` 都不改**。
-- 事实性更正（不涉及决策本身）：JAR 名是 `plugin-yuejian-1.0.0-alpha.1.jar`（从未有 SNAPSHOT）；当前 SHA-256 `07d961a5…cc13`（2026-10-24，最终树 `724977d`）；`scripts/halo-test-b08-t05-acceptance.sh` 从未存在，实际是 `scripts/b08-t05-e2e.sh`。
+- 事实性更正（不涉及决策本身）：JAR 名是 `plugin-yuejian-1.0.0-alpha.1.jar`（从未有 SNAPSHOT）；当前 SHA-256 `07d961a5…cc13`（2026-10-24，最终树 `724977d`）；`halo-test-b08-t05-acceptance.sh` 从未存在，实际是 `scripts/b08-t05-e2e.sh`。
