@@ -4,6 +4,7 @@ import { ExtensionsKit, RichTextEditor, useEditor } from "@halo-dev/richtext-edi
 import {
   CONFLICT_PANEL_TITLE,
   buildExtensionsKitOptions,
+  conflictSafeHint,
   usePrivateNoteEditor,
   type EntryItem,
 } from "./private-note-editor-logic";
@@ -152,7 +153,8 @@ onMounted(async () => {
       {{ controller.errorMessage.value }}
     </div>
 
-    <!-- 409 冲突解决面板（F-3：中性标题「保存未完成」，无错误码；墓碑冲突仅有重试，普通冲突两步确认覆盖） -->
+    <!-- 409 冲突解决面板（F-3：中性标题「保存未完成」，无错误码；笔记删除中仅有重试，普通冲突两步确认覆盖）
+         BL-02：删除中只显示服务端核心说明一次 + 一句保留输入提示，不再重复删除中说明、不出现内部术语。 -->
     <div
       v-if="controller.conflict.value"
       class="yuejian-note-editor__conflict-panel"
@@ -163,13 +165,8 @@ onMounted(async () => {
         <p class="yuejian-note-editor__conflict-desc">
           {{ controller.conflictMessage.value }}
         </p>
-        <p v-if="controller.isTombstone.value" class="yuejian-note-editor__tombstone-hint">
-          此条目笔记已被删除正在清理墓碑，请稍后重试。
-        </p>
         <p class="yuejian-note-editor__conflict-safe">
-          已完整保留您在编辑器中输入的所有修改，不会自动丢弃。
-          <span v-if="!controller.isTombstone.value">请选择处理方式：</span>
-          <span v-else>笔记正在删除清理中，请稍后重试。</span>
+          {{ conflictSafeHint(controller.isTombstone.value) }}
         </p>
       </div>
 
@@ -201,9 +198,9 @@ onMounted(async () => {
         </div>
       </div>
 
-      <!-- 普通冲突两出口与墓碑仅重试 -->
+      <!-- 普通冲突两出口，笔记删除中仅重试 -->
       <div v-else class="yuejian-note-editor__conflict-actions">
-        <!-- 墓碑 409：仅有重试，绝不显示覆盖服务端 -->
+        <!-- 笔记删除中 409：仅有重试，绝不显示覆盖服务端 -->
         <template v-if="controller.isTombstone.value">
           <button
             type="button"
@@ -418,12 +415,6 @@ onMounted(async () => {
 .yuejian-note-editor__conflict-desc {
   margin: 6px 0;
   color: #c2410c;
-  font-size: 13px;
-}
-.yuejian-note-editor__tombstone-hint {
-  margin: 4px 0;
-  color: #9a3412;
-  font-weight: 500;
   font-size: 13px;
 }
 .yuejian-note-editor__conflict-safe {

@@ -242,6 +242,21 @@ export const CONFLICT_PANEL_TITLE = "保存未完成";
  */
 export const NOTE_TOMBSTONE_MESSAGE = "笔记正在删除，请稍后重试";
 
+/**
+ * 409 冲突面板「保留输入」提示的单一出口（BL-02）。
+ *
+ * <p>删除中（保护态）只保留服务端核心说明一次 + 下面这一句，不再追加第二段删除中说明，
+ * 也不使用「墓碑」等内部术语；普通冲突仍给出原有的完整提示与操作引导。
+ * 文案只在这里定义，组件直接渲染，避免模板里再拼出重复段落。
+ */
+export const CONFLICT_SAFE_HINT_TOMBSTONE = "已保留您的输入，不会自动丢弃。";
+export const CONFLICT_SAFE_HINT_CONFLICT =
+  "已完整保留您在编辑器中输入的所有修改，不会自动丢弃。请选择处理方式：";
+
+export function conflictSafeHint(isTombstone: boolean): string {
+  return isTombstone ? CONFLICT_SAFE_HINT_TOMBSTONE : CONFLICT_SAFE_HINT_CONFLICT;
+}
+
 export interface PrivateNoteEditorController {
   owner: Ref<OwnerContext | null>;
   loading: Ref<boolean>;

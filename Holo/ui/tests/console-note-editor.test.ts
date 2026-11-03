@@ -1,9 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   BACKEND_HTML_SAFETY_TAGS,
   BANNED_RICHTEXT_EXTENSIONS,
   CONFLICT_PANEL_TITLE,
+  CONFLICT_SAFE_HINT_CONFLICT,
+  CONFLICT_SAFE_HINT_TOMBSTONE,
   NOTE_TOMBSTONE_MESSAGE,
+  conflictSafeHint,
   buildExtensionsKitOptions,
   detectImageInFiles,
   detectImageInHtml,
@@ -887,5 +892,95 @@ describe("Console 笔记编辑器逻辑测试 (F05-6 / F05-8 / F-2 格式白名�
       expect(ok2).toBe(false);
       expect(c2.isTombstone.value).toBe(false);
     });
+  });
+});
+
+describe("BL-02 冲突面板文案：删除中只留一次核心说明 + 一句保留输入", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // 组件模板文件（用于防止重复文案/内部术语回归；不引入任何 DOM 测试依赖）
+  const templatePath = fileURLToPath(
+    new URL("../src/console/PrivateNoteEditor.vue", import.meta.url),
+  );
+
+  it("删除中的保留提示就是「已保留您的输入」，不含内部术语与重试引导", () => {
+    const hint = conflictSafeHint(true);
+
+    expect(hint).toBe(CONFLICT_SAFE_HINT_TOMBSTONE);
+    expect(hint).toContain("已保留您的输入");
+    expect(hint).not.toContain("墓碑");
+    expect(hint).not.toContain("清理");
+    expect(hint).not.toContain("稍后重试");
+    expect(hint).not.toContain("请选择处理方式");
+  });
+
+  it("删除中面板合计只有一次「删除/稍后重试」说明，且不含「墓碑」「清理」", () => {
+    // 面板实际渲染的两段文本：服务端核心说明（原样一次）+ 保留输入提示
+    const rendered = [NOTE_TOMBSTONE_MESSAGE, conflictSafeHint(true)];
+    const text = rendered.join(" ");
+
+    expect(rendered.filter((t) => t.trim().length > 0)).toHaveLength(2);
+    expect(text.match(/笔记正在删除，请稍后重试/g)).toHaveLength(1);
+    expect(text.match(/删除/g)).toHaveLength(1);
+    expect(text).not.toContain("墓碑");
+    expect(text).not.toContain("清理");
+  });
+
+  it("普通版本冲突仍保留完整提示与操作引导（不改动其安全流程文案）", () => {
+    const hint = conflictSafeHint(false);
+
+    expect(hint).toBe(CONFLICT_SAFE_HINT_CONFLICT);
+    expect(hint).toContain("已完整保留您在编辑器中输入的所有修改");
+    expect(hint).toContain("请选择处理方式");
+    expect(hint).not.toContain("墓碑");
+  });
+
+  it("真实删除中 409 进入冲突态后：正文标题仍在内存、dirty 不变、无覆盖入口", async () => {
+    vi.spyOn(api, "savePrivateNote").mockRejectedValueOnce(
+      new YuejianApiError({
+        code: "VERSION_CONFLICT",
+        status: 409,
+        retryable: true,
+        requestId: "req-bl02-tombstone",
+        message: NOTE_TOMBSTONE_MESSAGE,
+      }),
+    );
+
+    const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+    controller.selectedEntryId.value = "bl02-tombstone-entry";
+    controller.title.value = "BL-02 本地标题";
+    controller.bodyHtml.value = "<p>BL-02 本地正文</p>";
+    controller.revision.value = "1";
+    controller.dirty.value = true;
+
+    const ok = await controller.save();
+
+    expect(ok).toBe(false);
+    expect(controller.conflict.value).toBe(true);
+    expect(controller.isTombstone.value).toBe(true);
+    // 面板合计只剩一次删除中说明
+    const panel = [controller.conflictMessage.value, conflictSafeHint(controller.isTombstone.value)].join(" ");
+    expect(panel.match(/笔记正在删除，请稍后重试/g)).toHaveLength(1);
+    expect(panel).not.toContain("墓碑");
+    // 输入不丢
+    expect(controller.title.value).toBe("BL-02 本地标题");
+    expect(controller.bodyHtml.value).toBe("<p>BL-02 本地正文</p>");
+    expect(controller.dirty.value).toBe(true);
+    // 删除中不提供覆盖入口
+    controller.requestOverwriteConfirmation();
+    expect(controller.confirmingOverwrite.value).toBe(false);
+  });
+
+  it("组件模板不再内联重复文案或内部术语（防回归）", () => {
+    const vue = readFileSync(templatePath, "utf8");
+
+    expect(vue).not.toContain("墓碑");
+    expect(vue).not.toContain("清理墓碑");
+    expect(vue).not.toContain("此条目笔记已被删除");
+    expect(vue).not.toContain("笔记正在删除清理中");
+    // 保留输入提示只有一个出口
+    expect(vue.match(/conflictSafeHint\(/g)).toHaveLength(1);
   });
 });
