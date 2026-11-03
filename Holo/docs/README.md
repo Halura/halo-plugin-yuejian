@@ -99,17 +99,18 @@ docs/
 
 | 文件 | 用途 | 状态 |
 |---|---|---|
-| `history/repair/FUNCTIONAL_REPAIR_PLAN.md` | F01–F07 功能修复技术方案与执行契约 | 现行（归档报告·只允许路径修正） |
-| `history/repair/REPAIR_DELIVERY.md` | 功能修复交付说明（F01–F07） | 现行（归档报告·只允许路径修正） |
-| `history/repair/REPAIR_EVIDENCE.md` | F01–F07 独立验证报告（只追加，不改历史结论） | 现行（归档报告·只允许路径修正） |
-| `history/followup/FOLLOWUP_PLAN.md` | 后续待办技术执行方案 v4.2（T0–T10） | 现行（归档报告·只允许路径修正） |
-| `history/followup/FOLLOWUP_DELIVERY.md` | v4.2 逐任务交付记录 | 现行（归档报告·只允许路径修正） |
-| `history/f05/F05_EDITOR_DECISION.md` | F05 编辑器方向决策（方向已定、暂缓实施） | 现行（归档报告·只允许路径修正） |
-| `history/f05/F05_G_MEDIA_DESIGN_DRAFT.md` | 私密图片（G-MEDIA）技术设计草案（待批准，未实施） | 现行（归档报告·只允许路径修正） |
-| `history/f05/F05_IMPLEMENTATION_PLAN.md` | F05 / G-MEDIA 实施规划（待批准） | 现行（归档报告·只允许路径修正） |
-| `history/f05/F05_REVERSE_PROXY_ANALYSIS.md` | reading-assets 反代冲突分析 | 现行（归档报告·只允许路径修正） |
-| `history/f05/F05_REVIEW.md` | F05 关键路径复核（**队长自审，非独立第三方**） | 现行（归档报告·只允许路径修正） |
-| `history/cleanup/CLEANUP_PLAN.md` | 工程文件清理规划（2026-10-09 全树只读审计） | 现行（归档报告·只允许路径修正） |
+| `history/repair/FUNCTIONAL_REPAIR_PLAN.md` | F01–F07 功能修复技术方案与执行契约 | 冻结 |
+| `history/repair/REPAIR_DELIVERY.md` | 功能修复交付说明（F01–F07） | 冻结 |
+| `history/repair/REPAIR_EVIDENCE.md` | F01–F07 独立验证报告（只追加，不改历史结论） | 冻结 |
+| `history/followup/FOLLOWUP_PLAN.md` | 后续待办技术执行方案 v4.2（T0–T10） | 冻结 |
+| `history/followup/FOLLOWUP_DELIVERY.md` | v4.2 逐任务交付记录 | 冻结 |
+| `history/f05/F05_EDITOR_DECISION.md` | F05 编辑器方向决策（方向已定、暂缓实施） | 冻结 |
+| `history/f05/F05_G_MEDIA_DESIGN_DRAFT.md` | 私密图片（G-MEDIA）技术设计草案（待批准，未实施） | 冻结 |
+| `history/f05/F05_IMPLEMENTATION_PLAN.md` | F05 / G-MEDIA 实施规划（待批准） | 冻结 |
+| `history/f05/F05_REVERSE_PROXY_ANALYSIS.md` | reading-assets 反代冲突分析 | 冻结 |
+| `history/f05/F05_REVIEW.md` | F05 关键路径复核（**队长自审，非独立第三方**） | 冻结 |
+| `history/cleanup/CLEANUP_PLAN.md` | 工程文件清理规划（2026-10-09 全树只读审计） | 冻结 |
+| `history/cleanup/REPO_TIDY_20261029.md` | 2026-10-29 仓库整理报告（移动 11 份冻结文档、修 22 处失效引用、`.git` 瘦身；含检查结果与回退方式） | 冻结 |
 
 ## 7. 维护规则
 

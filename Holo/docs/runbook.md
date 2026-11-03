@@ -1,7 +1,7 @@
 # 阅间（plugin-yuejian）本地运行手册（T01 + T02 实测版）
 
 本手册里的每一条命令**都在本机真实执行过**，并附上当时看到的结果。凡是没跑通、只是模板上抄来的命令，都不会出现在这里。
-工程根：`REPO_ROOT/Holo/`。所有命令默认在这个目录下执行。
+工程根：本仓库的 `Holo/` 子目录（git 仓库根的下一级）。所有命令默认在这个目录下执行；下文一律用相对写法，仓库换位置后不必改文档。
 
 > 隔离红线（每次操作前默读一遍）：只监听 `127.0.0.1:18090`；只用 `.local/halo-2.26.1/work` 这个工作目录；不读生产配置、不碰 `halo.service`、不碰 Cloudflare Tunnel、不用 Docker、不用 Halo 默认账号口令。停止实例只用 PID 文件，绝不按进程名批量 kill。
 
@@ -293,7 +293,7 @@ grep -n "plugin-yuejian" .local/halo-2.26.1/work/logs/halo.log | tail -20
 
 1. **另存失败现场**（先保住证据，再动手）
    ```bash
-   cd REPO_ROOT/Holo
+   cd "$(git rev-parse --show-toplevel)/Holo"   # 工程根 = 仓库根下的 Holo/
    source scripts/local-env.sh
    lsof -nP -iTCP:18090 -sTCP:LISTEN          # 必须无输出（实例已停）
    DEST=.local/backup/f05-migration/v2-failed-$(date +%Y%m%d-%H%M%S); mkdir -p "$DEST"
