@@ -209,3 +209,39 @@ tasks.named('build') {
 halo {
     version = '2.26'
 }
+
+// ---------------------------------------------------------------- 确定性 JAR 打包（BL-01b）
+// 根因与证据见 .local/evidence/backlog-closeout/BL-01a/BL-01a_REPORT.md：依赖块顺序由插件内部的
+// HashSet（Collectors.toSet）决定而逐次不同，且 commonmark 与 commonmark-ext-gfm-tables 各带同名根
+// module-info.class。reproducibleFileOrder 无效（Gradle 9.4 默认已开，且只排单个来源内部）。故在
+// jar 末尾重写归档：丢弃根 module-info.class；条目按全名升序但 META-INF/MANIFEST.MF 固定第一条
+// （JarInputStream 只在前若干条目里找清单）；所有条目时间戳固定为 1980-02-01T00:00:00。
+def canonicalizeJar = { File jarFile ->
+    def payload = new LinkedHashMap<String, byte[]>()
+    new java.util.zip.ZipFile(jarFile).withCloseable { z ->
+        z.entries().each { e ->
+            if (e.name != 'module-info.class') { payload[e.name] = e.directory ? null : z.getInputStream(e).bytes }
+        }
+    }
+    def rest = payload.keySet().findAll { it != 'META-INF/MANIFEST.MF' }.sort()
+    def ordered = payload.containsKey('META-INF/MANIFEST.MF') ? ['META-INF/MANIFEST.MF'] + rest : rest
+    def tmp = new File(jarFile.parentFile, jarFile.name + '.canonical.tmp')
+    new java.util.zip.ZipOutputStream(new BufferedOutputStream(new FileOutputStream(tmp))).withCloseable { zos ->
+        ordered.each { name ->
+            def entry = new java.util.zip.ZipEntry(name)
+            entry.setTimeLocal(java.time.LocalDateTime.of(1980, 2, 1, 0, 0, 0))
+            zos.putNextEntry(entry)
+            if (payload[name] != null) { zos.write(payload[name]) }
+            zos.closeEntry()
+        }
+    }
+    java.nio.file.Files.move(tmp.toPath(), jarFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+}
+
+tasks.named('jar') {
+    doLast { task ->
+        def jarFile = task.archiveFile.get().asFile
+        canonicalizeJar(jarFile)
+        logger.lifecycle("[BL-01b] JAR 已规范化：丢弃根 module-info.class，条目按名排序且清单居首，时间戳固定")
+    }
+}
