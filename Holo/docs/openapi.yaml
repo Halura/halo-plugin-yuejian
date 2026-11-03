@@ -686,9 +686,13 @@ paths:
       tags: [主人接口（O）]
       summary: 当前周期统计（T06）
       description: |
-        mode 必填 ∈ weekly/monthly/annually/overall（本地时区 Asia/Shanghai 周一起算）。
-        只查当前周期；该周期从未同步时 404，message 携带「UNFETCHED：统计周期 X 尚未同步」。
-        不接受任意起止日期参数。
+        mode 必填 ∈ weekly/monthly/annually/overall（按插件设置的时区周一起算，默认 Asia/Shanghai）。
+        只查**既定统计周期**；该周期从未同步时 404，message 携带「UNFETCHED：统计周期 X 尚未同步」。
+
+        **不支持自定义起止日期**（BL-07 / D1=A）：只要请求里出现 `from` 或 `to`（含空值、
+        只给其一、两者都给、重复参数），一律返回 400 `VALIDATION_FAILED`，message 固定为
+        「统计接口只支持既定统计周期（weekly/monthly/annually/overall），不支持自定义起止日期参数 from/to」。
+        这两个参数既不会被静默忽略，也不会被解释成任意日期区间；本端点没有任意区间统计能力。
       parameters:
         - {name: mode, in: query, required: true, schema: {type: string, enum: [weekly, monthly, annually, overall]}}
       responses:
@@ -702,7 +706,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/OkStats'
         '400':
-          description: 缺 mode 或 mode 不支持
+          description: |
+            缺 mode、mode 不支持，或出现 `from`/`to`（拒绝自定义起止日期）。
+            from/to 的 message 固定：「统计接口只支持既定统计周期（weekly/monthly/annually/overall），
+            不支持自定义起止日期参数 from/to」；鉴权先于该参数校验，未鉴权调用方只会看到 403。
           content:
             application/json:
               schema:

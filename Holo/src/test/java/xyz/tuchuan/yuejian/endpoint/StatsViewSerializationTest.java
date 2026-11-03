@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -79,9 +81,13 @@ class StatsViewSerializationTest {
     @BeforeEach
     void setUp() {
         OwnerGuard ownerGuard = mock(OwnerGuard.class);
-        CsrfGuard csrfGuard = mock(CsrfGuard.class);
         when(ownerGuard.requireOwner(any())).thenReturn(Mono.just("owner"));
-        routes = new QueryEndpoint(ownerGuard, csrfGuard,
+        routes = endpointWith(ownerGuard);
+    }
+
+    /** 用指定 OwnerGuard 组装真实端点的 RouterFunction（用于鉴权顺序测试）。 */
+    private RouterFunction<ServerResponse> endpointWith(OwnerGuard ownerGuard) {
+        return new QueryEndpoint(ownerGuard, mock(CsrfGuard.class),
             mock(ShelfQueryService.class), mock(EntryDetailService.class),
             mock(NotebooksQueryService.class), mock(AnnotationQueryService.class),
             statsQuery, mock(DiscoveryService.class), mock(PageTokenService.class)).endpoint();
@@ -212,6 +218,92 @@ class StatsViewSerializationTest {
         assertThat(response.statusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(root.path("error").path("code").asText()).isEqualTo("VALIDATION_FAILED");
         assertThat(root.path("error").path("message").asText()).contains("不支持");
+    }
+
+    // ------------------------------------------- BL-07：from/to 显式拒绝（D1=A）
+
+    @ParameterizedTest(name = "拒绝 from/to：{0}")
+    @ValueSource(strings = {
+        // 只给其一
+        "/stats?mode=weekly&from=2026-01-01",
+        "/stats?mode=weekly&to=2026-01-31",
+        // 两者都给
+        "/stats?mode=weekly&from=2026-01-01&to=2026-01-31",
+        // 空值（queryParam 只看第一个值会漏判，必须用 queryParams().containsKey）
+        "/stats?mode=weekly&from=",
+        "/stats?mode=weekly&to=",
+        "/stats?mode=weekly&from=&to=",
+        // 重复参数
+        "/stats?mode=weekly&from=a&from=b",
+        "/stats?mode=weekly&from=x&to=y&from=z",
+        // 连 mode 都没有：from/to 的拒绝仍然优先，文案不变
+        "/stats?from=2026-01-01",
+    })
+    @DisplayName("BL-07：任何 from/to 都显式 400 VALIDATION_FAILED，文案固定且不提具体取值")
+    void rejectsAnyFromOrToWithStable400(String pathWithQuery) throws Exception {
+        ServerResponse response = handle(pathWithQuery);
+        JsonNode root = readJson(bodyOf(response));
+
+        assertThat(response.statusCode()).as("from/to 必须 400").isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(root.path("error").path("code").asText()).isEqualTo("VALIDATION_FAILED");
+        String message = root.path("error").path("message").asText();
+        // 逐字稳定：四种周期名与「不支持自定义起止日期」都在，且不回显用户传的值
+        assertThat(message).isEqualTo(QueryEndpoint.STATS_RANGE_UNSUPPORTED_MESSAGE);
+        assertThat(message).contains("weekly", "monthly", "annually", "overall",
+            "不支持自定义起止日期");
+        assertThat(message).doesNotContain("2026-01-01", "2026-01-31");
+        // 不静默忽略、也不解释成任意区间：根本没有调用统计服务
+        verify(statsQuery, never()).current(any());
+    }
+
+    @Test
+    @DisplayName("BL-07 对照组：同一 mode 不带 from/to 仍 200 且 data 形状不变")
+    void withoutFromToStillReturnsFlatData() throws Exception {
+        when(statsQuery.current("weekly")).thenReturn(Mono.just(model("weekly", "2026-W42")));
+
+        ServerResponse ok = handle("/stats?mode=weekly");
+        assertContractShape(readJson(bodyOf(ok)), "weekly", "2026-W42");
+        verify(statsQuery).current("weekly");
+
+        ServerResponse rejected = handle("/stats?mode=weekly&from=2026-01-01");
+        assertThat(rejected.statusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(readJson(bodyOf(rejected)).path("error").path("code").asText())
+            .isEqualTo("VALIDATION_FAILED");
+    }
+
+    @Test
+    @DisplayName("BL-07：带 from/to 且该周期未同步时仍是 400，不会掉成 404（拒绝在取数之前）")
+    void fromToRejectionPrecedesUnfetched404() throws Exception {
+        when(statsQuery.current(any())).thenReturn(Mono.error(
+            YuejianApiException.notFound("UNFETCHED：统计周期 2026-W42 尚未同步")));
+
+        ServerResponse response = handle("/stats?mode=weekly&to=2026-01-31");
+        JsonNode root = readJson(bodyOf(response));
+
+        assertThat(response.statusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(root.path("error").path("code").asText()).isEqualTo("VALIDATION_FAILED");
+        assertThat(root.path("error").path("message").asText())
+            .isEqualTo(QueryEndpoint.STATS_RANGE_UNSUPPORTED_MESSAGE);
+        verify(statsQuery, never()).current(any());
+    }
+
+    @Test
+    @DisplayName("BL-07：鉴权先于参数校验——非主人带 from/to 仍是既有 OWNER_REQUIRED，不暴露参数错误")
+    void authPrecedesFromToRejection() throws Exception {
+        OwnerGuard denying = mock(OwnerGuard.class);
+        when(denying.requireOwner(any())).thenReturn(Mono.error(
+            YuejianApiException.ownerRequired("需要主人权限")));
+        routes = endpointWith(denying);
+
+        ServerResponse response = handle("/stats?mode=weekly&from=2026-01-01");
+        JsonNode root = readJson(bodyOf(response));
+
+        assertThat(response.statusCode()).as("鉴权失败先返回 403").isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(root.path("error").path("code").asText()).isEqualTo("OWNER_REQUIRED");
+        assertThat(root.path("error").path("message").asText())
+            .as("不得把参数错误暴露给未鉴权调用方")
+            .doesNotContain("from/to", "自定义起止日期");
+        verify(statsQuery, never()).current(any());
     }
 
     // ---------------------------------------------------------------- helpers

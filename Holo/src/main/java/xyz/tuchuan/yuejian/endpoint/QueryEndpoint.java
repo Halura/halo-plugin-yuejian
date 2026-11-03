@@ -161,9 +161,26 @@ public class QueryEndpoint implements CustomEndpoint {
         }));
     }
 
+    /**
+     * from/to 被拒绝时的固定文案（BL-07 / D1=A）。
+     *
+     * <p>「稳定、可测试」指：无论只给 from、只给 to、两者都给、给空值或重复参数，message 都是这一条，
+     * 不拼入具体取值，方便前端/测试逐字断言，也避免把用户输入回显进错误体。
+     */
+    static final String STATS_RANGE_UNSUPPORTED_MESSAGE =
+        "统计接口只支持既定统计周期（weekly/monthly/annually/overall），不支持自定义起止日期参数 from/to";
+
     private Mono<ServerResponse> statsCurrent(ServerRequest request) {
         ServerWebExchange exchange = request.exchange();
         return ApiResponses.wrap(exchange, ownerGuard.requireOwner(exchange).flatMap(owner -> {
+            // BL-07 / D1=A：from/to 一律显式拒绝——不静默忽略，也不解释成任意日期区间。
+            // 用 queryParams().containsKey 而不是 queryParam()：前者对 `?from=`（空值）与
+            // `?from=a&from=b`（重复参数）都会成立，后者只取第一个值、会漏判空值语义。
+            // 顺序上放在 ownerGuard 之后：鉴权先于参数校验，匿名/非主人不会因参数错误而提前暴露。
+            if (request.queryParams().containsKey("from")
+                || request.queryParams().containsKey("to")) {
+                throw YuejianApiException.validationFailed(STATS_RANGE_UNSUPPORTED_MESSAGE);
+            }
             String mode = request.queryParam("mode")
                 .orElseThrow(() -> YuejianApiException.validationFailed(
                     "缺少必填参数 mode（weekly/monthly/annually/overall）"));
