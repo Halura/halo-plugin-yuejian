@@ -24,7 +24,7 @@
 | **L3 业务** | `note`（3 类） | 私人笔记领域服务 + Markdown 安全 + 导出 | ✅ 完整（独立审查 B05 已签署 PASS；T4 补墓碑写保护、T6 导出按插件时区） |
 | **L3 业务** | `publication`（2 类） | 发布投影（白名单）+ 发布/撤回服务 | ✅ 已验收（T07/B03；T4 补墓碑 409、T6.5 统计发布改两步确认） |
 | **L4 端点** | `endpoint`（9 类，36 条路由） | HTTP 层：公开 / 主人 / Console 三组（新增备份 3 条、`credential-secret`、`GET /reading`） | ✅ 完整（T5 已做 CR API 权限防回归） |
-| **L5 展示** | `ui/` + 主题模板 | Console 配置页 + 博客前台 reading 页面（`templates/yuejian.html`） | ✅ 完整（28 个 `.ts` / 7,007 行；12 文件 / 146 用例；T8 已做视觉自检，等签收） |
+| **L5 展示** | `ui/` + 主题模板 | Console 配置页 + 博客前台 reading 页面（`templates/yuejian.html`） | ✅ 完整（28 个 `.ts` / 7,007 行；12 文件 / 146 用例；T8 已做视觉自检，等签收；**2026-11-03 复测：13 文件 / 180 用例**） |
 | **L5 装配** | `YuejianPlugin` | 插件生命周期：注册/注销模型 Scheme | ✅ 完整 |
 
 ### 1.2 关键设计取向（从代码读出的实际取向）
@@ -235,7 +235,7 @@ Console（console.api 组，requireConsoleAccess）
 | 响应封装 | `support/ApiEnvelope`（Ok / OkList / ListData / Meta / Failure / ErrorBody） | 时间一律 ISO-8601 UTC 字符串 |
 | 错误码 | `support/ApiErrorCode` | 含计划外兜底码 `INTERNAL_ERROR` |
 | 响应出口 | `support/ApiResponses.ok/okList/okStatus/failure/wrap` | 7/7 端点全部走它；逐响应显式 `Cache-Control: no-store`；未预期异常不输出堆栈/类名/DB 路径 |
-| 契约文件 | `docs/openapi.yaml`（2,542 行 / 109,627 B，**31 path / 36 op / 58 schema / 258 `$ref` 零悬挂**） | 前端唯一冻结基线；已由 B02/B10 补齐（2026-10-24 T9 实测更新） |
+| 契约文件 | `docs/openapi.yaml`（2,542 行 / 109,627 B，**31 path / 36 op / 58 schema / 258 `$ref` 零悬挂**；**2026-11-03 复测 2,562 行 / 111,280 B，计数不变**） | 前端唯一冻结基线；已由 B02/B10 补齐（2026-10-24 T9 实测更新） |
 | 数据模型 | `docs/data-model.md`（18,555 B） | 已由 B01/B10 回填至当前实现（`GET O/sync-runs` 仍按 DEC-028 占位） |
 
 **`docs/openapi.yaml` 的滞后情况（2026-10-09 实测，已修复；保留作历史记录）**：当时 31 条真实路由中只记录了 15 条，缺 16 条：
