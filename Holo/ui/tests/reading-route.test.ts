@@ -583,3 +583,157 @@ describe("BL-04 展示层：状态中文化、去内部诊断行与时间本地�
     expect(getEntrySpy).not.toHaveBeenCalled();
   });
 });
+
+describe("BL-05 详情页封面：不拉伸、不露灰块、加载失败回退", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const baseEntry = (over: Record<string, unknown>) => ({
+    entry: {
+      spec: {
+        sourceType: "BOOK",
+        title: "封面测试书",
+        author: "作者",
+        readingState: "READING",
+        ...over,
+      },
+    },
+    capabilities: { detail: true, chapters: false, privateNote: false },
+    components: {},
+  });
+
+  const setupPage = async (route: ReturnType<typeof parseReadingRoute>, owner: unknown) => {
+    const props = reactive({ route, owner });
+    const dummyCtx = { emit: vi.fn(), attrs: {}, slots: {}, expose: () => {} };
+    const setupFn = BookDetailPage.setup as unknown as (p: typeof props, c: unknown) => () => VNode;
+    const render = setupFn(props, dummyCtx);
+    await Promise.resolve();
+    await Promise.resolve();
+    return { props, render };
+  };
+
+  it("无封面 URL：渲染稳定占位（📖），不渲染 img，占用同一个封面容器类", async () => {
+    vi.spyOn(api, "getEntry").mockResolvedValue({
+      data: baseEntry({ coverUrl: null }),
+      meta: { requestId: "r1", fetchedAt: "2026-11-04T00:00:00Z", stale: false },
+    } as never);
+    vi.spyOn(api, "getPrivateNote").mockResolvedValue({
+      data: { exists: false, title: "", markdown: "" },
+      meta: { requestId: "r2", fetchedAt: "2026-11-04T00:00:00Z", stale: false },
+    } as never);
+
+    const { render } = await setupPage(parseReadingRoute("?tab=shelf&entry=bl05-none"), OWNER);
+    const vnode = render();
+
+    const fallback = findByClass(vnode, "is-fallback");
+    expect(fallback).toBeDefined();
+    // 占位仍保留 📖，没有 img 元素
+    expect(findByType(vnode, "img")).toBeUndefined();
+    expect(textOf(fallback)).toContain("📖");
+  });
+
+  it("有封面 URL：渲染 img；触发 onError 后回退到占位，不留下破图", async () => {
+    vi.spyOn(api, "getEntry").mockResolvedValue({
+      data: baseEntry({ coverUrl: "https://example.com/cover.jpg" }),
+      meta: { requestId: "r3", fetchedAt: "2026-11-04T00:00:00Z", stale: false },
+    } as never);
+    vi.spyOn(api, "getPrivateNote").mockResolvedValue({
+      data: { exists: false, title: "", markdown: "" },
+      meta: { requestId: "r4", fetchedAt: "2026-11-04T00:00:00Z", stale: false },
+    } as never);
+
+    const { render } = await setupPage(parseReadingRoute("?tab=shelf&entry=bl05-url"), OWNER);
+    const vnode = render();
+
+    const img = findByType(vnode, "img") as Record<string, unknown> | undefined;
+    expect(img).toBeDefined();
+    expect((img?.props as Record<string, unknown>).src).toBe("https://example.com/cover.jpg");
+    expect((img?.props as Record<string, unknown>).alt).toBe("《封面测试书》封面");
+    expect(findByClass(vnode, "is-fallback")).toBeUndefined();
+
+    // 模拟图片加载失败
+    const onError = (img?.props as Record<string, unknown> & { onError?: () => void }).onError;
+    expect(typeof onError).toBe("function");
+    onError?.();
+
+    const after = render();
+    expect(findByType(after, "img")).toBeUndefined();
+    expect(findByClass(after, "is-fallback")).toBeDefined();
+  });
+
+  it("访客公开详情：封面渲染与主人一致（有 URL 渲染 img、无 URL 渲染占位）", async () => {
+    const publicBase = (over: Record<string, unknown>) => ({
+      publicationId: "p-bl05",
+      sourceType: "BOOK",
+      sourceId: "src-bl05",
+      title: "访客封面书",
+      author: "公开作者",
+      publisher: "公开出版社",
+      intro: "公开简介",
+      publishedAt: "2026-10-01T00:00:00Z",
+      ...over,
+    });
+
+    // 有封面
+    vi.spyOn(api, "getPublicBook").mockResolvedValueOnce({
+      data: publicBase({ coverUrl: "https://example.com/pub.jpg" }),
+      meta: { requestId: "p1", fetchedAt: "2026-11-04T00:00:00Z", stale: false },
+    } as never);
+    const withCover = await setupPage(parseReadingRoute("?tab=shelf&publication=p-bl05"), null);
+    const img = findByType(withCover.render(), "img") as Record<string, unknown> | undefined;
+    expect(img).toBeDefined();
+    expect((img?.props as Record<string, unknown>).src).toBe("https://example.com/pub.jpg");
+
+    // 失败 → 回退（与主人分支同一实现）
+    const onError = (img?.props as Record<string, unknown> & { onError?: () => void }).onError;
+    onError?.();
+    expect(findByType(withCover.render(), "img")).toBeUndefined();
+    expect(findByClass(withCover.render(), "is-fallback")).toBeDefined();
+
+    // 无封面
+    vi.spyOn(api, "getPublicBook").mockResolvedValueOnce({
+      data: publicBase({ coverUrl: null }),
+      meta: { requestId: "p2", fetchedAt: "2026-11-04T00:00:00Z", stale: false },
+    } as never);
+    const noCover = await setupPage(parseReadingRoute("?tab=shelf&publication=p-bl05-none"), null);
+    const vnode = noCover.render();
+    expect(findByType(vnode, "img")).toBeUndefined();
+    expect(textOf(findByClass(vnode, "is-fallback"))).toContain("📖");
+  });
+
+  it("切换到另一本书时重置失败标记：上一本的加载失败不影响下一本的封面", async () => {
+    const getEntrySpy = vi
+      .spyOn(api, "getEntry")
+      .mockResolvedValueOnce({
+        data: baseEntry({ title: "第一本", coverUrl: "https://example.com/a.jpg" }),
+        meta: { requestId: "r5", fetchedAt: "2026-11-04T00:00:00Z", stale: false },
+      } as never)
+      .mockResolvedValueOnce({
+        data: baseEntry({ title: "第二本", coverUrl: "https://example.com/b.jpg" }),
+        meta: { requestId: "r6", fetchedAt: "2026-11-04T00:00:00Z", stale: false },
+      } as never);
+    vi.spyOn(api, "getPrivateNote").mockResolvedValue({
+      data: { exists: false, title: "", markdown: "" },
+      meta: { requestId: "r7", fetchedAt: "2026-11-04T00:00:00Z", stale: false },
+    } as never);
+
+    const { props, render } = await setupPage(parseReadingRoute("?tab=shelf&entry=bl05-first"), OWNER);
+    const first = render();
+    const firstImg = findByType(first, "img") as Record<string, unknown> | undefined;
+    (firstImg?.props as Record<string, unknown> & { onError?: () => void }).onError?.();
+    expect(findByType(render(), "img")).toBeUndefined();
+
+    // 换书：路由变化 → 失败标记重置 + 重新取详情
+    props.route = parseReadingRoute("?tab=shelf&entry=bl05-second");
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getEntrySpy).toHaveBeenCalledTimes(2);
+
+    const second = render();
+    const secondImg = findByType(second, "img") as Record<string, unknown> | undefined;
+    expect(secondImg).toBeDefined();
+    expect((secondImg?.props as Record<string, unknown>).src).toBe("https://example.com/b.jpg");
+  });
+});

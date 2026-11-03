@@ -457,6 +457,15 @@
 .yuejian-feature__detail-cover {
   width: 140px;
   flex-shrink: 0;
+  /* BL-05：详情卡片是 row 方向的 flex 容器，默认 align-items:stretch 会把封面容器拉到
+     与右侧信息等高；此时 aspect-ratio 不生效，而 <img> 的 height:100% 又不会按被拉伸的
+     高度解析，图片只按自身比例占上半部分，下方就露出容器背景色（即用户看到的「灰块」）。
+     改为 flex-start：封面高度由 aspect-ratio(3/4) 决定，图片再按 100% 铺满并裁切。 */
+  align-self: flex-start;
+  /* 容器自身用 flex：让 <img> 作为 flex 项被拉伸铺满。实测「aspect-ratio 推出的高度」不会为
+     子元素的 height:100% 提供参照（图片会按自身比例溢出 13px，靠 overflow 只裁掉底部），
+     而 flex 项拉伸后 height:100% 正好等于容器高度，object-fit: cover 才能做居中裁切。 */
+  display: flex;
   border-radius: 6px;
   overflow: hidden;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1);
@@ -508,6 +517,9 @@
   .yuejian-feature__detail-cover {
     width: 120px;
     margin: 0 auto;
+    /* 列方向时交叉轴是水平的：auto 的 align-self 会退回卡片上的 align-items:center，
+       这里显式写 center，避免上面 flex-start 造成窄屏靠左。 */
+    align-self: center;
   }
 
   .yuejian-feature__detail-info {

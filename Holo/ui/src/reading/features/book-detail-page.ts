@@ -239,6 +239,8 @@ export const BookDetailPage = defineComponent({
     const entryLoader = createLoader<EntryDetailData>(sequencer, () => false);
     const publicLoader = createLoader<PublicBook>(sequencer, () => false);
 
+    /** 封面加载失败标记（BL-05）：失败后回退到稳定占位，不留下破图与空框。 */
+    const coverFailed = ref(false);
     const sideExtra = shallowRef<string>("");
     const sideExtraBusy = ref(false);
     const sideExtraError = ref("");
@@ -347,6 +349,8 @@ export const BookDetailPage = defineComponent({
     watch(
       [() => props.route, () => props.owner],
       ([currentRoute, currentOwner]) => {
+        // 换条目/换公开书目时重置封面失败态，避免沿用上一个 URL 的失败结果
+        coverFailed.value = false;
         if (currentRoute.error) {
           return;
         }
@@ -368,6 +372,25 @@ export const BookDetailPage = defineComponent({
         sequencer.cancelAll();
       });
     }
+
+    /**
+     * 详情页封面：有合法 URL 且未失败时渲染图片，否则回退到稳定占位。
+     * 主人与访客详情共用同一实现（BL-05 要求两侧渲染一致）。
+     */
+    const renderCover = (coverUrl: string | null | undefined, title: string): VNodeChild =>
+      coverUrl && !coverFailed.value
+        ? h("div", { class: "yuejian-feature__detail-cover" }, [
+            h("img", {
+              src: coverUrl,
+              alt: `《${displayBookTitle(title)}》封面`,
+              loading: "lazy",
+              decoding: "async",
+              onError: () => {
+                coverFailed.value = true;
+              },
+            }),
+          ])
+        : h("div", { class: "yuejian-feature__detail-cover is-fallback" }, "📖");
 
     const renderHeader = () =>
       h("div", { class: "yuejian-feature__detail-header" }, [
@@ -431,20 +454,7 @@ export const BookDetailPage = defineComponent({
 
               return h("div", { class: "yuejian-feature__detail-content" }, [
                 h("div", { class: "yuejian-feature__detail-card" }, [
-                  info.coverUrl
-                    ? h("div", { class: "yuejian-feature__detail-cover" }, [
-                        h("img", {
-                          src: info.coverUrl,
-                          alt: `《${displayBookTitle(info.title)}》封面`,
-                          loading: "lazy",
-                          decoding: "async",
-                        }),
-                      ])
-                    : h(
-                        "div",
-                        { class: "yuejian-feature__detail-cover is-fallback" },
-                        "📖",
-                      ),
+                  renderCover(info.coverUrl, info.title),
                   h("div", { class: "yuejian-feature__detail-info" }, [
                     h("h1", { class: "yuejian-feature__detail-title" }, displayBookTitle(info.title)),
                     kv("作者", info.author),
@@ -511,20 +521,7 @@ export const BookDetailPage = defineComponent({
             render: (data) =>
               h("div", { class: "yuejian-feature__detail-content" }, [
                 h("div", { class: "yuejian-feature__detail-card" }, [
-                  data.coverUrl
-                    ? h("div", { class: "yuejian-feature__detail-cover" }, [
-                        h("img", {
-                          src: data.coverUrl,
-                          alt: `《${displayBookTitle(data.title)}》封面`,
-                          loading: "lazy",
-                          decoding: "async",
-                        }),
-                      ])
-                    : h(
-                        "div",
-                        { class: "yuejian-feature__detail-cover is-fallback" },
-                        "📖",
-                      ),
+                  renderCover(data.coverUrl, data.title),
                   h("div", { class: "yuejian-feature__detail-info" }, [
                     h("h1", { class: "yuejian-feature__detail-title" }, displayBookTitle(data.title)),
                     kv("作者", data.author),
