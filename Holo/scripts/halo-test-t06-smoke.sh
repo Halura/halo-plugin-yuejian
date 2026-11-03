@@ -100,9 +100,9 @@ else
 fi
 code="$(curl -s -o /dev/null -w '%{http_code}' -b "$COOKIES" -H "Origin: $ORIGIN" "$UC_API/stats?mode=daily")"
 check "stats mode=daily 400" 400 "$code"
-# 不收任意起止日期：若实现忽略未知参数则 200 也如实记录（以实测为准）
+# 不收任意起止日期：显式 400 VALIDATION_FAILED（BL-07 / CCP-BL07-01）
 code="$(curl -s -o "$TMP_DIR/t06-stats3.json" -w '%{http_code}' -b "$COOKIES" -H "Origin: $ORIGIN" "$UC_API/stats?mode=weekly&from=2026-01-01&to=2026-01-31")"
-echo "  INFO stats 任意起止日期参数 → HTTP ${code}（观测值，语义以实现为准）"
+check "stats 传入 from/to 参数 400" 400 "$code" "$(head -c 200 "$TMP_DIR/t06-stats3.json" 2>/dev/null || true)"
 # 3.4 entries/{id} 与 chapters/annotations
 code="$(curl -s -o "$TMP_DIR/t06-e.json" -w '%{http_code}' -b "$COOKIES" -H "Origin: $ORIGIN" "$UC_API/entries/nonexistent-entry")"
 check "entries 未知 entryId 404" 404 "$code"
