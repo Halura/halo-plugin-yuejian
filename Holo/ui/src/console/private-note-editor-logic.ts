@@ -131,6 +131,18 @@ export const BANNED_RICHTEXT_EXTENSIONS = [
   "taskList",
 ] as const;
 
+/**
+ * KNOWN LIMITATION（BL-06 / BACKLOG P2-5，判定见 `.local/evidence/backlog-closeout/BL-06/BL-06-report.md`）：
+ * 即使上面把 `highlight` / `color` / `textStyle` 都置为 false，宿主气泡菜单里仍会显示「高亮」「字体颜色」
+ * 两个**点了没反应**的按钮。
+ *
+ * 原因是它们不来自这两个扩展的 `getToolbarItems`，而是写死在宿主 `ExtensionText`（`@halo-dev/richtext-editor`）
+ * 默认 `getBubbleMenu()` 返回的 `items` 数组里（priority 70 / 80）；`ExtensionsKit` 只有“整扩展开/关”与
+ * “整份替换 getBubbleMenu”，没有“按菜单项过滤”的官方能力，`RichTextEditor` 组件也只有 editor/contentStyles/locale
+ * 三个 props。要隐藏只能重写整份 items（其中组件未对外导出）＝patch 宿主内部实现，会在宿主升级时失效，
+ * 因此按 D3 收口为已知限制：**不放宽 HtmlSafety 白名单、不打开这两个扩展、也不改宿主**。
+ */
+
 export type BannedRichTextExtension = (typeof BANNED_RICHTEXT_EXTENSIONS)[number];
 
 /**
