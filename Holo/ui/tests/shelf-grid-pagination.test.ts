@@ -41,6 +41,15 @@ import {
 } from "../src/reading/features/shelf-page";
 import * as api from "../src/shared/api";
 import type { ShelfItem, ShelfPage as ApiShelfPage } from "../src/shared/contract";
+import {
+  BOOK_TITLE_PLACEHOLDER,
+  ENTRY_TYPE_LABELS,
+  READING_STATE_LABELS,
+  displayBookTitle,
+  entryTypeLabel,
+  readingStateLabel,
+} from "../src/shared/format";
+import { BookCard } from "../src/reading/components/book-card";
 
 function makeBook(id: string, index: number): ShelfItem {
   return {
@@ -400,5 +409,158 @@ describe("Criterion 2 & 5: ShelfPage 组件渲染与响应式行为", () => {
 
     const vnode = render();
     expect(vnode).toBeDefined();
+  });
+});
+
+describe("BL-04 书架展示层：状态中文化、空值回退与空书名占位", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** 收集 VNode 树里的文本节点（组件测试只断言可见文案，不引入 DOM 依赖）。 */
+  function textOf(node: unknown): string {
+    const parts: string[] = [];
+    const visit = (n: any): void => {
+      if (!n || typeof n !== "object") {
+        return;
+      }
+      if (typeof n.children === "string") {
+        parts.push(n.children);
+      }
+      const children = n.children;
+      if (Array.isArray(children)) {
+        children.forEach(visit);
+      }
+      if (n.component && typeof n.component === "object" && typeof n.component.setup === "function") {
+        // 子组件不在这里展开：只取挂载时的 props（书名由父层传入）
+        const props = n.props ?? {};
+        Object.values(props).forEach((v) => {
+          if (typeof v === "string") {
+            parts.push(v);
+          }
+        });
+      }
+    };
+    visit(node);
+    return parts.join(" ");
+  }
+
+  it("阅读状态枚举中文化：READING/FINISHED/NOT_STARTED/UNKNOWN", () => {
+    expect(readingStateLabel("READING")).toBe("阅读中");
+    expect(readingStateLabel("FINISHED")).toBe("已读完");
+    expect(readingStateLabel("NOT_STARTED")).toBe("未开始");
+    expect(readingStateLabel("UNKNOWN")).toBe("未知");
+    // 大小写/空白容错，但绝不回显英文常量
+    expect(readingStateLabel(" reading ")).toBe("阅读中");
+    for (const raw of ["READING", "FINISHED", "NOT_STARTED", "UNKNOWN"]) {
+      expect(readingStateLabel(raw)).not.toBe(raw);
+    }
+  });
+
+  it("阅读状态未知/空值的中性回退：空值给空串、未知非空值给「未知」，都不崩溃", () => {
+    expect(readingStateLabel("")).toBe("");
+    expect(readingStateLabel(null)).toBe("");
+    expect(readingStateLabel(undefined)).toBe("");
+    expect(readingStateLabel("   ")).toBe("");
+    // 未在枚举表里的值 → 中性回退，不抛异常、不显示原始英文
+    expect(readingStateLabel("WANT_TO_READ")).toBe("未知");
+    expect(readingStateLabel("some_future_state")).toBe("未知");
+    expect(readingStateLabel(123 as never)).toBe("");
+    expect(Object.values(READING_STATE_LABELS)).toEqual(["阅读中", "已读完", "未开始", "未知"]);
+  });
+
+  it("条目类型枚举中文化；未知类型不回显英文常量", () => {
+    expect(entryTypeLabel("BOOK")).toBe("电子书");
+    expect(entryTypeLabel("ALBUM")).toBe("有声书");
+    expect(entryTypeLabel("MP")).toBe("公众号");
+    expect(entryTypeLabel(" book ")).toBe("电子书");
+    expect(entryTypeLabel("WEREAD")).toBe(""); // 数据里的非枚举值 → 省略，不回显
+    expect(entryTypeLabel(null)).toBe("");
+    expect(Object.values(ENTRY_TYPE_LABELS)).toEqual(["电子书", "有声书", "公众号"]);
+  });
+
+  it("空书名显示「书名暂缺」占位：不留白、不回退 entryId", () => {
+    expect(displayBookTitle("三体")).toBe("三体");
+    expect(displayBookTitle("  三体  ")).toBe("三体");
+    expect(displayBookTitle("")).toBe(BOOK_TITLE_PLACEHOLDER);
+    expect(displayBookTitle("   ")).toBe(BOOK_TITLE_PLACEHOLDER);
+    expect(displayBookTitle(null)).toBe(BOOK_TITLE_PLACEHOLDER);
+    expect(displayBookTitle(undefined)).toBe(BOOK_TITLE_PLACEHOLDER);
+    // 永远不等于 entryId
+    expect(displayBookTitle("")).not.toBe("e-abc");
+    expect(BOOK_TITLE_PLACEHOLDER).toBe("书名暂缺");
+  });
+
+  /** 遍历 vnode 树，收集所有子组件上某个 prop 的字符串值。 */
+  function collectProp(node: unknown, key: string): string[] {
+    const values: string[] = [];
+    const visit = (n: any): void => {
+      if (!n || typeof n !== "object") {
+        return;
+      }
+      const props = n.props ?? {};
+      if (typeof props[key] === "string") {
+        values.push(props[key]);
+      }
+      if (Array.isArray(n.children)) {
+        n.children.forEach(visit);
+      }
+    };
+    visit(node);
+    return values;
+  }
+
+  it("BookCard 渲染空书名时显示「书名暂缺」，不留白、不显示 entryId", () => {
+    const setupFn = BookCard.setup as (p: any, c: any) => () => VNode;
+    const render = setupFn(
+      { title: "", author: "", coverUrl: "", stateLabel: "电子书 · 阅读中" },
+      { emit: () => {}, attrs: {}, slots: {}, expose: () => {} },
+    );
+    const text = textOf(render());
+    expect(text).toContain(BOOK_TITLE_PLACEHOLDER);
+    expect(text).toContain("电子书 · 阅读中");
+    expect(text).not.toContain("e-book-1");
+  });
+
+  it("ShelfPage 渲染：传给卡片的书名/状态已是中文，空书名给占位，不出现 entryId", async () => {
+    const items: ShelfItem[] = [
+      { ...makeBook("e-book-1", 1), title: "", readingState: "READING" },
+      { ...makeBook("e-book-2", 2), readingState: "FINISHED" },
+      { ...makeBook("e-book-3", 3), readingState: null },
+      { ...makeBook("e-book-4", 4), type: "ALBUM" as never, readingState: "UNKNOWN" },
+    ];
+    vi.spyOn(api, "listShelf").mockResolvedValue({
+      data: { items, page: 1, size: 6, total: items.length, lastSuccessfulShelfAt: null },
+    } as never);
+
+    const owner = { username: "admin", csrfToken: "test-token" };
+    const props = { owner };
+    const dummyCtx = { emit: () => {}, attrs: {}, slots: {}, expose: () => {} };
+    const setupFn = ShelfPage.setup as (p: typeof props, ctx: any) => () => VNode;
+    const render = setupFn(props, dummyCtx);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    const vnode = render();
+
+    const titles = collectProp(vnode, "title");
+    const stateLabels = collectProp(vnode, "stateLabel");
+
+    // 空书名那条传给卡片的是占位，而不是空串
+    expect(titles).toContain(BOOK_TITLE_PLACEHOLDER);
+    // 状态/类型已中文化
+    expect(stateLabels).toContain("电子书 · 阅读中");
+    expect(stateLabels).toContain("电子书 · 已读完");
+    expect(stateLabels).toContain("有声书 · 未知");
+    // 空阅读状态不渲染成「未知」
+    expect(stateLabels).toContain("电子书");
+    // 不出现原始英文枚举
+    for (const label of stateLabels) {
+      expect(label).not.toMatch(/\b(READING|FINISHED|NOT_STARTED|UNKNOWN|BOOK|ALBUM|MP)\b/);
+    }
+    // 不把 entryId 当标题
+    for (const id of ["e-book-1", "e-book-2", "e-book-3", "e-book-4"]) {
+      expect(titles).not.toContain(id);
+    }
   });
 });

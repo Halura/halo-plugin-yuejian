@@ -23,6 +23,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { reactive, type VNode } from "vue";
 
 import * as api from "../src/shared/api";
+import { BOOK_TITLE_PLACEHOLDER, formatLocalDateTime } from "../src/shared/format";
 import type { EntryDetailData, PublicBook } from "../src/shared/contract";
 import {
   BookDetailPage,
@@ -446,5 +447,139 @@ describe("F04 Area 5: 面板调度与中性加载态（ReadingPanel）", () => {
     expect(text).toContain("正在验证身份与载入页面…");
     expect(getEntrySpy).not.toHaveBeenCalled();
     expect(getPublicBookSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("BL-04 展示层：状态中文化、去内部诊断行与时间本地化（D2=A）", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const setupDetail = async (route: ReturnType<typeof parseReadingRoute>, owner: unknown) => {
+    const props = reactive({ route, owner });
+    const dummyCtx = { emit: vi.fn(), attrs: {}, slots: {}, expose: () => {} };
+    const setupFn = BookDetailPage.setup as unknown as (p: typeof props, c: unknown) => () => VNode;
+    const render = setupFn(props, dummyCtx);
+    await Promise.resolve();
+    await Promise.resolve();
+    return render();
+  };
+
+  it("时间本地化：同一 ISO 在 Asia/Shanghai 与 UTC 下显示不同且各自正确（显式时区，不依赖运行机默认）", () => {
+    const iso = "2026-10-29T20:00:00Z";
+    const shanghai = formatLocalDateTime(iso, { timeZone: "Asia/Shanghai" });
+    const utc = formatLocalDateTime(iso, { timeZone: "UTC" });
+
+    // 计划 §5 BL-04 C04 的固定断言：上海 10-30 04:00，UTC 10-29 20:00
+    expect(shanghai).toBe("2026-10-30 04:00（GMT+8）");
+    expect(utc).toBe("2026-10-29 20:00（GMT+0）");
+    expect(shanghai).not.toBe(utc);
+    // 两者都标注时区，且都不直出 ISO 串
+    for (const text of [shanghai, utc]) {
+      expect(text).toMatch(/（GMT[+-]\d+）$/);
+      expect(text).not.toContain("2026-10-29T20:00:00Z");
+    }
+  });
+
+  it("时间本地化：缺失/非法时间给中性回退「—」，不抛异常", () => {
+    expect(formatLocalDateTime("")).toBe("—");
+    expect(formatLocalDateTime("   ")).toBe("—");
+    expect(formatLocalDateTime(null)).toBe("—");
+    expect(formatLocalDateTime(undefined)).toBe("—");
+    expect(formatLocalDateTime("not-a-time")).toBe("—");
+  });
+
+  it("主人详情：阅读状态/类型显示中文，且不再输出「能力」「组件状态」诊断行", async () => {
+    const fakeData: EntryDetailData = {
+      entry: {
+        spec: {
+          sourceType: "BOOK",
+          title: "状态中文化书籍",
+          author: "作者甲",
+          intro: "简介文本",
+          progressPercent: 42,
+          readingState: "READING",
+        },
+      },
+      capabilities: { detail: true, chapters: true, annotations: true, privateNote: true, similar: false, publication: false },
+      components: { detail: { state: "FRESH" }, annotations: { state: "UNFETCHED" } },
+    };
+    vi.spyOn(api, "getEntry").mockResolvedValue({
+      data: fakeData,
+      meta: { requestId: "req-bl04", fetchedAt: "2026-10-15T00:00:00Z", stale: false },
+    } as never);
+    vi.spyOn(api, "getPrivateNote").mockResolvedValue({
+      data: { exists: false, title: "", markdown: "" },
+      meta: { requestId: "req-n", fetchedAt: "2026-10-15T00:00:00Z", stale: false },
+    } as never);
+
+    const vnode = await setupDetail(parseReadingRoute("?tab=shelf&entry=bl04-book"), OWNER);
+    const text = textOf(vnode);
+
+    // 状态与类型中文化
+    expect(text).toContain("阅读状态");
+    expect(text).toContain("阅读中");
+    expect(text).not.toContain("READING");
+    expect(text).toContain("电子书");
+    expect(text).not.toContain("BOOK");
+
+    // 内部诊断行已移除
+    expect(text).not.toContain("能力");
+    expect(text).not.toContain("组件状态");
+    expect(text).not.toContain("FRESH");
+    expect(text).not.toContain("UNFETCHED");
+
+    // 判断逻辑仍在：chapters 能力为真 → 仍出现「载入章节目录」
+    expect(text).toContain("载入章节目录");
+  });
+
+  it("主人详情：书名为空时显示「书名暂缺」占位，不留白也不显示 entryId", async () => {
+    vi.spyOn(api, "getEntry").mockResolvedValue({
+      data: {
+        entry: { spec: { sourceType: "BOOK", title: "", author: "作者乙" } },
+        capabilities: { detail: true, chapters: false },
+        components: {},
+      },
+      meta: { requestId: "req-empty-title", fetchedAt: "2026-10-15T00:00:00Z", stale: false },
+    } as never);
+    vi.spyOn(api, "getPrivateNote").mockResolvedValue({
+      data: { exists: false, title: "", markdown: "" },
+      meta: { requestId: "req-n2", fetchedAt: "2026-10-15T00:00:00Z", stale: false },
+    } as never);
+
+    const vnode = await setupDetail(parseReadingRoute("?tab=shelf&entry=bl04-empty"), OWNER);
+    const text = textOf(vnode);
+
+    expect(text).toContain(BOOK_TITLE_PLACEHOLDER);
+    expect(text).not.toContain("bl04-empty");
+  });
+
+  it("访客详情：发布时间已本地化并带时区标注，且不展示未公开的阅读状态", async () => {
+    const fakePublic: PublicBook = {
+      publicationId: "pub-bl04",
+      sourceType: "BOOK",
+      title: "访客书目",
+      author: "公开作者",
+      publisher: "公开出版社",
+      intro: "公开简介",
+      publishedAt: "2026-10-01T00:00:00Z",
+    };
+    vi.spyOn(api, "getPublicBook").mockResolvedValue({
+      data: fakePublic,
+      meta: { requestId: "req-pub-bl04", fetchedAt: "2026-10-15T00:00:00Z", stale: false },
+    } as never);
+    const getEntrySpy = vi.spyOn(api, "getEntry");
+
+    const vnode = await setupDetail(parseReadingRoute("?tab=shelf&publication=pub-bl04"), null);
+    const text = textOf(vnode);
+
+    expect(text).toContain("发布时间");
+    // 本地化后带时区标注，且不直出 ISO
+    expect(text).toMatch(/（GMT[+-]\d+）|（本地时区）/);
+    expect(text).not.toContain("2026-10-01T00:00:00Z");
+    // 未公开的阅读状态不出现在访客页面，更不显示成「未知」
+    expect(text).not.toContain("阅读状态");
+    expect(text).not.toContain("未知");
+    expect(getEntrySpy).not.toHaveBeenCalled();
   });
 });

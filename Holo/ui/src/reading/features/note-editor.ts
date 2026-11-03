@@ -26,6 +26,7 @@ import {
 import type { NoteDetail } from "../../shared/contract";
 import { RequestSequencer, isRequestAbortedError, isYuejianApiError } from "../../shared/http";
 import { createLoader, renderLoadState } from "./loadable";
+import { formatLocalDateTime } from "../../shared/format";
 
 /** 保存结果分类（保留类型以兼容旧模块引用）。 */
 export type SaveOutcome =
@@ -210,7 +211,8 @@ export const NoteEditor = defineComponent({
       const consoleEditUrl = `/console/yuejian/notes?entryId=${encodeURIComponent(props.entryId)}`;
       const statusLine = [
         exists.value ? `服务端版本 ${revision.value ?? "0"}` : "尚未创建笔记",
-        updatedAt.value ? `最后更新 ${updatedAt.value}` : "",
+        // BL-04 / D2=A：时间点按浏览器本地时区显示并标注时区（不再直出后端 ISO 串）。
+        updatedAt.value ? `最后更新 ${formatLocalDateTime(updatedAt.value)}` : "",
       ]
         .filter(Boolean)
         .join(" · ");

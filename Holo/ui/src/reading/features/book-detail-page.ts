@@ -40,6 +40,12 @@ import {
   isYuejianApiError,
 } from "../../shared/http";
 import { createLoader, renderLoadState } from "./loadable";
+import {
+  displayBookTitle,
+  entryTypeLabel,
+  formatLocalDateTime,
+  readingStateLabel,
+} from "../../shared/format";
 import { NoteEditor } from "./note-editor";
 
 export interface ReadingRoute {
@@ -168,7 +174,7 @@ export function extractEntryFields(entry: Record<string, unknown> | null | undef
   if (!entry || typeof entry !== "object") {
     return {
       sourceType: "—",
-      title: "未命名书籍",
+      title: BOOK_TITLE_FALLBACK,
       author: "—",
       coverUrl: "",
       category: "—",
@@ -188,7 +194,7 @@ export function extractEntryFields(entry: Record<string, unknown> | null | undef
 
   return {
     sourceType: str(spec["sourceType"]),
-    title: str(spec["title"], "未命名书籍"),
+    title: str(spec["title"], BOOK_TITLE_FALLBACK),
     author: str(spec["author"]),
     coverUrl: typeof spec["coverUrl"] === "string" ? spec["coverUrl"].trim() : "",
     category: str(spec["category"]),
@@ -202,6 +208,9 @@ export function extractEntryFields(entry: Record<string, unknown> | null | undef
     isbn: str(spec["isbn"]),
   };
 }
+
+/** 书名缺失时的占位文案（与 `shared/format` 保持同一来源）。 */
+const BOOK_TITLE_FALLBACK = displayBookTitle("");
 
 function kv(label: string, value: string | null | undefined): VNodeChild {
   return h("p", { class: "yuejian-feature__kv" }, [
@@ -419,13 +428,6 @@ export const BookDetailPage = defineComponent({
             onRetry: () => void loadOwnerDetail(entryId),
             render: (data) => {
               const info = extractEntryFields(data.entry);
-              const flags = Object.entries(data.capabilities)
-                .filter(([, enabled]) => enabled === true)
-                .map(([name]) => name)
-                .join("、");
-              const compState = Object.entries(data.components)
-                .map(([name, state]) => `${name}:${state.state}`)
-                .join(" · ");
 
               return h("div", { class: "yuejian-feature__detail-content" }, [
                 h("div", { class: "yuejian-feature__detail-card" }, [
@@ -433,7 +435,7 @@ export const BookDetailPage = defineComponent({
                     ? h("div", { class: "yuejian-feature__detail-cover" }, [
                         h("img", {
                           src: info.coverUrl,
-                          alt: `《${info.title}》封面`,
+                          alt: `《${displayBookTitle(info.title)}》封面`,
                           loading: "lazy",
                           decoding: "async",
                         }),
@@ -444,19 +446,17 @@ export const BookDetailPage = defineComponent({
                         "📖",
                       ),
                   h("div", { class: "yuejian-feature__detail-info" }, [
-                    h("h1", { class: "yuejian-feature__detail-title" }, info.title),
+                    h("h1", { class: "yuejian-feature__detail-title" }, displayBookTitle(info.title)),
                     kv("作者", info.author),
                     kv("出版社", info.publisher),
                     kv("分类", info.category),
-                    kv("类型", info.sourceType),
+                    kv("类型", entryTypeLabel(info.sourceType) || "—"),
                     kv(
                       "阅读进度",
                       info.progressPercent !== null ? `${info.progressPercent}%` : "未读/无进度",
                     ),
-                    kv("阅读状态", info.readingState),
+                    kv("阅读状态", readingStateLabel(info.readingState) || "—"),
                     kv("简介", info.intro),
-                    kv("能力", flags || "—"),
-                    kv("组件状态", compState || "—"),
                     data.capabilities.chapters
                       ? h("div", { class: "yuejian-feature__actions" }, [
                           h(
@@ -515,7 +515,7 @@ export const BookDetailPage = defineComponent({
                     ? h("div", { class: "yuejian-feature__detail-cover" }, [
                         h("img", {
                           src: data.coverUrl,
-                          alt: `《${data.title}》封面`,
+                          alt: `《${displayBookTitle(data.title)}》封面`,
                           loading: "lazy",
                           decoding: "async",
                         }),
@@ -526,7 +526,7 @@ export const BookDetailPage = defineComponent({
                         "📖",
                       ),
                   h("div", { class: "yuejian-feature__detail-info" }, [
-                    h("h1", { class: "yuejian-feature__detail-title" }, data.title),
+                    h("h1", { class: "yuejian-feature__detail-title" }, displayBookTitle(data.title)),
                     kv("作者", data.author),
                     kv("分类", data.category),
                     kv("出版方", data.publisher),
@@ -536,7 +536,7 @@ export const BookDetailPage = defineComponent({
                         ? `${data.progressPercent}%`
                         : "—",
                     ),
-                    kv("发布时间", data.publishedAt),
+                    kv("发布时间", formatLocalDateTime(data.publishedAt)),
                     kv("简介", data.intro),
                     h("div", { class: "yuejian-feature__actions" }, [
                       h(

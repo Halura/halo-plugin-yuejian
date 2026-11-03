@@ -317,3 +317,42 @@ describe("Area 3: NoteEditor 前台只读与 Console 引导 (F05-7)", () => {
     expect(vnode.props?.variant).toBe("info");
   });
 });
+
+describe("BL-04 笔记状态行：时间点按本地时区显示并标注时区（D2=A）", () => {
+  const dummyOwner = { csrfToken: "csrf-test" };
+  const dummyProps = { entryId: "entry-book-100", owner: dummyOwner, bookTitle: "人类简史" };
+  const dummyContext = { emit: vi.fn(), attrs: {}, slots: {}, expose: () => {} };
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("状态行显示「最后更新 + 本地时间（时区）」，不再直出后端 ISO 串", async () => {
+    vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
+      data: {
+        entryId: "entry-book-100",
+        exists: true,
+        title: "标题",
+        bodyHtml: "<p>正文</p>",
+        markdown: "正文",
+        revision: "3",
+        updatedAt: "2026-10-15T00:00:00Z",
+      },
+      meta: { timestamp: "2026-10-15T00:00:00Z", requestId: "r-bl04" },
+    });
+
+    const setupFn = NoteEditor.setup as (p: typeof props, ctx: any) => () => VNode;
+    const render = setupFn(dummyProps, dummyContext);
+
+    await vi.waitFor(() => {
+      expect(render().type).toBe("section");
+    });
+
+    const serialized = JSON.stringify(render());
+    expect(serialized).toContain("最后更新");
+    // 形如 2026-10-15 08:00（GMT+8）：带时区标注
+    expect(serialized).toMatch(/最后更新\s*\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}（(GMT[+-]?\d+|本地时区)）/);
+    // 不直出后端 ISO 串
+    expect(serialized).not.toContain("最后更新 2026-10-15T00:00:00Z");
+  });
+});

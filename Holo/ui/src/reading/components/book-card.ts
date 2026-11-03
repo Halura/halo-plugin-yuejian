@@ -3,6 +3,8 @@
 // 展示字段，不请求任何接口、不持有业务状态。封面地址也由调用方给出（B08 负责来源与校验）。
 import { defineComponent, h, ref, watch, type PropType } from "vue";
 
+import { displayBookTitle } from "../../shared/format";
+
 import { ProgressBar } from "./progress-bar";
 
 export const BOOK_CARD_CLASS = "yuejian-book-card";
@@ -45,7 +47,8 @@ export const BookCard = defineComponent({
             {
               type: "button",
               class: `${BOOK_CARD_CLASS}__button`,
-              "aria-label": `打开《${props.title}》`,
+              // BL-04：书名缺失时用占位，不显示空白，也不回退到 entryId。
+              "aria-label": `打开《${displayBookTitle(props.title)}》`,
               onClick: () => emit("open"),
             },
             [
@@ -77,7 +80,7 @@ export const BookCard = defineComponent({
                 "span",
                 { class: `${BOOK_CARD_CLASS}__meta` },
                 [
-                  h("span", { class: `${BOOK_CARD_CLASS}__title` }, props.title),
+                  h("span", { class: `${BOOK_CARD_CLASS}__title` }, displayBookTitle(props.title)),
                   props.author
                     ? h("span", { class: `${BOOK_CARD_CLASS}__author` }, props.author)
                     : null,
@@ -95,7 +98,7 @@ export const BookCard = defineComponent({
           props.progressPercent !== undefined
             ? h(ProgressBar, {
                 percent: props.progressPercent ?? null,
-                label: `${props.title} 阅读进度`,
+                label: `${displayBookTitle(props.title)} 阅读进度`,
               })
             : null,
         ],

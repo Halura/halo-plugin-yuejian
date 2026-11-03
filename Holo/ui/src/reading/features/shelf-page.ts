@@ -28,6 +28,7 @@ import {
   type OwnerContext,
 } from "../../shared/api";
 import type { PublicBook, ShelfItem } from "../../shared/contract";
+import { displayBookTitle, entryTypeLabel, readingStateLabel } from "../../shared/format";
 import { RequestSequencer } from "../../shared/http";
 import { buildBookDetailUrl } from "./book-detail-page";
 import { createLoader, pageSummary, renderLoadState } from "./loadable";
@@ -104,24 +105,30 @@ interface RowPage {
 function ownerRow(item: ShelfItem): ShelfRow {
   return {
     key: item.entryId,
-    title: item.title,
+    // BL-04：书名缺失给「书名暂缺」占位；不显示空白，也不回退到 entryId。
+    title: displayBookTitle(item.title),
     author: item.author ?? "",
     coverUrl: item.coverUrl ?? "",
     progressPercent: item.progressPercent ?? null,
-    stateLabel: [item.type, item.readingState ?? ""].filter(Boolean).join(" · "),
+    // BL-04：类型与阅读状态都转中文；未知值不显示原始英文常量。
+    stateLabel: [entryTypeLabel(item.type), readingStateLabel(item.readingState)]
+      .filter(Boolean)
+      .join(" · "),
   };
 }
 
 function publicRow(item: PublicBook): ShelfRow {
   return {
     key: item.publicationId,
-    title: item.title,
+    title: displayBookTitle(item.title),
     author: item.author ?? "",
     coverUrl: item.coverUrl ?? "",
     // 访客只在主人勾选 includeProgress 时才有进度；缺省为 undefined（不渲染进度条）。
     progressPercent:
       typeof item.progressPercent === "number" ? item.progressPercent : undefined,
-    stateLabel: item.category ?? "公开书目",
+    stateLabel: [item.category || "公开书目", readingStateLabel(item.readingState)]
+      .filter(Boolean)
+      .join(" · "),
   };
 }
 
