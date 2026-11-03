@@ -3,8 +3,10 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { ExtensionsKit, RichTextEditor, useEditor } from "@halo-dev/richtext-editor";
 import {
   CONFLICT_PANEL_TITLE,
+  ENTRY_BOOK_TITLE_PLACEHOLDER,
   buildExtensionsKitOptions,
   conflictSafeHint,
+  entryBookTitleDisplay,
   usePrivateNoteEditor,
   type EntryItem,
 } from "./private-note-editor-logic";
@@ -114,7 +116,7 @@ onMounted(async () => {
             :class="{ active: controller.selectedEntryId.value === item.entryId }"
             @click="controller.selectEntry(item.entryId, item)"
           >
-            {{ item.title }}
+            {{ item.title || ENTRY_BOOK_TITLE_PLACEHOLDER }}
             <small v-if="item.author">({{ item.author }})</small>
           </button>
         </div>
@@ -237,8 +239,12 @@ onMounted(async () => {
     <section v-if="hasSelected" class="yuejian-note-editor__main">
       <div class="yuejian-note-editor__meta-bar">
         <div class="yuejian-note-editor__entry-info">
+          <!-- BL-03：主标题是**书名**（读不到时给「书名暂缺」占位），entryId 只作次要标识。 -->
           <span>当前条目：</span>
-          <strong>{{ controller.entryTitle.value }}</strong>
+          <strong>{{ entryBookTitleDisplay(controller.entryTitle.value, controller.entryMetaLoading.value) }}</strong>
+          <span v-if="controller.entryAuthor.value" class="yuejian-note-editor__entry-author">
+            {{ controller.entryAuthor.value }}
+          </span>
           <code class="yuejian-note-editor__entry-id">{{ controller.selectedEntryId.value }}</code>
         </div>
         <div class="yuejian-note-editor__revision-info">
@@ -453,6 +459,11 @@ onMounted(async () => {
   border-bottom: 1px solid #f3f4f6;
   margin-bottom: 12px;
   font-size: 13px;
+}
+.yuejian-note-editor__entry-author {
+  margin-left: 6px;
+  color: #6b7280;
+  font-size: 12px;
 }
 .yuejian-note-editor__entry-id {
   background: #f3f4f6;

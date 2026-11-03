@@ -7,8 +7,13 @@ import {
   CONFLICT_PANEL_TITLE,
   CONFLICT_SAFE_HINT_CONFLICT,
   CONFLICT_SAFE_HINT_TOMBSTONE,
+  ENTRY_BOOK_TITLE_LOADING,
+  ENTRY_BOOK_TITLE_PLACEHOLDER,
   NOTE_TOMBSTONE_MESSAGE,
   conflictSafeHint,
+  entryBookTitleDisplay,
+  extractEntryBookMeta,
+  noteBookTitleCandidate,
   buildExtensionsKitOptions,
   detectImageInFiles,
   detectImageInHtml,
@@ -982,5 +987,269 @@ describe("BL-02 冲突面板文案：删除中只留一次核心说明 + 一句�
     expect(vue).not.toContain("笔记正在删除清理中");
     // 保留输入提示只有一个出口
     expect(vue.match(/conflictSafeHint\(/g)).toHaveLength(1);
+  });
+});
+
+describe("BL-03 书名/作者展示与深链补取（三种名称严格区分）", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const emptyNote = (entryId: string) => ({
+    data: {
+      entryId,
+      exists: false,
+      title: "",
+      bodyHtml: "",
+      markdown: "",
+      revision: null,
+    },
+    meta: { timestamp: "2026-11-03T00:00:00Z", requestId: "req-empty" },
+  });
+
+  const entryDetail = (entry: Record<string, unknown>) => ({
+    data: { entry, capabilities: { detail: true }, components: {} },
+    meta: { timestamp: "2026-11-03T00:00:00Z", requestId: "req-entry" },
+  });
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  it("entryBookTitleDisplay 永不把 entryId 当标题：未知给占位、加载中给提示", () => {
+    expect(entryBookTitleDisplay("三体")).toBe("三体");
+    expect(entryBookTitleDisplay("  三体  ")).toBe("三体");
+    expect(entryBookTitleDisplay("")).toBe(ENTRY_BOOK_TITLE_PLACEHOLDER);
+    expect(entryBookTitleDisplay("", true)).toBe(ENTRY_BOOK_TITLE_LOADING);
+    // 空书名永远不等于任何 entryId
+    expect(entryBookTitleDisplay("", false)).not.toContain("e-");
+  });
+
+  it("extractEntryBookMeta 只读 title/author 两个字符串字段（兼容 spec 包裹与扁平两种形状）", () => {
+    // 实测形状：data.entry = {apiVersion,kind,metadata,spec}
+    expect(
+      extractEntryBookMeta({
+        apiVersion: "yuejian.tuchuan.xyz/v1alpha1",
+        kind: "YuejianEntry",
+        metadata: { name: "e-abc" },
+        spec: { title: " 书名 ", author: " 作者 ", sourceId: "x", intro: "长文本" },
+      }),
+    ).toEqual({ bookTitle: "书名", author: "作者" });
+    // 扁平形状也兼容
+    expect(extractEntryBookMeta({ title: " 书名 ", author: " 作者 ", sourceId: "x" })).toEqual({
+      bookTitle: "书名",
+      author: "作者",
+    });
+    expect(extractEntryBookMeta({ spec: { title: "", author: null } })).toEqual({ bookTitle: "", author: "" });
+    expect(extractEntryBookMeta(null)).toEqual({ bookTitle: "", author: "" });
+    // entryId / metadata.name 之类的字段不得被当成书名
+    expect(extractEntryBookMeta({ id: "e-abc", name: "x", metadata: { name: "e-abc" } })).toEqual({
+      bookTitle: "",
+      author: "",
+    });
+  });
+
+  it("noteBookTitleCandidate 只接受 bookTitle；笔记 title 不冒充书名", () => {
+    expect(noteBookTitleCandidate({ bookTitle: "黑暗森林" })).toBe("黑暗森林");
+    expect(noteBookTitleCandidate({ bookTitle: "", title: "我的读书笔记" } as never)).toBe("");
+    expect(noteBookTitleCandidate(null)).toBe("");
+  });
+
+  it("搜索结果合并：书名来自书架 title 或笔记 bookTitle，笔记 title 与 entryId 都不当书名", async () => {
+    vi.spyOn(api, "listShelf").mockResolvedValueOnce({
+      data: {
+        items: [
+          { entryId: "e-full", title: "三体", author: "刘慈欣" },
+          { entryId: "e-noauthor", title: "无作者的书" },
+        ],
+      },
+      meta: { timestamp: "2026-11-03T00:00:00Z", requestId: "req-shelf" },
+    } as never);
+    vi.spyOn(api, "listPrivateNotes").mockResolvedValueOnce({
+      data: {
+        items: [
+          // 有 bookTitle：书名可用
+          { entryId: "e-noteonly", revision: "1", title: "我的笔记标题", bookTitle: "笔记里的书名" },
+          // 只有笔记标题、没有 bookTitle：书名必须留空（占位），不得用笔记标题
+          { entryId: "e-titleonly", revision: "1", title: "只有笔记标题" },
+          // 与书架重复：bookTitle 优先，作者缺省时用笔记作者补齐
+          { entryId: "e-noauthor", revision: "2", title: "笔记标题", bookTitle: "笔记侧书名", author: "补来的作者" },
+        ],
+      },
+      meta: { timestamp: "2026-11-03T00:00:00Z", requestId: "req-notes" },
+    } as never);
+
+    const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+    await controller.searchEntries();
+
+    const byId = Object.fromEntries(controller.searchResults.value.map((i) => [i.entryId, i]));
+    expect(byId["e-full"].title).toBe("三体");
+    expect(byId["e-full"].author).toBe("刘慈欣");
+    expect(byId["e-noauthor"].title).toBe("笔记侧书名"); // bookTitle 优先
+    expect(byId["e-noauthor"].author).toBe("补来的作者"); // 缺省时才补作者
+    expect(byId["e-noteonly"].title).toBe("笔记里的书名");
+    expect(byId["e-titleonly"].title).toBe(""); // 笔记标题不冒充书名
+    expect(byId["e-titleonly"].title).not.toBe("只有笔记标题");
+    // 任何候选都不把 entryId 当书名
+    for (const item of controller.searchResults.value) {
+      expect(item.title).not.toBe(item.entryId);
+    }
+  });
+
+  it("深链 entryId 不在前 20 条搜索结果里：用既有 getEntry 补取书名与作者", async () => {
+    vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce(emptyNote("e-deep") as never);
+    const getEntrySpy = vi
+      .spyOn(api, "getEntry")
+      .mockResolvedValueOnce(entryDetail({ title: "深链书名", author: "深链作者" }) as never);
+
+    const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+    controller.searchResults.value = []; // 前 20 条里没有这个 entryId
+    const loaded = await controller.initFromQuery("?entryId=e-deep");
+
+    expect(loaded).toBe("e-deep");
+    expect(getEntrySpy).toHaveBeenCalledWith("e-deep", { csrfToken: "csrf-test" }, expect.anything());
+    expect(getEntrySpy).toHaveBeenCalledTimes(1); // 单条补取，不扫全部分页
+    expect(controller.entryTitle.value).toBe("深链书名");
+    expect(controller.entryAuthor.value).toBe("深链作者");
+    expect(controller.entryMetaLoading.value).toBe(false);
+  });
+
+  it("已有搜索结果元数据时不再发补取请求", async () => {
+    vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce(emptyNote("e-known") as never);
+    const getEntrySpy = vi.spyOn(api, "getEntry");
+
+    const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+    controller.searchResults.value = [{ entryId: "e-known", title: "已知书名", author: "已知作者" }];
+    await controller.initFromQuery("?entryId=e-known");
+
+    expect(getEntrySpy).not.toHaveBeenCalled();
+    expect(controller.entryTitle.value).toBe("已知书名");
+  });
+
+  it("补取失败时显示诚实占位、不弹错、不动正在编辑的内容", async () => {
+    vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
+      data: {
+        entryId: "e-missing",
+        exists: true,
+        title: "笔记标题仍在",
+        bodyHtml: "<p>正文仍在</p>",
+        markdown: "正文仍在",
+        revision: "7",
+      },
+      meta: { timestamp: "2026-11-03T00:00:00Z", requestId: "req-1" },
+    } as never);
+    vi.spyOn(api, "getEntry").mockRejectedValueOnce(new Error("404 条目不存在"));
+
+    const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+    await controller.selectEntry("e-missing");
+
+    expect(controller.entryTitle.value).toBe("");
+    expect(entryBookTitleDisplay(controller.entryTitle.value, controller.entryMetaLoading.value)).toBe(
+      ENTRY_BOOK_TITLE_PLACEHOLDER,
+    );
+    expect(controller.entryMetaLoading.value).toBe(false);
+    // 不弹错盖住编辑区
+    expect(controller.errorMessage.value).toBe("");
+    // 正在编辑的内容不受影响
+    expect(controller.title.value).toBe("笔记标题仍在");
+    expect(controller.bodyHtml.value).toBe("<p>正文仍在</p>");
+    expect(controller.revision.value).toBe("7");
+    expect(controller.dirty.value).toBe(false);
+  });
+
+  it("A→B 快速切换：A 的迟到元数据不得写进 B", async () => {
+    const aMeta = deferred<never>();
+    vi.spyOn(api, "getPrivateNote").mockResolvedValue(emptyNote("e-any") as never);
+    vi.spyOn(api, "getEntry").mockImplementationOnce(() => aMeta.promise as never);
+    vi.spyOn(api, "getEntry").mockResolvedValueOnce(entryDetail({ title: "B 的书名", author: "B 作者" }) as never);
+
+    const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+
+    const pendingA = controller.selectEntry("e-A"); // A 的补取挂起
+    await controller.selectEntry("e-B"); // 切到 B，B 立即补取完成
+    expect(controller.entryTitle.value).toBe("B 的书名");
+
+    aMeta.resolve(entryDetail({ title: "A 的迟到书名", author: "A 作者" }) as never);
+    await pendingA;
+
+    expect(controller.selectedEntryId.value).toBe("e-B");
+    expect(controller.entryTitle.value).toBe("B 的书名"); // A 的迟到结果被丢弃
+    expect(controller.entryAuthor.value).toBe("B 作者");
+  });
+
+  it("补取期间用户的输入不被覆盖（附属显示请求不碰编辑区）", async () => {
+    const metaPromise = deferred<never>();
+    vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce(emptyNote("e-typing") as never);
+    vi.spyOn(api, "getEntry").mockImplementationOnce(() => metaPromise.promise as never);
+
+    const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+    const pending = controller.selectEntry("e-typing");
+
+    // 先让笔记加载阶段完成（补取仍挂起），再模拟用户输入
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(controller.loading.value).toBe(false);
+    controller.title.value = "用户正在输入的标题";
+    controller.bodyHtml.value = "<p>用户正在输入的正文</p>";
+    controller.dirty.value = true;
+
+    metaPromise.resolve(entryDetail({ title: "补取到的书名", author: "补取到的作者" }) as never);
+    await pending;
+
+    expect(controller.entryTitle.value).toBe("补取到的书名");
+    expect(controller.title.value).toBe("用户正在输入的标题");
+    expect(controller.bodyHtml.value).toBe("<p>用户正在输入的正文</p>");
+    expect(controller.dirty.value).toBe(true);
+  });
+
+  it("四类数据：①书名作者齐全 ②缺作者 ③缺书名 ④只有私人笔记记录", async () => {
+    const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+
+    // ① 齐全
+    vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce(emptyNote("e1") as never);
+    await controller.selectEntry("e1", { title: "完整书名", author: "完整作者" });
+    expect(entryBookTitleDisplay(controller.entryTitle.value, controller.entryMetaLoading.value)).toBe("完整书名");
+    expect(controller.entryAuthor.value).toBe("完整作者");
+
+    // ② 缺作者
+    vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce(emptyNote("e2") as never);
+    await controller.selectEntry("e2", { title: "只有书名" });
+    expect(entryBookTitleDisplay(controller.entryTitle.value, controller.entryMetaLoading.value)).toBe("只有书名");
+    expect(controller.entryAuthor.value).toBe("");
+
+    // ③ 缺书名：补取也拿不到
+    vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce(emptyNote("e3") as never);
+    vi.spyOn(api, "getEntry").mockResolvedValueOnce(entryDetail({ author: "只有作者" }) as never);
+    await controller.selectEntry("e3");
+    expect(entryBookTitleDisplay(controller.entryTitle.value, controller.entryMetaLoading.value)).toBe(
+      ENTRY_BOOK_TITLE_PLACEHOLDER,
+    );
+    expect(controller.entryAuthor.value).toBe("只有作者");
+
+    // ④ 只有私人笔记记录（无书架条目）：书名来自 bookTitle
+    vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce(emptyNote("e4") as never);
+    vi.spyOn(api, "getEntry").mockRejectedValueOnce(new Error("条目不存在"));
+    await controller.selectEntry("e4", { title: "笔记里记下的书名" });
+    expect(controller.entryTitle.value).toBe("笔记里记下的书名");
+    expect(entryBookTitleDisplay(controller.entryTitle.value, false)).not.toBe("e4");
+  });
+
+  it("保存与导出仍针对正确的 entryId（切书后不串 ID）", async () => {
+    vi.spyOn(api, "getPrivateNote").mockResolvedValue(emptyNote("e-any") as never);
+    vi.spyOn(api, "getEntry").mockResolvedValue(entryDetail({ title: "书名" }) as never);
+    const saveSpy = vi.spyOn(api, "savePrivateNote").mockResolvedValueOnce(emptyNote("e-target") as never);
+
+    const controller = usePrivateNoteEditor({ csrfToken: "csrf-test" });
+    await controller.selectEntry("e-target");
+    controller.title.value = "无标题";
+    await controller.save();
+
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(saveSpy.mock.calls[0][0]).toBe("e-target");
   });
 });

@@ -1,5 +1,6 @@
 import { ref, type Ref } from "vue";
 import {
+  getEntry,
   getOwnerSession,
   getPrivateNote,
   listPrivateNotes,
@@ -8,12 +9,58 @@ import {
   type OwnerContext,
 } from "../shared/api";
 import type { NoteDetail, PrivateNotePatch } from "../shared/contract";
-import { isYuejianApiError } from "../shared/http";
+import { RequestSequencer, isYuejianApiError } from "../shared/http";
 
 export interface EntryItem {
   entryId: string;
+  /** **书名**（ShelfItem.title 或 NoteSummary.bookTitle）；未知为空串，绝不填 entryId。 */
   title: string;
   author?: string | null;
+}
+
+/* ----------------------------------------------------- BL-03 条目栏书名/作者（三种名称严格区分）
+ * 1) 书名：ShelfItem.title 或 NoteSummary.bookTitle
+ * 2) 笔记标题：NoteSummary.title / NoteDetail.title（私人笔记自己的标题，不是书名）
+ * 3) 内部 ID：entryId（`e-<sha256>`），只作次要标识，永不充当主标题
+ */
+
+/** 书名读不到时的诚实占位（绝不回退到 entryId）。 */
+export const ENTRY_BOOK_TITLE_PLACEHOLDER = "书名暂缺";
+/** 书名补取进行中的提示（避免先闪「书名暂缺」）。 */
+export const ENTRY_BOOK_TITLE_LOADING = "正在读取书名…";
+
+/** 条目栏主标题：未知时给占位，永不返回 entryId。 */
+export function entryBookTitleDisplay(bookTitle: string, loading = false): string {
+  const trimmed = (bookTitle ?? "").trim();
+  if (trimmed) {
+    return trimmed;
+  }
+  return loading ? ENTRY_BOOK_TITLE_LOADING : ENTRY_BOOK_TITLE_PLACEHOLDER;
+}
+
+/** 私人笔记摘要只能提供书名候选 bookTitle；其 `title` 是笔记标题，禁止当书名。 */
+export function noteBookTitleCandidate(note: { bookTitle?: string | null } | null | undefined): string {
+  return (note?.bookTitle ?? "").trim();
+}
+
+/**
+ * 从主人单条详情（`GET O/entries/{entryId}` 的 `data.entry`）里只取书名/作者两个字符串字段。
+ *
+ * 实测该端点的 `data.entry` 是**完整扩展对象**（`{apiVersion,kind,metadata,spec}`），书名在
+ * `entry.spec.title`、作者在 `entry.spec.author`；这里同时兼容被摊平的形状，但**只读这两个键**，
+ * 不整份渲染 entry/spec，也不拿 entryId 凑数。
+ */
+export function extractEntryBookMeta(
+  entry: Record<string, unknown> | null | undefined,
+): { bookTitle: string; author: string } {
+  const rawSpec = entry && typeof entry === "object" ? entry.spec : undefined;
+  const spec =
+    rawSpec && typeof rawSpec === "object" ? (rawSpec as Record<string, unknown>) : entry;
+  const pick = (key: string): string => {
+    const raw = spec?.[key];
+    return typeof raw === "string" ? raw.trim() : "";
+  };
+  return { bookTitle: pick("title"), author: pick("author") };
 }
 
 export function detectImageInFiles(files: FileList | File[] | null | undefined): boolean {
@@ -262,8 +309,11 @@ export interface PrivateNoteEditorController {
   loading: Ref<boolean>;
   saving: Ref<boolean>;
   selectedEntryId: Ref<string>;
+  /** 条目栏**书名**（未知为空串；组件用 entryBookTitleDisplay 给占位，绝不显示 entryId）。 */
   entryTitle: Ref<string>;
   entryAuthor: Ref<string>;
+  /** 书名/作者补取进行中（只影响条目栏占位文案）。 */
+  entryMetaLoading: Ref<boolean>;
   title: Ref<string>;
   bodyHtml: Ref<string>;
   revision: Ref<string | null>;
@@ -303,6 +353,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
   const selectedEntryId = ref("");
   const entryTitle = ref("");
   const entryAuthor = ref("");
+  const entryMetaLoading = ref(false);
   const title = ref("");
   const bodyHtml = ref("");
   const revision = ref<string | null>(null);
@@ -319,6 +370,9 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
   const searchQuery = ref("");
   const searchResults = ref<EntryItem[]>([]);
   const searching = ref(false);
+
+  /** 条目栏书名/作者补取用的序号器（既有机制，不新建请求框架）。 */
+  const entryMetaSequencer = new RequestSequencer();
 
   const initSession = async (): Promise<void> => {
     if (owner.value?.csrfToken) {
@@ -357,26 +411,41 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
       const notesPromise = listPrivateNotes({ q: keyword || undefined, size: 20 }, o).catch(() => null);
       const [shelfRes, notesRes] = await Promise.all([shelfPromise, notesPromise]);
 
+      // BL-03：候选列表的 title 一律是**书名**——书架 title 或笔记摘要的 bookTitle；
+      // 笔记自己的 title 是「笔记标题」，不冒充书名；两者都没有就留空串由 UI 给占位。
       const itemsMap = new Map<string, EntryItem>();
       if (shelfRes?.data?.items) {
         for (const item of shelfRes.data.items) {
           if (item.entryId) {
             itemsMap.set(item.entryId, {
               entryId: item.entryId,
-              title: item.title || item.entryId,
-              author: item.author,
+              title: (item.title ?? "").trim(),
+              author: item.author ?? "",
             });
           }
         }
       }
       if (notesRes?.data?.items) {
         for (const item of notesRes.data.items) {
-          if (item.entryId && !itemsMap.has(item.entryId)) {
+          if (!item.entryId) {
+            continue;
+          }
+          const bookTitle = noteBookTitleCandidate(item);
+          const existing = itemsMap.get(item.entryId);
+          if (!existing) {
             itemsMap.set(item.entryId, {
               entryId: item.entryId,
-              title: item.bookTitle || item.title || item.entryId,
-              author: item.author,
+              title: bookTitle,
+              author: item.author ?? "",
             });
+            continue;
+          }
+          // 已存在时：书名按「有 bookTitle 用 bookTitle」补齐；作者只在缺省时补。
+          if (bookTitle) {
+            existing.title = bookTitle;
+          }
+          if (!existing.author && item.author) {
+            existing.author = item.author;
           }
         }
       }
@@ -388,6 +457,45 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     }
   };
 
+  /**
+   * 书名/作者补取（BL-03）：复用既有 `GET O/entries/{entryId}` 主人单条详情。
+   *
+   * 约束：
+   * - 只取 `entry.title` / `entry.author` 两个字符串字段，不整份渲染 spec；
+   * - 复用 `RequestSequencer`：同一 key 只认最新一次，A→B 切换时 A 的迟到结果直接丢弃；
+   * - 失败**静默**：不写 errorMessage（不弹错盖住编辑区），条目栏继续显示诚实占位；
+   * - 只写 entryTitle / entryAuthor，绝不碰正在编辑的 title / bodyHtml / dirty / revision。
+   */
+  const ENTRY_META_SEQUENCE_KEY = "console-entry-book-meta";
+
+  const fillEntryBookMeta = async (entryId: string): Promise<void> => {
+    const token = entryMetaSequencer.begin(ENTRY_META_SEQUENCE_KEY);
+    try {
+      const o = owner.value ?? { csrfToken: "" };
+      const res = await getEntry(entryId, o, token);
+      if (!entryMetaSequencer.isCurrent(ENTRY_META_SEQUENCE_KEY, token)) {
+        return; // 慢响应 / 已切到别的条目：丢弃
+      }
+      if (selectedEntryId.value !== entryId) {
+        return; // 双保险：迟到的 A 不得写进 B
+      }
+      const meta = extractEntryBookMeta(res.data?.entry);
+      if (meta.bookTitle) {
+        entryTitle.value = meta.bookTitle;
+      }
+      if (meta.author) {
+        entryAuthor.value = meta.author;
+      }
+    } catch {
+      // 补取失败/条目不存在：保持占位，不打断编辑，不弹错误横幅
+    } finally {
+      if (entryMetaSequencer.isCurrent(ENTRY_META_SEQUENCE_KEY, token)) {
+        entryMetaLoading.value = false;
+        entryMetaSequencer.finish(ENTRY_META_SEQUENCE_KEY, token);
+      }
+    }
+  };
+
   const selectEntry = async (
     entryId: string,
     meta?: { title?: string; author?: string | null },
@@ -396,8 +504,11 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
       return;
     }
     selectedEntryId.value = entryId;
-    entryTitle.value = meta?.title ?? entryId;
+    // BL-03：meta 缺失时**不**回填 entryId，而是留空由条目栏显示占位；能补则下面再补。
+    const knownBookTitle = (meta?.title ?? "").trim();
+    entryTitle.value = knownBookTitle;
     entryAuthor.value = meta?.author ?? "";
+    entryMetaLoading.value = !knownBookTitle;
     loading.value = true;
     isSyncing.value = true;
     errorMessage.value = "";
@@ -426,6 +537,12 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     } finally {
       loading.value = false;
       isSyncing.value = false;
+    }
+
+    // 附属显示请求：书名/作者补取。放在笔记加载之后、编辑区已可用时进行，
+    // 只可能写 entryTitle/entryAuthor，绝不触碰 title/bodyHtml/dirty/revision。
+    if (!knownBookTitle) {
+      await fillEntryBookMeta(entryId);
     }
   };
 
@@ -658,6 +775,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     selectedEntryId,
     entryTitle,
     entryAuthor,
+    entryMetaLoading,
     title,
     bodyHtml,
     revision,
