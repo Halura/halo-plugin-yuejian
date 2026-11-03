@@ -29,7 +29,7 @@ docs/
 │
 ├── baseline.md  decisions.md  progress.md  references.md   ← 记录型文档
 │
-├── project/           ← 现行项目文档（11 份 + handoffs/ 21 份）
+├── project/           ← 现行项目文档（12 份 + handoffs/ 21 份）
 └── history/           ← 冻结批次文档（11 份，按批次分组）
 ```
 
@@ -67,6 +67,7 @@ docs/
 | `project/TEAM_CURRENT.md` | 当时 Agent 团队现状快照（历史快照，非未来架构） | 现行（历史快照） |
 | `project/TEAM_ISSUES.md` | 当时团队问题分析（16 项） | 现行（历史快照） |
 | `project/TEAM_REDESIGN_CONTEXT.md` | 未来团队重组的客观输入 | 现行（历史快照） |
+| `project/KNOWN_LIMITATIONS.md` | 已知限制账本（KL-001 宿主气泡菜单死按钮等收口记录） | 现行 |
 
 ### 4.1 `project/handoffs/`：Branch 交接报告（机制 M3，21 份）
 
