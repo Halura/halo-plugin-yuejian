@@ -24,6 +24,7 @@ import { reactive, type VNode } from "vue";
 
 import * as api from "../src/shared/api";
 import { BOOK_TITLE_PLACEHOLDER, formatLocalDateTime } from "../src/shared/format";
+import { NotesPage } from "../src/reading/features/notes-page";
 import type { EntryDetailData, PublicBook } from "../src/shared/contract";
 import {
   BookDetailPage,
@@ -735,5 +736,72 @@ describe("BL-05 详情页封面：不拉伸、不露灰块、加载失败回退"
     const secondImg = findByType(second, "img") as Record<string, unknown> | undefined;
     expect(secondImg).toBeDefined();
     expect((secondImg?.props as Record<string, unknown>).src).toBe("https://example.com/b.jpg");
+  });
+});
+
+describe("BL-04a 笔记页更新时间本地化（复用 shared/format，D2=A）", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const mountNotes = async () => {
+    const props = { owner: OWNER };
+    const dummyCtx = { emit: vi.fn(), attrs: {}, slots: {}, expose: () => {} };
+    const setupFn = NotesPage.setup as unknown as (p: typeof props, c: unknown) => () => VNode;
+    const render = setupFn(props, dummyCtx);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    return render();
+  };
+
+  it("列表里的更新时间不再直出 ISO，而是本地时区 + 时区标注（与 note-editor 同格式）", async () => {
+    vi.spyOn(api, "listPrivateNotes").mockResolvedValue({
+      data: {
+        items: [
+          {
+            entryId: "e-bl04a-1",
+            revision: "2",
+            title: "笔记标题",
+            bookTitle: "书名",
+            updatedAt: "2026-10-29T03:44:31.451462Z",
+          },
+        ],
+        page: 1,
+        size: 20,
+        total: 1,
+      },
+      meta: { requestId: "req-bl04a", fetchedAt: "2026-11-04T00:00:00Z", stale: false },
+    } as never);
+
+    const text = textOf(await mountNotes());
+
+    // 形如 2026-10-29 11:44（GMT+8）：带时区标注
+    expect(text).toMatch(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}（GMT[+-]?\d+）/);
+    // 不再出现后端 ISO 串
+    expect(text).not.toContain("2026-10-29T03:44:31.451462Z");
+    expect(text).not.toContain("T03:44:31");
+  });
+
+  it("缺失/非法 updatedAt 显示中性占位「—」，不出现 Invalid Date", async () => {
+    vi.spyOn(api, "listPrivateNotes").mockResolvedValue({
+      data: {
+        items: [
+          { entryId: "e-bl04a-null", revision: "1", title: "无时间笔记", updatedAt: null },
+          { entryId: "e-bl04a-bad", revision: "1", title: "非法时间笔记", updatedAt: "not-a-time" },
+        ],
+        page: 1,
+        size: 20,
+        total: 2,
+      },
+      meta: { requestId: "req-bl04a-2", fetchedAt: "2026-11-04T00:00:00Z", stale: false },
+    } as never);
+
+    const text = textOf(await mountNotes());
+
+    expect(text).toContain("—");
+    expect(text).not.toContain("Invalid Date");
+    expect(text).not.toContain("not-a-time");
+    expect(text).not.toContain("NaN");
   });
 });

@@ -13,6 +13,7 @@ import { StatePanel } from "../components/state-panel";
 import { listPrivateNotes, type OwnerContext } from "../../shared/api";
 import type { NoteSummary } from "../../shared/contract";
 import { RequestSequencer } from "../../shared/http";
+import { formatLocalDateTime } from "../../shared/format";
 import { createLoader, pageSummary, renderLoadState } from "./loadable";
 import { NoteEditor, renderOwnerOnly } from "./note-editor";
 
@@ -110,7 +111,9 @@ export const NotesPage = defineComponent({
                     note.bookTitle && note.bookTitle !== note.title ? note.bookTitle : "",
                     note.author ?? "",
                     `版本 ${note.revision}`,
-                    note.updatedAt ?? "",
+                    // BL-04a / D2=A：更新时间按浏览器本地时区显示并标注时区（复用 shared/format，
+                    // 不再直出后端 ISO 串；缺失/非法时间得到中性占位「—」）。
+                    formatLocalDateTime(note.updatedAt),
                   ]
                     .filter(Boolean)
                     .join(" · "),
