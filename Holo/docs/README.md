@@ -61,14 +61,14 @@ docs/
 | `project/DECISIONS.md` | 项目级技术决策记录（DEC-001…） | 现行 |
 | `project/HANDOVER.md` | AI 接手总览（做完了什么、文档该信哪份、下一步） | 现行 |
 | `project/BACKLOG.md` | F05 收尾后的待办清单（P0 / P1 / P2 / 环境） | 现行 |
-| `project/BACKLOG_CLOSEOUT.md` | 待办收尾执行记录（BL-01b～BL-11 逐项结论、提交追溯、四态与未测边界） | 现行 |
+| `project/BACKLOG_CLOSEOUT.md` | 待办收尾执行记录（BL-01b～BL-11a 逐项定稿、四态总账、三大边界与提交追溯） | 现行 |
 | `project/BRANCH_PLAN.md` | Branch 划分与执行阶段（M1–M3 机制） | 现行 |
 | `project/MERGE_PLAN.md` | 多 Branch 合并回主干的规划 | 现行 |
 | `project/VISUAL_ACCEPTANCE_RUNBOOK.md` | 阅读栏目视觉验收操作指南（375/768/1440 视口） | 现行 |
 | `project/TEAM_CURRENT.md` | 当时 Agent 团队现状快照（历史快照，非未来架构） | 现行（历史快照） |
 | `project/TEAM_ISSUES.md` | 当时团队问题分析（16 项） | 现行（历史快照） |
 | `project/TEAM_REDESIGN_CONTEXT.md` | 未来团队重组的客观输入 | 现行（历史快照） |
-| `project/KNOWN_LIMITATIONS.md` | 已知限制账本（KL-001 宿主气泡菜单死按钮等收口记录） | 现行 |
+| `project/KNOWN_LIMITATIONS.md` | 已知限制与技术债账本（KL-001～KL-003 及 TD-001 收口记录） | 现行 |
 
 ### 4.1 `project/handoffs/`：Branch 交接报告（机制 M3，21 份）
 
