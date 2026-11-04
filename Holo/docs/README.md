@@ -69,6 +69,7 @@ docs/
 | `project/TEAM_ISSUES.md` | 当时团队问题分析（16 项） | 现行（历史快照） |
 | `project/TEAM_REDESIGN_CONTEXT.md` | 未来团队重组的客观输入 | 现行（历史快照） |
 | `project/KNOWN_LIMITATIONS.md` | 已知限制与技术债账本（KL-001～KL-003 及 TD-001 收口记录） | 现行 |
+| `project/TEAM_CLOSEOUT.md` | 本轮 backlog 收尾团队执行复盘（团队结构、并行/串行边界、独立复核闭环、风险与下一版输入） | 现行（复盘输入，非团队规范） |
 
 ### 4.1 `project/handoffs/`：Branch 交接报告（机制 M3，21 份）
 
