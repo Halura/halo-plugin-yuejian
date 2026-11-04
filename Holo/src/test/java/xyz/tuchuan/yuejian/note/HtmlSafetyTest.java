@@ -94,6 +94,30 @@ class HtmlSafetyTest {
     }
 
     @Test
+    @DisplayName("F-3/KL-001：mark 标签及其属性被剥离，文本内容完整保留（不连带丢弃）")
+    void stripsMarkTagAndAttributesWhilePreservingContent() {
+        // 显式 <mark> 载荷：输入包含 <mark>高亮</mark>，断言 mark 标签被移除、其文本保留
+        String simple = "<p>正文含<mark>高亮</mark>重点</p>";
+        assertThat(HtmlSafety.sanitize(simple))
+            .describedAs("mark 标签应被剥离，文本高亮应保留")
+            .isEqualTo("<p>正文含高亮重点</p>");
+
+        // 带属性形态：覆盖 class、style 等属性，断言属性与标签一并被清理，文本内容完整保留
+        String withAttrs = "<p>前<mark class=\"x\" style=\"background:yellow\">带属性高亮</mark>后</p>";
+        String outWithAttrs = HtmlSafety.sanitize(withAttrs);
+        assertThat(outWithAttrs)
+            .describedAs("带属性的 mark 标签与属性应被清理，文本保留")
+            .isEqualTo("<p>前带属性高亮后</p>")
+            .doesNotContain("<mark", "</mark>", "class=", "style=", "background:yellow");
+
+        // 嵌套形态：与合法富文本嵌套时，合法标签保留、mark 剥离
+        String nested = "<p><strong><mark>粗体高亮</mark></strong></p>";
+        assertThat(HtmlSafety.sanitize(nested))
+            .describedAs("嵌套合法标签保留，mark 剥离")
+            .isEqualTo("<p><strong>粗体高亮</strong></p>");
+    }
+
+    @Test
     @DisplayName("空/全空白输入返回空串（是否必填由调用方决定，不新增错误码）")
     void blankInputBecomesEmpty() {
         assertThat(HtmlSafety.sanitize(null)).isEmpty();
