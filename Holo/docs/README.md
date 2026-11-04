@@ -61,6 +61,7 @@ docs/
 | `project/DECISIONS.md` | 项目级技术决策记录（DEC-001…） | 现行 |
 | `project/HANDOVER.md` | AI 接手总览（做完了什么、文档该信哪份、下一步） | 现行 |
 | `project/BACKLOG.md` | F05 收尾后的待办清单（P0 / P1 / P2 / 环境） | 现行 |
+| `project/BACKLOG_CLOSEOUT.md` | 待办收尾执行记录（BL-01b～BL-11 逐项结论、提交追溯、四态与未测边界） | 现行 |
 | `project/BRANCH_PLAN.md` | Branch 划分与执行阶段（M1–M3 机制） | 现行 |
 | `project/MERGE_PLAN.md` | 多 Branch 合并回主干的规划 | 现行 |
 | `project/VISUAL_ACCEPTANCE_RUNBOOK.md` | 阅读栏目视觉验收操作指南（375/768/1440 视口） | 现行 |

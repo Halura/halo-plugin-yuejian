@@ -709,7 +709,7 @@ paths:
           description: |
             缺 mode、mode 不支持，或出现 `from`/`to`（拒绝自定义起止日期）。
             from/to 的 message 固定：「统计接口只支持既定统计周期（weekly/monthly/annually/overall），
-            不支持自定义起止日期参数 from/to」；鉴权先于该参数校验，未鉴权调用方只会看到 403。
+            不支持自定义起止日期参数 from/to」；鉴权先于该参数校验，未通过主人鉴权只会看到 401/403（LOGIN_REQUIRED/OWNER_REQUIRED；未登录时请求经重定向至 302）。
           content:
             application/json:
               schema:
