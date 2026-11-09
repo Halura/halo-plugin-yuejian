@@ -29,8 +29,8 @@ docs/
 │
 ├── baseline.md  decisions.md  progress.md  references.md   ← 记录型文档
 │
-├── project/           ← 现行项目文档（12 份 + handoffs/ 21 份）
-└── history/           ← 冻结批次文档（11 份，按批次分组）
+├── project/           ← 现行项目文档（15 份 + handoffs/ 21 份）
+└── history/           ← 冻结批次文档（13 份，按批次分组）
 ```
 
 ## 2. 契约区（`docs/` 根，**不要移动**）
@@ -52,7 +52,7 @@ docs/
 | `runbook.md` | 本地运行手册（T01 + T02 实测版：构建、启停、验收命令） | 现行 | `build.gradle` 的报错提示按路径写「请先按 docs/runbook.md 执行」 |
 | `versions.md` | 版本与依赖矩阵（实际下载、解析、运行验证过的版本） | 现行 | `build.gradle`、`scripts/local-env.sh` 注释按路径引用 |
 
-## 4. 现行项目文档（`project/`）
+## 4. 现行项目文档（`project/`，15 份）
 
 | 文件 | 用途 | 状态 |
 |---|---|---|
@@ -62,6 +62,7 @@ docs/
 | `project/HANDOVER.md` | AI 接手总览（做完了什么、文档该信哪份、下一步） | 现行 |
 | `project/BACKLOG.md` | F05 收尾后的待办清单（P0 / P1 / P2 / 环境） | 现行 |
 | `project/BACKLOG_CLOSEOUT.md` | 待办收尾执行记录（BL-01b～BL-11a 逐项定稿、四态总账、三大边界与提交追溯） | 现行 |
+| `project/BACKLOG_EXECUTION_PLAN.md` | 待办收尾的执行计划（BL 批次的任务拆分、验收口径与执行顺序） | 现行 |
 | `project/BRANCH_PLAN.md` | Branch 划分与执行阶段（M1–M3 机制） | 现行 |
 | `project/MERGE_PLAN.md` | 多 Branch 合并回主干的规划 | 现行 |
 | `project/VISUAL_ACCEPTANCE_RUNBOOK.md` | 阅读栏目视觉验收操作指南（375/768/1440 视口） | 现行 |
@@ -98,7 +99,7 @@ docs/
 | `progress.md` | 进度总账（T00—T11，四态：PASS / FAIL / BLOCKED / NOT_RUN） | 现行（记录·只允许路径修正） |
 | `references.md` | T00 资料引用与证据索引 | 现行（记录·只允许路径修正） |
 
-## 6. 冻结历史（`history/`，按批次分组）
+## 6. 冻结历史（`history/`，13 份，按批次分组）
 
 | 文件 | 用途 | 状态 |
 |---|---|---|
@@ -114,6 +115,7 @@ docs/
 | `history/f05/F05_REVIEW.md` | F05 关键路径复核（**队长自审，非独立第三方**） | 冻结 |
 | `history/cleanup/CLEANUP_PLAN.md` | 工程文件清理规划（2026-10-09 全树只读审计） | 冻结 |
 | `history/cleanup/REPO_TIDY_20261029.md` | 2026-10-29 仓库整理报告（移动 11 份冻结文档、修 22 处失效引用、`.git` 瘦身；含检查结果与回退方式） | 冻结 |
+| `history/cleanup/DOC_PATH_CHECK_20261103.md` | 2026-11-03 文档路径与事实核对报告（失效链接 0 处、索引错 2 项、过时事实 7 项、绝对路径 99 处的处理记录） | 冻结 |
 
 ## 7. 维护规则
 
