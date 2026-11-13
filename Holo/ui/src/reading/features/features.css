@@ -507,6 +507,57 @@
   word-break: break-word;
 }
 
+/* UX-01 书籍详情章节目录 */
+.yuejian-feature__chapters {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--yuejian-border, currentColor);
+  border-radius: 8px;
+  padding: 16px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.yuejian-feature__chapters > .yuejian-feature__section-title {
+  margin: 0;
+}
+
+.yuejian-feature__chapters-status,
+.yuejian-feature__chapters-empty {
+  margin: 0;
+}
+
+.yuejian-feature__chapters-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding-left: 1.5rem;
+  min-width: 0;
+}
+
+.yuejian-feature__chapter-item {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+}
+
+.yuejian-feature__chapter-item.is-level-2 {
+  margin-left: 1rem;
+}
+
+.yuejian-feature__chapter-item.is-level-3 {
+  margin-left: 2rem;
+}
+
+.yuejian-feature__chapter-item.is-level-4 {
+  margin-left: 3rem;
+}
+
 @media (max-width: 640px) {
   .yuejian-feature__detail-card {
     flex-direction: column;

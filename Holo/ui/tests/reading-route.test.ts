@@ -24,8 +24,9 @@ import { reactive, type VNode } from "vue";
 
 import * as api from "../src/shared/api";
 import { BOOK_TITLE_PLACEHOLDER, formatLocalDateTime } from "../src/shared/format";
+import { YuejianApiError } from "../src/shared/http";
 import { NotesPage } from "../src/reading/features/notes-page";
-import type { EntryDetailData, PublicBook } from "../src/shared/contract";
+import type { ChapterCatalog, EntryDetailData, PublicBook } from "../src/shared/contract";
 import {
   BookDetailPage,
   buildBookDetailUrl,
@@ -274,6 +275,15 @@ describe("F04 Area 3: 书籍详情组件渲染与安全屏障（BookDetailPage�
       data: { exists: false, title: "", markdown: "" },
       meta: { requestId: "req-2", fetchedAt: "2026-10-15T00:00:00Z", stale: false },
     });
+    const listChaptersSpy = vi.spyOn(api, "listChapters").mockResolvedValue({
+      data: {
+        bookId: "my-book",
+        synckey: 1,
+        chapterUpdateTime: 1,
+        chapters: [],
+      },
+      meta: { requestId: "req-3", fetchedAt: "2026-10-15T00:00:00Z", stale: false },
+    });
 
     const route = parseReadingRoute("?tab=shelf&entry=my-book");
     const props = reactive({ route, owner: OWNER });
@@ -284,6 +294,8 @@ describe("F04 Area 3: 书籍详情组件渲染与安全屏障（BookDetailPage�
     // 触发 loader
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
 
     const vnode = render();
     const text = textOf(vnode);
@@ -291,7 +303,8 @@ describe("F04 Area 3: 书籍详情组件渲染与安全屏障（BookDetailPage�
     expect(text).toContain("测试主人书籍");
     expect(text).toContain("科技出版社");
     expect(text).toContain("42%");
-    expect(text).toContain("载入章节目录");
+    expect(text).not.toContain("载入章节目录");
+    expect(listChaptersSpy).toHaveBeenCalledTimes(1);
     // 验证 NoteEditor 是否被作为子组件挂载
     const editor = findByType(vnode, NoteEditor);
     expect(editor).toBeDefined();
@@ -463,6 +476,8 @@ describe("BL-04 展示层：状态中文化、去内部诊断行与时间本地�
     const render = setupFn(props, dummyCtx);
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     return render();
   };
 
@@ -513,6 +528,10 @@ describe("BL-04 展示层：状态中文化、去内部诊断行与时间本地�
       data: { exists: false, title: "", markdown: "" },
       meta: { requestId: "req-n", fetchedAt: "2026-10-15T00:00:00Z", stale: false },
     } as never);
+    const listChaptersSpy = vi.spyOn(api, "listChapters").mockResolvedValue({
+      data: { bookId: "bl04-book", synckey: 1, chapterUpdateTime: 1, chapters: [] },
+      meta: { requestId: "req-c", fetchedAt: "2026-10-15T00:00:00Z", stale: false },
+    } as never);
 
     const vnode = await setupDetail(parseReadingRoute("?tab=shelf&entry=bl04-book"), OWNER);
     const text = textOf(vnode);
@@ -530,8 +549,9 @@ describe("BL-04 展示层：状态中文化、去内部诊断行与时间本地�
     expect(text).not.toContain("FRESH");
     expect(text).not.toContain("UNFETCHED");
 
-    // 判断逻辑仍在：chapters 能力为真 → 仍出现「载入章节目录」
-    expect(text).toContain("载入章节目录");
+    // chapters 能力为真 → 自动触发章节请求，不再出现旧的「载入章节目录」按钮
+    expect(text).not.toContain("载入章节目录");
+    expect(listChaptersSpy).toHaveBeenCalledTimes(1);
   });
 
   it("主人详情：书名为空时显示「书名暂缺」占位，不留白也不显示 entryId", async () => {
@@ -803,5 +823,371 @@ describe("BL-04a 笔记页更新时间本地化（复用 shared/format，D2=A）
     expect(text).not.toContain("Invalid Date");
     expect(text).not.toContain("not-a-time");
     expect(text).not.toContain("NaN");
+  });
+});
+
+describe("UX-01 书籍详情页自动载入并完整展示章节目录（BookDetailPage）", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const flush = async (rounds = 6) => {
+    for (let i = 0; i < rounds; i += 1) {
+      await Promise.resolve();
+    }
+  };
+
+  const makeDetail = (title: string, chaptersCap: boolean): EntryDetailData => ({
+    entry: {
+      spec: {
+        sourceType: "BOOK",
+        title,
+        author: "测试作者",
+        readingState: "READING",
+      },
+    },
+    capabilities: {
+      detail: true,
+      chapters: chaptersCap,
+      annotations: true,
+      privateNote: true,
+      similar: false,
+      publication: false,
+    },
+    components: {
+      detail: { state: "FRESH" },
+    },
+  });
+
+  const makeChapter = (idx: number, title: string | null, level = 1) => ({
+    chapterUid: idx,
+    chapterIdx: idx,
+    title,
+    wordCount: 1000,
+    level,
+    updateTime: 0,
+    price: 0,
+    paid: true,
+    isMPChapter: false,
+  });
+
+  const setupDetailPage = (entryOrQuery: string, owner: unknown) => {
+    const route = parseReadingRoute(entryOrQuery);
+    const props = reactive({ route, owner });
+    const dummyCtx = { emit: vi.fn(), attrs: {}, slots: {}, expose: () => {} };
+    const setupFn = BookDetailPage.setup as unknown as (p: typeof props, c: unknown) => () => VNode;
+    const render = setupFn(props, dummyCtx);
+    return { props, render };
+  };
+
+  const findAllByType = (root: unknown, type: unknown): Record<string, unknown>[] => {
+    const items: Record<string, unknown>[] = [];
+    walk(root, (n) => {
+      if (n.type === type) {
+        items.push(n);
+      }
+    });
+    return items;
+  };
+
+  const findRetryButton = (root: unknown): Record<string, unknown> | undefined => {
+    let found: Record<string, unknown> | undefined;
+    walk(root, (n) => {
+      if (!found && n.type === "button" && n.children === "重试") {
+        found = n;
+      }
+    });
+    return found;
+  };
+
+  it("详情成功后无任何点击即自动请求目录一次，移除「载入章节目录」按钮且多次渲染不重复请求", async () => {
+    vi.spyOn(api, "getEntry").mockResolvedValue({
+      data: makeDetail("自动加载目录书", true),
+      meta: { requestId: "ux01-1", fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+    });
+    const listChaptersSpy = vi.spyOn(api, "listChapters").mockResolvedValue({
+      data: {
+        bookId: "b-auto",
+        synckey: 1,
+        chapterUpdateTime: 1,
+        chapters: [makeChapter(1, "序章"), makeChapter(2, "第一章")],
+      },
+      meta: { requestId: "ux01-2", fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+    });
+
+    const { render } = setupDetailPage("?tab=shelf&entry=ux01-auto", OWNER);
+    await flush();
+
+    const vnode = render();
+    render();
+    render();
+
+    const text = textOf(vnode);
+    expect(listChaptersSpy).toHaveBeenCalledTimes(1);
+    expect(listChaptersSpy).toHaveBeenCalledWith(
+      "ux01-auto",
+      OWNER,
+      expect.objectContaining({ signal: expect.any(Object) }),
+    );
+    expect(text).not.toContain("载入章节目录");
+    expect(text).toContain("序章");
+    expect(text).toContain("第一章");
+  });
+
+  it("超过 5 章（8 章）时用有序列表 ol/li 完整展示全部章节，无省略号或截断，空章节名显示「未命名章节」", async () => {
+    const chapters = [
+      makeChapter(1, "第1章 引言"),
+      makeChapter(2, "第2章 背景"),
+      makeChapter(3, null),
+      makeChapter(4, "   "),
+      makeChapter(5, "第5章 架构", 2),
+      makeChapter(6, "第6章 验证"),
+      makeChapter(7, "第7章 性能"),
+      makeChapter(8, "第8章 结语"),
+    ];
+    vi.spyOn(api, "getEntry").mockResolvedValue({
+      data: makeDetail("八章全量书", true),
+      meta: { requestId: "ux01-3", fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+    });
+    vi.spyOn(api, "listChapters").mockResolvedValue({
+      data: { bookId: "b-8", synckey: 1, chapterUpdateTime: 1, chapters },
+      meta: { requestId: "ux01-4", fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+    });
+
+    const { render } = setupDetailPage("?tab=shelf&entry=ux01-eight", OWNER);
+    await flush();
+
+    const vnode = render();
+    const ol = findByType(vnode, "ol");
+    expect(ol).toBeDefined();
+
+    const items = findAllByType(ol, "li");
+    expect(items).toHaveLength(8);
+    expect(items.map((li) => textOf(li))).toEqual([
+      "第1章 引言",
+      "第2章 背景",
+      "未命名章节",
+      "未命名章节",
+      "第5章 架构",
+      "第6章 验证",
+      "第7章 性能",
+      "第8章 结语",
+    ]);
+
+    const fullText = textOf(vnode);
+    expect(fullText).not.toContain("…");
+    expect(fullText).not.toMatch(/共 \d+ 章/);
+  });
+
+  it("capabilities.chapters 为 false 或详情请求失败时，listChapters 调用次数为 0", async () => {
+    vi.spyOn(api, "getEntry").mockResolvedValueOnce({
+      data: makeDetail("无目录能力书", false),
+      meta: { requestId: "ux01-5", fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+    });
+    const listChaptersSpy = vi.spyOn(api, "listChapters");
+
+    const noCap = setupDetailPage("?tab=shelf&entry=ux01-nocap", OWNER);
+    await flush();
+    const noCapText = textOf(noCap.render());
+    expect(listChaptersSpy).toHaveBeenCalledTimes(0);
+    expect(noCapText).not.toContain("载入章节目录");
+
+    vi.spyOn(api, "getEntry").mockRejectedValueOnce(
+      new YuejianApiError({
+        code: "NOT_FOUND",
+        status: 404,
+        retryable: false,
+        requestId: "ux01-err",
+        message: "条目不存在",
+      }),
+    );
+    setupDetailPage("?tab=shelf&entry=ux01-fail-detail", OWNER);
+    await flush();
+    expect(listChaptersSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it("加载中态与空目录态均有明确展示且空目录不渲染有序列表", async () => {
+    let resolveChapters: (val: { data: ChapterCatalog; meta: { requestId: string; fetchedAt: string; stale: boolean } }) => void;
+    const pendingChapters = new Promise<{ data: ChapterCatalog; meta: { requestId: string; fetchedAt: string; stale: boolean } }>((resolve) => {
+      resolveChapters = resolve;
+    });
+
+    vi.spyOn(api, "getEntry").mockResolvedValue({
+      data: makeDetail("空目录测试书", true),
+      meta: { requestId: "ux01-6", fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+    });
+    vi.spyOn(api, "listChapters").mockReturnValue(pendingChapters);
+
+    const { render } = setupDetailPage("?tab=shelf&entry=ux01-empty", OWNER);
+    await flush(3);
+
+    const loadingText = textOf(render());
+    expect(loadingText).toContain("正在加载章节目录");
+
+    resolveChapters!({
+      data: { bookId: "b-empty", synckey: 1, chapterUpdateTime: 1, chapters: [] },
+      meta: { requestId: "ux01-7", fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+    });
+    await flush();
+
+    const emptyVnode = render();
+    expect(findByType(emptyVnode, "ol")).toBeUndefined();
+    expect(textOf(emptyVnode)).toContain("该书暂无可展示章节");
+  });
+
+  it("章节目录加载失败保留 is-error 与 role=alert，点击「重试」后重新请求并完整渲染", async () => {
+    vi.spyOn(api, "getEntry").mockResolvedValue({
+      data: makeDetail("重试恢复书", true),
+      meta: { requestId: "ux01-8", fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+    });
+    const listChaptersSpy = vi
+      .spyOn(api, "listChapters")
+      .mockRejectedValueOnce(
+        new YuejianApiError({
+          code: "UPSTREAM_FAILED",
+          status: 502,
+          retryable: true,
+          requestId: "ux01-retry-err",
+          message: "上游拉取章节失败",
+        }),
+      )
+      .mockResolvedValueOnce({
+        data: {
+          bookId: "b-retry",
+          synckey: 1,
+          chapterUpdateTime: 1,
+          chapters: [
+            makeChapter(1, "第1章"),
+            makeChapter(2, "第2章"),
+            makeChapter(3, "第3章"),
+            makeChapter(4, "第4章"),
+            makeChapter(5, "第5章"),
+            makeChapter(6, "第6章"),
+          ],
+        },
+        meta: { requestId: "ux01-9", fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+      });
+
+    const { render } = setupDetailPage("?tab=shelf&entry=ux01-retry", OWNER);
+    await flush();
+
+    const errVnode = render();
+    const alertNode = findByClass(errVnode, "is-error");
+    expect(alertNode).toBeDefined();
+    expect((alertNode?.props as Record<string, unknown>)?.role).toBe("alert");
+    expect(textOf(alertNode)).toContain("上游拉取章节失败");
+
+    const retryBtn = findRetryButton(errVnode);
+    expect(retryBtn).toBeDefined();
+    const onClick = (retryBtn?.props as Record<string, unknown>)?.onClick as () => void;
+    onClick();
+    await flush();
+
+    const okVnode = render();
+    expect(listChaptersSpy).toHaveBeenCalledTimes(2);
+    expect(findByClass(okVnode, "is-error")).toBeUndefined();
+    const items = findAllByType(findByType(okVnode, "ol"), "li");
+    expect(items).toHaveLength(6);
+    expect(textOf(okVnode)).toContain("第6章");
+  });
+
+  it("切换到另一本书时立即清空旧目录并丢弃晚到的旧书响应，绝不覆盖新书界面", async () => {
+    let resolveBookAChapters: (val: { data: ChapterCatalog; meta: { requestId: string; fetchedAt: string; stale: boolean } }) => void;
+    const pendingBookAChapters = new Promise<{ data: ChapterCatalog; meta: { requestId: string; fetchedAt: string; stale: boolean } }>((resolve) => {
+      resolveBookAChapters = resolve;
+    });
+
+    vi.spyOn(api, "getEntry").mockImplementation(async (entryId: string) => ({
+      data: makeDetail(entryId === "book-a" ? "旧书 A" : "新书 B", true),
+      meta: { requestId: `d-${entryId}`, fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+    }));
+
+    vi.spyOn(api, "listChapters").mockImplementation((entryId: string) => {
+      if (entryId === "book-a") {
+        return pendingBookAChapters;
+      }
+      return Promise.resolve({
+        data: {
+          bookId: "book-b",
+          synckey: 1,
+          chapterUpdateTime: 1,
+          chapters: [makeChapter(1, "新书第一章"), makeChapter(2, "新书第二章")],
+        },
+        meta: { requestId: "c-book-b", fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+      });
+    });
+
+    const { props, render } = setupDetailPage("?tab=shelf&entry=book-a", OWNER);
+    await flush(3);
+    expect(textOf(render())).toContain("正在加载章节目录");
+
+    // 切换到新书 B，等待新书 B 加载完成
+    props.route = parseReadingRoute("?tab=shelf&entry=book-b");
+    await flush();
+
+    const bookBVnode = render();
+    expect(textOf(bookBVnode)).toContain("新书 B");
+    expect(textOf(bookBVnode)).toContain("新书第一章");
+    expect(textOf(bookBVnode)).toContain("新书第二章");
+
+    // 旧书 A 的章节响应晚到：必须被丢弃，不得写入新书 B 的界面
+    resolveBookAChapters!({
+      data: {
+        bookId: "book-a",
+        synckey: 1,
+        chapterUpdateTime: 1,
+        chapters: [makeChapter(1, "旧书脏数据章节")],
+      },
+      meta: { requestId: "c-book-a-late", fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+    });
+    await flush();
+
+    const afterLate = render();
+    const afterText = textOf(afterLate);
+    expect(afterText).toContain("新书第一章");
+    expect(afterText).toContain("新书第二章");
+    expect(afterText).not.toContain("旧书脏数据章节");
+
+    // 若从已加载章节的 book-b 切回新路由 book-c（其 getEntry 尚在等待），旧目录状态应立即清空
+    let resolveBookCDetail: (val: { data: EntryDetailData; meta: { requestId: string; fetchedAt: string; stale: boolean } }) => void;
+    vi.spyOn(api, "getEntry").mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveBookCDetail = resolve;
+      }),
+    );
+    props.route = parseReadingRoute("?tab=shelf&entry=book-c");
+    await flush(1);
+    const switchingText = textOf(render());
+    expect(switchingText).not.toContain("新书第一章");
+    resolveBookCDetail!({
+      data: makeDetail("第三本书 C", false),
+      meta: { requestId: "d-book-c", fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+    });
+    await flush();
+  });
+
+  it("访客公开详情：不自动调用 listChapters，也不挂载章节目录", async () => {
+    vi.spyOn(api, "getPublicBook").mockResolvedValue({
+      data: {
+        publicationId: "pub-ux01",
+        sourceType: "BOOK",
+        title: "公开访客书",
+        author: "公开作者",
+        publishedAt: "2026-10-01T00:00:00Z",
+        sourceFetchedAt: "2026-10-01T00:00:00Z",
+      },
+      meta: { requestId: "req-pub-ux01", fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+    });
+    const listChaptersSpy = vi.spyOn(api, "listChapters");
+    const getEntrySpy = vi.spyOn(api, "getEntry");
+
+    const { render } = setupDetailPage("?tab=shelf&publication=pub-ux01", null);
+    await flush();
+
+    const text = textOf(render());
+    expect(text).toContain("公开访客书");
+    expect(text).not.toContain("章节目录");
+    expect(listChaptersSpy).not.toHaveBeenCalled();
+    expect(getEntrySpy).not.toHaveBeenCalled();
   });
 });

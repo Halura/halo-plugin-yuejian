@@ -4,7 +4,7 @@
 // - 主人详情：/reading?tab=shelf&entry=<entryId>
 // - 访客详情：/reading?tab=shelf&publication=<publicationId>
 // - 两者同时存在或格式非法 → 明确错误 + 提供返回书架，不任选其一、不发业务请求
-// - 主人详情显示封面、书名、作者、出版社、简介、进度与同步状态 + 复用 NoteEditor；
+// - 主人详情显示封面、书名、作者、出版社、简介、进度与同步状态 + 章节目录 + 复用 NoteEditor；
 //   EntryDetailData.entry 采用局部解码（取 entry.spec），不把整份对象输出为 HTML
 // - 访客详情只走 P 组，绝不挂载 NoteEditor、不发起 O/C 组请求；撤回或不存在时不可读
 // - dirty 守卫覆盖离开详情（关闭标签/刷新/点击返回书架），取消后内容保持
@@ -30,6 +30,7 @@ import {
   type OwnerContext,
 } from "../../shared/api";
 import type {
+  Chapter,
   EntryDetailData,
   PublicAnnotation,
   PublicBook,
@@ -55,6 +56,13 @@ export interface ReadingRoute {
   /** 是否存在参数冲突或格式非法错误 */
   error: string | null;
 }
+
+type ChaptersState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "empty" }
+  | { status: "error"; message: string }
+  | { status: "ready"; chapters: Chapter[] };
 
 /**
  * 校验标识符格式（纯函数）：
@@ -241,10 +249,17 @@ export const BookDetailPage = defineComponent({
 
     /** 封面加载失败标记（BL-05）：失败后回退到稳定占位，不留下破图与空框。 */
     const coverFailed = ref(false);
+    const chaptersState = shallowRef<ChaptersState>({ status: "idle" });
     const sideExtra = shallowRef<string>("");
     const sideExtraBusy = ref(false);
     const sideExtraError = ref("");
     const isDirty = ref(false);
+    let activeRouteVersion = 0;
+    let isUnmounted = false;
+
+    const resetChapters = () => {
+      chaptersState.value = { status: "idle" };
+    };
 
     const handleBackToShelf = () => {
       if (isDirty.value && typeof window !== "undefined") {
@@ -257,17 +272,75 @@ export const BookDetailPage = defineComponent({
       emit("backToShelf");
     };
 
+    const loadChapters = async (entryId: string) => {
+      const owner = props.owner;
+      if (!owner || isUnmounted || chaptersState.value.status === "loading") {
+        return;
+      }
+      const detailState = entryLoader.state.value;
+      if (
+        props.route.entry !== entryId ||
+        detailState.status !== "ready" ||
+        !detailState.data.capabilities.chapters
+      ) {
+        return;
+      }
+      const key = `chapters:${entryId}`;
+      const token = sequencer.begin(key);
+      chaptersState.value = { status: "loading" };
+      try {
+        const { data } = await listChapters(entryId, owner, token);
+        if (isUnmounted || !sequencer.isCurrent(key, token) || props.route.entry !== entryId) {
+          return;
+        }
+        sequencer.finish(key, token);
+        const chapters = Array.isArray(data.chapters) ? data.chapters : [];
+        chaptersState.value =
+          chapters.length === 0 ? { status: "empty" } : { status: "ready", chapters };
+      } catch (err) {
+        if (
+          isUnmounted ||
+          isRequestAbortedError(err) ||
+          !sequencer.isCurrent(key, token) ||
+          props.route.entry !== entryId
+        ) {
+          return;
+        }
+        sequencer.finish(key, token);
+        chaptersState.value = {
+          status: "error",
+          message: isYuejianApiError(err)
+            ? `${err.message}（${err.code}）`
+            : "加载章节失败，请重试。",
+        };
+      }
+    };
+
     const loadOwnerDetail = async (entryId: string) => {
       const owner = props.owner;
       if (!owner) {
         return;
       }
+      const version = ++activeRouteVersion;
+      resetChapters();
       sideExtra.value = "";
       sideExtraError.value = "";
       await entryLoader.load(`entry:${entryId}`, async (token) => {
         const { data } = await getEntry(entryId, owner, token);
         return data;
       });
+      if (
+        isUnmounted ||
+        version !== activeRouteVersion ||
+        props.route.entry !== entryId ||
+        props.owner !== owner
+      ) {
+        return;
+      }
+      const detailState = entryLoader.state.value;
+      if (detailState.status === "ready" && detailState.data.capabilities.chapters) {
+        void loadChapters(entryId);
+      }
     };
 
     const loadPublicDetail = async (publicationId: string) => {
@@ -277,38 +350,6 @@ export const BookDetailPage = defineComponent({
         const { data } = await getPublicBook(publicationId, token);
         return data;
       });
-    };
-
-    const loadChapters = async (entryId: string) => {
-      const owner = props.owner;
-      if (!owner || sideExtraBusy.value) {
-        return;
-      }
-      sideExtraBusy.value = true;
-      sideExtraError.value = "";
-      const key = `chapters:${entryId}`;
-      const token = sequencer.begin(key);
-      try {
-        const { data } = await listChapters(entryId, owner, token);
-        if (!sequencer.isCurrent(key, token)) {
-          return;
-        }
-        sequencer.finish(key, token);
-        const titles = data.chapters
-          .slice(0, 5)
-          .map((c) => c.title ?? "(未命名章节)")
-          .join("、");
-        sideExtra.value = `共 ${data.chapters.length} 章：${titles}${data.chapters.length > 5 ? "…" : ""}`;
-      } catch (err) {
-        if (isRequestAbortedError(err) || !sequencer.isCurrent(key, token)) {
-          return;
-        }
-        sideExtraError.value = isYuejianApiError(err)
-          ? `${err.message}（${err.code}）`
-          : "载入章节失败，请重试。";
-      } finally {
-        sideExtraBusy.value = false;
-      }
     };
 
     const loadPublicAnnotations = async (publicationId: string) => {
@@ -349,8 +390,14 @@ export const BookDetailPage = defineComponent({
     watch(
       [() => props.route, () => props.owner],
       ([currentRoute, currentOwner]) => {
-        // 换条目/换公开书目时重置封面失败态，避免沿用上一个 URL 的失败结果
+        // 换条目/换公开书目或身份变化时重置封面与章节状态，并取消在途旧请求
+        activeRouteVersion += 1;
+        sequencer.cancelAll();
         coverFailed.value = false;
+        resetChapters();
+        sideExtra.value = "";
+        sideExtraBusy.value = false;
+        sideExtraError.value = "";
         if (currentRoute.error) {
           return;
         }
@@ -369,7 +416,10 @@ export const BookDetailPage = defineComponent({
 
     if (getCurrentInstance()) {
       onUnmounted(() => {
+        isUnmounted = true;
+        activeRouteVersion += 1;
         sequencer.cancelAll();
+        resetChapters();
       });
     }
 
@@ -405,6 +455,98 @@ export const BookDetailPage = defineComponent({
           "← 返回书架",
         ),
       ]);
+
+    const renderChaptersSection = (entryId: string, enabled: boolean | undefined): VNodeChild => {
+      if (!enabled) {
+        return null;
+      }
+      const state = chaptersState.value;
+      let body: VNodeChild;
+      switch (state.status) {
+        case "loading":
+          body = h(
+            "p",
+            {
+              class: "yuejian-feature__hint yuejian-feature__chapters-status",
+              role: "status",
+              "aria-live": "polite",
+            },
+            "正在加载章节目录…",
+          );
+          break;
+        case "empty":
+          body = h(
+            "p",
+            {
+              class: "yuejian-feature__hint yuejian-feature__chapters-empty",
+              role: "status",
+            },
+            "该书暂无可展示章节",
+          );
+          break;
+        case "error":
+          body = h(
+            "div",
+            {
+              class: "yuejian-feature__notice is-error yuejian-feature__chapters-error",
+              role: "alert",
+            },
+            [
+              h("p", {}, state.message),
+              h("div", { class: "yuejian-feature__actions" }, [
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "yuejian-feature__button yuejian-feature__chapters-retry",
+                    onClick: () => void loadChapters(entryId),
+                  },
+                  "重试",
+                ),
+              ]),
+            ],
+          );
+          break;
+        case "ready":
+          body = h(
+            "ol",
+            { class: "yuejian-feature__chapters-list" },
+            state.chapters.map((chapter, index) => {
+              const rawTitle = typeof chapter.title === "string" ? chapter.title.trim() : "";
+              const title = rawTitle.length > 0 ? rawTitle : "未命名章节";
+              const level =
+                typeof chapter.level === "number" && chapter.level > 1
+                  ? Math.min(chapter.level, 4)
+                  : 1;
+              return h(
+                "li",
+                {
+                  key: chapter.chapterUid ?? chapter.chapterIdx ?? index,
+                  class: [
+                    "yuejian-feature__chapter-item",
+                    level > 1 ? `is-level-${level}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" "),
+                },
+                title,
+              );
+            }),
+          );
+          break;
+        default:
+          body = null;
+      }
+
+      if (!body) {
+        return null;
+      }
+
+      return h("section", { class: "yuejian-feature__chapters", "aria-label": "章节目录" }, [
+        h("h2", { class: "yuejian-feature__section-title" }, "章节目录"),
+        body,
+      ]);
+    };
 
     return () => {
       const currentRoute = props.route;
@@ -467,32 +609,9 @@ export const BookDetailPage = defineComponent({
                     ),
                     kv("阅读状态", readingStateLabel(info.readingState) || "—"),
                     kv("简介", info.intro),
-                    data.capabilities.chapters
-                      ? h("div", { class: "yuejian-feature__actions" }, [
-                          h(
-                            "button",
-                            {
-                              type: "button",
-                              class: "yuejian-feature__button",
-                              disabled: sideExtraBusy.value,
-                              onClick: () => void loadChapters(entryId),
-                            },
-                            "载入章节目录",
-                          ),
-                        ])
-                      : null,
-                    sideExtraError.value
-                      ? h(
-                          "div",
-                          { class: "yuejian-feature__notice is-error", role: "alert" },
-                          sideExtraError.value,
-                        )
-                      : null,
-                    sideExtra.value
-                      ? h("p", { class: "yuejian-feature__hint" }, sideExtra.value)
-                      : null,
                   ]),
                 ]),
+                renderChaptersSection(entryId, data.capabilities.chapters),
                 // 复用 NoteEditor，key 与 entryId 强绑定，切书取消旧请求
                 h(NoteEditor, {
                   key: entryId,
