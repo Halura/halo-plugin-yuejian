@@ -1,5 +1,6 @@
 /**
  * F07 验证：发现页书籍封面接入与失败回退测试。
+ * UX-06 验证：发现页搜索结果改为搜索框正下方下拉浮层（防抖、固定 key 竞态、四态、关闭与卸载清理）。
  *
  * 【测试范围】
  * 1. 协议白名单校验（isHttpUrl）：
@@ -8,7 +9,7 @@
  *    - 拒绝非法协议（javascript:、data:、ftp:、file:、blob: 等），杜绝 XSS 与本地文件泄露。
  * 2. 发现页封面组件（DiscoverCover）：
  *    - 合法 URL 下渲染 img 标签，具备 loading="lazy" 与 decoding="async"；
- *    - 空值、缺图、非法协议直接回退到稳定占位（📖），不渲染 img 标签；
+ *    - 空值或缺图直接回退到稳定占位（📖），不渲染 img 标签；
  *    - 运行时图片加载失败（触发 onError）安全回退至稳定占位，避免布局塌陷；
  *    - 防死循环重试：同一 URL 失败后保持占位状态，不反复重试；
  *    - 响应式恢复：仅当 coverUrl 发生变化时才重置失败标记并重新尝试加载。
@@ -17,10 +18,20 @@
  *    - 封面加载成败均不影响书籍标题、作者、评分、在架状态的正常展示；
  *    - 封面失败时不影响已在架书籍的「同步这本书」操作按钮与交互流程；
  *    - 搜索与推荐列表彼此独立，互不阻塞。
+ * 4. UX-06 搜索下拉浮层与竞态控制：
+ *    - 移除页面底部独立「搜索结果」区域，保留「为你推荐」原位置与行为；
+ *    - 300ms 防抖触发搜索；Enter 与「搜索」按钮立即执行并取消待执行防抖，不重复请求；
+ *    - 固定请求 key，快速换词取消旧请求，旧响应不覆盖新结果；
+ *    - 换词防抖窗口期立即作废在途旧请求，300ms 前旧响应不得写入当前结果；
+ *    - 旧词结果尚在时换词重置/隐藏旧结果且分页不以「新词 + 旧 token」请求更多；
+ *    - 空关键词清空结果并关闭浮层、不发请求；
+ *    - 浮层内四态（加载中 / 无结果 / 失败重试 / 有数据+加载更多+同步按钮）；
+ *    - Escape 与外部点击关闭浮层，容器内部点击不误关；
+ *    - 卸载时清理防抖计时器、移除 document 监听、取消在途请求。
  */
 
-import { describe, expect, it, vi, beforeEach } from "vitest";
-import { h, reactive, type VNode } from "vue";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { createRenderer, h, nextTick, reactive, type VNode } from "vue";
 import {
   DiscoverCover,
   isHttpUrl,
@@ -29,6 +40,7 @@ import {
 } from "../src/reading/features/discover-page";
 import type { DiscoveryItem, DiscoveryPageData } from "../src/shared/contract";
 import * as api from "../src/shared/api";
+import { YuejianApiError } from "../src/shared/http";
 
 function walk(node: unknown, visit: (n: Record<string, unknown>) => void): void {
   if (!node || typeof node !== "object") {
@@ -87,6 +99,194 @@ function makeDiscoveryItem(overrides: Partial<DiscoveryItem> = {}): DiscoveryIte
     inShelf: true,
     entryId: "e-santi-001",
     ...overrides,
+  };
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+interface TestNode {
+  kind: "element" | "text" | "comment";
+  tag?: string;
+  text?: string;
+  props: Record<string, unknown>;
+  children: TestNode[];
+  parentNode: TestNode | null;
+  contains: (target: unknown) => boolean;
+}
+
+function createTestNode(
+  kind: TestNode["kind"],
+  tagOrText?: string,
+): TestNode {
+  const node: TestNode = {
+    kind,
+    tag: kind === "element" ? tagOrText : undefined,
+    text: kind !== "element" ? tagOrText ?? "" : undefined,
+    props: {},
+    children: [],
+    parentNode: null,
+    contains(target: unknown): boolean {
+      if (target === node) {
+        return true;
+      }
+      return node.children.some((child) => child.contains(target));
+    },
+  };
+  return node;
+}
+
+function hasTestClass(node: TestNode, className: string): boolean {
+  const raw = node.props.class;
+  const collect = (val: unknown): string[] => {
+    if (typeof val === "string") return val.split(/\s+/).filter(Boolean);
+    if (Array.isArray(val)) return val.flatMap(collect);
+    if (val && typeof val === "object") {
+      return Object.entries(val as Record<string, unknown>)
+        .filter(([, active]) => Boolean(active))
+        .map(([k]) => k);
+    }
+    return [];
+  };
+  return collect(raw).includes(className);
+}
+
+function findTestNodes(root: TestNode, predicate: (node: TestNode) => boolean): TestNode[] {
+  const result: TestNode[] = [];
+  const visit = (node: TestNode) => {
+    if (predicate(node)) {
+      result.push(node);
+    }
+    for (const child of node.children) {
+      visit(child);
+    }
+  };
+  visit(root);
+  return result;
+}
+
+function testNodeText(node: TestNode): string {
+  if (node.kind === "text") {
+    return node.text ?? "";
+  }
+  return node.children.map(testNodeText).join(" ").replace(/\s+/g, " ").trim();
+}
+
+async function flushAsync(rounds = 6): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+  }
+  await nextTick();
+}
+
+function createDocumentStub() {
+  const listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+  const addEventListener = vi.fn(
+    (type: string, listener: EventListenerOrEventListenerObject) => {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(listener);
+    },
+  );
+  const removeEventListener = vi.fn(
+    (type: string, listener: EventListenerOrEventListenerObject) => {
+      listeners.get(type)?.delete(listener);
+    },
+  );
+  const dispatch = (type: string, event: Record<string, unknown>) => {
+    const registered = Array.from(listeners.get(type) ?? []);
+    for (const listener of registered) {
+      if (typeof listener === "function") {
+        listener(event as unknown as Event);
+      } else {
+        listener.handleEvent(event as unknown as Event);
+      }
+    }
+  };
+  return {
+    listeners,
+    addEventListener,
+    removeEventListener,
+    dispatch,
+  };
+}
+
+function mountDiscoverPage(owner: api.OwnerContext | null) {
+  const removeNode = (child: TestNode) => {
+    const parent = child.parentNode;
+    if (!parent) return;
+    const idx = parent.children.indexOf(child);
+    if (idx >= 0) {
+      parent.children.splice(idx, 1);
+    }
+    child.parentNode = null;
+  };
+
+  const renderer = createRenderer<TestNode, TestNode>({
+    patchProp(el, key, _prevValue, nextValue) {
+      if (nextValue == null) {
+        delete el.props[key];
+      } else {
+        el.props[key] = nextValue;
+      }
+    },
+    insert(child, parent, anchor) {
+      removeNode(child);
+      child.parentNode = parent;
+      if (anchor) {
+        const idx = parent.children.indexOf(anchor);
+        if (idx >= 0) {
+          parent.children.splice(idx, 0, child);
+          return;
+        }
+      }
+      parent.children.push(child);
+    },
+    remove: removeNode,
+    createElement: (tag) => createTestNode("element", tag),
+    createText: (text) => createTestNode("text", text),
+    createComment: (text) => createTestNode("comment", text),
+    setText(node, text) {
+      node.text = text;
+    },
+    setElementText(el, text) {
+      el.children.forEach((c) => {
+        c.parentNode = null;
+      });
+      el.children = text ? [createTestNode("text", text)] : [];
+    },
+    parentNode: (node) => node.parentNode,
+    nextSibling(node) {
+      const parent = node.parentNode;
+      if (!parent) return null;
+      const idx = parent.children.indexOf(node);
+      return idx >= 0 && idx + 1 < parent.children.length ? parent.children[idx + 1] : null;
+    },
+  });
+
+  const container = createTestNode("element", "div");
+  const app = renderer.createApp(DiscoverPage, { owner });
+  app.mount(container);
+
+  return {
+    container,
+    unmount: () => app.unmount(),
   };
 }
 
@@ -323,5 +523,681 @@ describe("Criterion 3: DiscoverPage 整体加载与推荐/搜索协同", () => {
     // 发现列表项中包含 DiscoverCover
     const covers = findAllByClass(vnode, "yuejian-feature__discover-item");
     expect(covers.length).toBe(2);
+  });
+});
+
+describe("UX-06: 发现页搜索下拉浮层、防抖、固定 key 竞态与卸载清理", () => {
+  const OWNER: api.OwnerContext = { csrfToken: "test-csrf" };
+  let docStub: ReturnType<typeof createDocumentStub>;
+  let cleanups: (() => void)[] = [];
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.useFakeTimers();
+    docStub = createDocumentStub();
+    vi.stubGlobal("document", docStub);
+    cleanups = [];
+  });
+
+  afterEach(() => {
+    cleanups.forEach((fn) => fn());
+    cleanups = [];
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("删除页面底部独立「搜索结果」区域，保留「为你推荐」原位置、封面与翻页", async () => {
+    vi.spyOn(api, "listRecommendations").mockResolvedValue({
+      data: {
+        items: [makeDiscoveryItem({ bookId: "rec-1", title: "推荐书甲" })],
+        nextPageToken: "rec-next",
+        complete: false,
+      },
+    } as any);
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    const headings = findTestNodes(mounted.container, (n) => n.tag === "h3").map(testNodeText);
+    expect(headings).toEqual(["为你推荐"]);
+    expect(headings).not.toContain("搜索结果");
+
+    // 初始无关键词时，浮层未渲染，也不存在「还没有搜索」底部独立区块
+    expect(
+      findTestNodes(mounted.container, (n) => hasTestClass(n, "yuejian-feature__search-dropdown")),
+    ).toHaveLength(0);
+    expect(testNodeText(mounted.container)).not.toContain("还没有搜索");
+    expect(testNodeText(mounted.container)).toContain("推荐书甲");
+    expect(testNodeText(mounted.container)).toContain("加载更多推荐");
+  });
+
+  it("输入经 300ms 防抖触发搜索，结果在搜索框容器内的下拉浮层展示", async () => {
+    vi.spyOn(api, "listRecommendations").mockResolvedValue({
+      data: { items: [], nextPageToken: null, complete: true },
+    } as any);
+    const searchDeferred = createDeferred<{ data: DiscoveryPageData }>();
+    const searchSpy = vi
+      .spyOn(api, "searchBooks")
+      .mockReturnValue(searchDeferred.promise as any);
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    const input = findTestNodes(mounted.container, (n) => n.tag === "input")[0];
+    expect(input).toBeDefined();
+
+    // 连续输入：前一个定时器应被重置
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "三" } });
+    vi.advanceTimersByTime(150);
+    expect(searchSpy).not.toHaveBeenCalled();
+
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "三体" } });
+    vi.advanceTimersByTime(299);
+    expect(searchSpy).not.toHaveBeenCalled();
+    expect(
+      findTestNodes(mounted.container, (n) => hasTestClass(n, "yuejian-feature__search-dropdown")),
+    ).toHaveLength(0);
+
+    // 满 300ms 触发一次请求
+    vi.advanceTimersByTime(1);
+    await flushAsync();
+
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(searchSpy.mock.calls[0][0]).toBe("三体");
+
+    // 浮层位于搜索容器内且先呈加载态
+    const searchBox = findTestNodes(mounted.container, (n) =>
+      hasTestClass(n, "yuejian-feature__search"),
+    )[0];
+    expect(searchBox).toBeDefined();
+    const dropdownLoading = findTestNodes(searchBox, (n) =>
+      hasTestClass(n, "yuejian-feature__search-dropdown"),
+    );
+    expect(dropdownLoading).toHaveLength(1);
+    expect(
+      findTestNodes(dropdownLoading[0], (n) => hasTestClass(n, "yuejian-state--loading")),
+    ).toHaveLength(1);
+
+    // 解析结果后浮层展示列表项（含封面与同步按钮）
+    searchDeferred.resolve({
+      data: {
+        items: [makeDiscoveryItem({ bookId: "s-1", title: "三体全集", entryId: "e-santi-1", inShelf: true })],
+        nextPageToken: "next-tok",
+        complete: false,
+      },
+    });
+    await flushAsync();
+
+    const dropdownReady = findTestNodes(searchBox, (n) =>
+      hasTestClass(n, "yuejian-feature__search-dropdown"),
+    )[0];
+    expect(dropdownReady).toBeDefined();
+    expect(testNodeText(dropdownReady)).toContain("三体全集");
+    expect(testNodeText(dropdownReady)).toContain("同步这本书");
+    expect(testNodeText(dropdownReady)).toContain("加载更多结果");
+  });
+
+  it("Enter 与「搜索」按钮立即执行并取消待执行防抖，不产生重复请求", async () => {
+    vi.spyOn(api, "listRecommendations").mockResolvedValue({
+      data: { items: [], nextPageToken: null, complete: true },
+    } as any);
+    const searchSpy = vi
+      .spyOn(api, "searchBooks")
+      .mockResolvedValueOnce({
+        data: { items: [makeDiscoveryItem({ bookId: "k-1", title: "沙丘" })], nextPageToken: null, complete: true },
+      } as any)
+      .mockResolvedValueOnce({
+        data: { items: [makeDiscoveryItem({ bookId: "k-2", title: "银河帝国" })], nextPageToken: null, complete: true },
+      } as any);
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    const input = findTestNodes(mounted.container, (n) => n.tag === "input")[0];
+    const searchBtn = findTestNodes(
+      mounted.container,
+      (n) => n.tag === "button" && testNodeText(n) === "搜索",
+    )[0];
+    expect(searchBtn).toBeDefined();
+
+    // 1) 输入后立即按 Enter
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "沙丘" } });
+    vi.advanceTimersByTime(100);
+    expect(searchSpy).not.toHaveBeenCalled();
+
+    (input.props.onKeyup as (e: unknown) => void)({ key: "Enter" });
+    await flushAsync();
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(searchSpy.mock.calls[0][0]).toBe("沙丘");
+    const dropdown1 = findTestNodes(mounted.container, (n) =>
+      hasTestClass(n, "yuejian-feature__search-dropdown"),
+    )[0];
+    expect(dropdown1).toBeDefined();
+    expect(testNodeText(dropdown1)).toContain("沙丘");
+
+    // 原 300ms 到期后不得再发第二次请求
+    vi.advanceTimersByTime(500);
+    await flushAsync();
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+
+    // 2) 输入后立即点击「搜索」按钮
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "银河帝国" } });
+    vi.advanceTimersByTime(50);
+    (searchBtn.props.onClick as () => void)();
+    await flushAsync();
+
+    expect(searchSpy).toHaveBeenCalledTimes(2);
+    expect(searchSpy.mock.calls[1][0]).toBe("银河帝国");
+    const dropdown2 = findTestNodes(mounted.container, (n) =>
+      hasTestClass(n, "yuejian-feature__search-dropdown"),
+    )[0];
+    expect(dropdown2).toBeDefined();
+    expect(testNodeText(dropdown2)).toContain("银河帝国");
+
+    vi.advanceTimersByTime(500);
+    await flushAsync();
+    expect(searchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("固定请求 key：快速换词取消旧请求，慢速旧响应不覆盖新结果", async () => {
+    vi.spyOn(api, "listRecommendations").mockResolvedValue({
+      data: { items: [], nextPageToken: null, complete: true },
+    } as any);
+    const slowOld = createDeferred<{ data: DiscoveryPageData }>();
+    const fastNew = createDeferred<{ data: DiscoveryPageData }>();
+    const tokens: Array<{ signal: AbortSignal }> = [];
+
+    const searchSpy = vi.spyOn(api, "searchBooks").mockImplementation((q, _owner, _tokenParam, token) => {
+      if (token) tokens.push(token);
+      if (q === "旧词") return slowOld.promise as any;
+      return fastNew.promise as any;
+    });
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    const input = findTestNodes(mounted.container, (n) => n.tag === "input")[0];
+
+    // 发「旧词」请求
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "旧词" } });
+    vi.advanceTimersByTime(300);
+    await flushAsync();
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(tokens[0].signal.aborted).toBe(false);
+
+    // 快速换词「新词」：固定 key 必须立即 abort 旧请求
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "新词" } });
+    vi.advanceTimersByTime(300);
+    await flushAsync();
+    expect(searchSpy).toHaveBeenCalledTimes(2);
+    expect(tokens[0].signal.aborted).toBe(true);
+    expect(tokens[1].signal.aborted).toBe(false);
+
+    // 新请求先返回
+    fastNew.resolve({
+      data: {
+        items: [makeDiscoveryItem({ bookId: "new-1", title: "新词命中图书" })],
+        nextPageToken: null,
+        complete: true,
+      },
+    });
+    await flushAsync();
+
+    // 旧请求即使忽略 abort 后返回，也不得回写覆盖
+    slowOld.resolve({
+      data: {
+        items: [makeDiscoveryItem({ bookId: "old-1", title: "过时旧词图书" })],
+        nextPageToken: null,
+        complete: true,
+      },
+    });
+    await flushAsync();
+
+    const dropdown = findTestNodes(mounted.container, (n) =>
+      hasTestClass(n, "yuejian-feature__search-dropdown"),
+    )[0];
+    expect(dropdown).toBeDefined();
+    expect(testNodeText(dropdown)).toContain("新词命中图书");
+    expect(testNodeText(dropdown)).not.toContain("过时旧词图书");
+  });
+
+  it("换词防抖窗口期：输入新词后、300ms 前返回旧响应不得写入当前结果", async () => {
+    vi.spyOn(api, "listRecommendations").mockResolvedValue({
+      data: { items: [], nextPageToken: null, complete: true },
+    } as any);
+    const oldInFlight = createDeferred<{ data: DiscoveryPageData }>();
+    const newDeferred = createDeferred<{ data: DiscoveryPageData }>();
+    const tokens: Array<{ signal: AbortSignal }> = [];
+
+    const searchSpy = vi.spyOn(api, "searchBooks").mockImplementation((q, _owner, _tokenParam, token) => {
+      if (token) tokens.push(token);
+      if (q === "旧词") return oldInFlight.promise as any;
+      return newDeferred.promise as any;
+    });
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    const input = findTestNodes(mounted.container, (n) => n.tag === "input")[0];
+
+    // 1) 触发「旧词」请求并在途
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "旧词" } });
+    vi.advanceTimersByTime(300);
+    await flushAsync();
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(tokens[0].signal.aborted).toBe(false);
+
+    // 2) 改为输入「新词」，尚未满 300ms：在途旧请求必须立即作废
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "新词" } });
+    vi.advanceTimersByTime(100);
+    await flushAsync();
+
+    expect(tokens[0].signal.aborted).toBe(true);
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+
+    // 3) 300ms 到期前旧响应返回：绝不允许写入当前结果或展示在浮层
+    oldInFlight.resolve({
+      data: {
+        items: [makeDiscoveryItem({ bookId: "stale-old", title: "迟到旧词书籍" })],
+        nextPageToken: "stale-tok",
+        complete: false,
+      },
+    });
+    await flushAsync();
+
+    expect(testNodeText(mounted.container)).not.toContain("迟到旧词书籍");
+    expect(
+      findTestNodes(mounted.container, (n) => hasTestClass(n, "yuejian-feature__search-dropdown")),
+    ).toHaveLength(0);
+
+    // 4) 补足 300ms 后发起「新词」请求并正常渲染
+    vi.advanceTimersByTime(200);
+    await flushAsync();
+    expect(searchSpy).toHaveBeenCalledTimes(2);
+    expect(searchSpy.mock.calls[1][0]).toBe("新词");
+
+    newDeferred.resolve({
+      data: {
+        items: [makeDiscoveryItem({ bookId: "new-1", title: "新词正式书籍" })],
+        nextPageToken: null,
+        complete: true,
+      },
+    });
+    await flushAsync();
+
+    const dropdown = findTestNodes(mounted.container, (n) =>
+      hasTestClass(n, "yuejian-feature__search-dropdown"),
+    )[0];
+    expect(dropdown).toBeDefined();
+    expect(testNodeText(dropdown)).toContain("新词正式书籍");
+    expect(testNodeText(dropdown)).not.toContain("迟到旧词书籍");
+  });
+
+  it("旧词结果尚在时换词：重置/隐藏旧结果，绝不以「新词 + 旧 token」请求更多", async () => {
+    vi.spyOn(api, "listRecommendations").mockResolvedValue({
+      data: { items: [], nextPageToken: null, complete: true },
+    } as any);
+    const searchSpy = vi
+      .spyOn(api, "searchBooks")
+      .mockResolvedValueOnce({
+        data: {
+          items: [makeDiscoveryItem({ bookId: "old-p1", title: "旧词第一页书" })],
+          nextPageToken: "old-page-2-token",
+          complete: false,
+        },
+      } as any)
+      .mockResolvedValueOnce({
+        data: {
+          items: [makeDiscoveryItem({ bookId: "new-p1", title: "新词首页书" })],
+          nextPageToken: null,
+          complete: true,
+        },
+      } as any);
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    const input = findTestNodes(mounted.container, (n) => n.tag === "input")[0];
+
+    // 1) 「旧词」已有第一页结果及分页 token
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "旧词" } });
+    vi.advanceTimersByTime(300);
+    await flushAsync();
+
+    const dropdownOld = findTestNodes(mounted.container, (n) =>
+      hasTestClass(n, "yuejian-feature__search-dropdown"),
+    )[0];
+    expect(dropdownOld).toBeDefined();
+    expect(testNodeText(dropdownOld)).toContain("旧词第一页书");
+    const oldMoreBtn = findTestNodes(
+      dropdownOld,
+      (n) => n.tag === "button" && testNodeText(n) === "加载更多结果",
+    )[0];
+    expect(oldMoreBtn).toBeDefined();
+
+    // 2) 换词为「新词」（300ms 防抖窗口内）：旧结果与「加载更多结果」应立即重置/隐藏
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "新词" } });
+    vi.advanceTimersByTime(100);
+    await flushAsync();
+
+    expect(
+      findTestNodes(mounted.container, (n) => hasTestClass(n, "yuejian-feature__search-dropdown")),
+    ).toHaveLength(0);
+    expect(testNodeText(mounted.container)).not.toContain("旧词第一页书");
+
+    // 防御性验证：即使旧「加载更多结果」回调被意外触发，也绝不能以「新词 + old-page-2-token」发请求
+    (oldMoreBtn.props.onClick as () => void)();
+    await flushAsync();
+    const mixedCalls = searchSpy.mock.calls.filter(
+      (call) => call[0] === "新词" && call[2] === "old-page-2-token",
+    );
+    expect(mixedCalls).toHaveLength(0);
+
+    // 3) 300ms 到期后应以「新词」且无分页 token 重新搜索第一页
+    vi.advanceTimersByTime(200);
+    await flushAsync();
+    expect(searchSpy).toHaveBeenCalledTimes(2);
+    expect(searchSpy.mock.calls[1][0]).toBe("新词");
+    expect(searchSpy.mock.calls[1][2]).toBeUndefined();
+
+    const dropdownNew = findTestNodes(mounted.container, (n) =>
+      hasTestClass(n, "yuejian-feature__search-dropdown"),
+    )[0];
+    expect(dropdownNew).toBeDefined();
+    expect(testNodeText(dropdownNew)).toContain("新词首页书");
+  });
+
+  it("空关键词清空结果并关闭浮层、不发请求，并取消在途请求", async () => {
+    vi.spyOn(api, "listRecommendations").mockResolvedValue({
+      data: { items: [], nextPageToken: null, complete: true },
+    } as any);
+    const inFlight = createDeferred<{ data: DiscoveryPageData }>();
+    const tokens: Array<{ signal: AbortSignal }> = [];
+    const searchSpy = vi.spyOn(api, "searchBooks").mockImplementation((_q, _o, _p, token) => {
+      if (token) tokens.push(token);
+      return inFlight.promise as any;
+    });
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    const input = findTestNodes(mounted.container, (n) => n.tag === "input")[0];
+
+    // 先触发一次请求，使其处于加载态
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "三体" } });
+    vi.advanceTimersByTime(300);
+    await flushAsync();
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(
+      findTestNodes(mounted.container, (n) => hasTestClass(n, "yuejian-feature__search-dropdown")),
+    ).toHaveLength(1);
+
+    // 清空为空白字符：取消在途请求、关闭浮层、不发新请求
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "   " } });
+    vi.advanceTimersByTime(500);
+    await flushAsync();
+
+    expect(tokens[0].signal.aborted).toBe(true);
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(
+      findTestNodes(mounted.container, (n) => hasTestClass(n, "yuejian-feature__search-dropdown")),
+    ).toHaveLength(0);
+
+    // 即使旧在途请求随后强行 resolve，浮层仍保持关闭
+    inFlight.resolve({
+      data: {
+        items: [makeDiscoveryItem({ bookId: "late-1", title: "迟到书籍" })],
+        nextPageToken: null,
+        complete: true,
+      },
+    });
+    await flushAsync();
+    expect(
+      findTestNodes(mounted.container, (n) => hasTestClass(n, "yuejian-feature__search-dropdown")),
+    ).toHaveLength(0);
+
+    // 空输入按 Enter 或点「搜索」也不发请求
+    const searchBtn = findTestNodes(
+      mounted.container,
+      (n) => n.tag === "button" && testNodeText(n) === "搜索",
+    )[0];
+    (input.props.onKeyup as (e: unknown) => void)({ key: "Enter" });
+    (searchBtn.props.onClick as () => void)();
+    await flushAsync();
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("浮层内呈现空态、失败重试与加载更多（且加载更多沿用固定 key）", async () => {
+    vi.spyOn(api, "listRecommendations").mockResolvedValue({
+      data: { items: [], nextPageToken: null, complete: true },
+    } as any);
+    const moreDeferred = createDeferred<{ data: DiscoveryPageData }>();
+    const tokens: Array<{ signal: AbortSignal }> = [];
+
+    const searchSpy = vi
+      .spyOn(api, "searchBooks")
+      .mockImplementationOnce(async (_q, _o, _p, token) => {
+        if (token) tokens.push(token);
+        return { data: { items: [], nextPageToken: null, complete: true } } as any;
+      })
+      .mockImplementationOnce(async (_q, _o, _p, token) => {
+        if (token) tokens.push(token);
+        throw new YuejianApiError({
+          code: "UPSTREAM_FAILED",
+          status: 502,
+          retryable: true,
+          requestId: "req-1",
+          message: "上游暂时不可用",
+        });
+      })
+      .mockImplementationOnce(async (_q, _o, _p, token) => {
+        if (token) tokens.push(token);
+        return {
+          data: {
+            items: [makeDiscoveryItem({ bookId: "p1", title: "第一页书" })],
+            nextPageToken: "page-2-token",
+            complete: false,
+          },
+        } as any;
+      })
+      .mockImplementationOnce((_q, _o, _p, token) => {
+        if (token) tokens.push(token);
+        return moreDeferred.promise as any;
+      })
+      .mockImplementationOnce(async (_q, _o, _p, token) => {
+        if (token) tokens.push(token);
+        return {
+          data: {
+            items: [makeDiscoveryItem({ bookId: "q2", title: "换词后新书" })],
+            nextPageToken: null,
+            complete: true,
+          },
+        } as any;
+      });
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    const input = findTestNodes(mounted.container, (n) => n.tag === "input")[0];
+
+    // 1) 无结果空态在浮层内
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "不存在的书" } });
+    vi.advanceTimersByTime(300);
+    await flushAsync();
+
+    let dropdown = findTestNodes(mounted.container, (n) =>
+      hasTestClass(n, "yuejian-feature__search-dropdown"),
+    )[0];
+    expect(dropdown).toBeDefined();
+    expect(findTestNodes(dropdown, (n) => hasTestClass(n, "yuejian-state--empty"))).toHaveLength(1);
+
+    // 2) 失败态在浮层内
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "故障词" } });
+    vi.advanceTimersByTime(300);
+    await flushAsync();
+
+    dropdown = findTestNodes(mounted.container, (n) =>
+      hasTestClass(n, "yuejian-feature__search-dropdown"),
+    )[0];
+    expect(findTestNodes(dropdown, (n) => hasTestClass(n, "yuejian-state--error"))).toHaveLength(1);
+    expect(testNodeText(dropdown)).toContain("上游暂时不可用");
+
+    // 3) 点击浮层内「重试」按钮恢复为第一页数据
+    const retryBtn = findTestNodes(
+      dropdown,
+      (n) => n.tag === "button" && testNodeText(n) === "重试",
+    )[0];
+    expect(retryBtn).toBeDefined();
+    (retryBtn.props.onClick as () => void)();
+    await flushAsync();
+
+    dropdown = findTestNodes(mounted.container, (n) =>
+      hasTestClass(n, "yuejian-feature__search-dropdown"),
+    )[0];
+    expect(testNodeText(dropdown)).toContain("第一页书");
+
+    // 4) 点击浮层内「加载更多结果」触发加载更多（在途），随后快速换词必须 abort 该加载更多请求
+    const moreBtn = findTestNodes(
+      dropdown,
+      (n) => n.tag === "button" && testNodeText(n) === "加载更多结果",
+    )[0];
+    expect(moreBtn).toBeDefined();
+    (moreBtn.props.onClick as () => void)();
+    await flushAsync();
+    expect(searchSpy).toHaveBeenCalledTimes(4);
+    expect(searchSpy.mock.calls[3][2]).toBe("page-2-token");
+    expect(tokens[3].signal.aborted).toBe(false);
+
+    // 加载更多未返回时换新词，固定 key 取消加载更多旧请求
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "全新词" } });
+    vi.advanceTimersByTime(300);
+    await flushAsync();
+
+    expect(tokens[3].signal.aborted).toBe(true);
+    expect(searchSpy).toHaveBeenCalledTimes(5);
+    dropdown = findTestNodes(mounted.container, (n) =>
+      hasTestClass(n, "yuejian-feature__search-dropdown"),
+    )[0];
+    expect(testNodeText(dropdown)).toContain("换词后新书");
+    expect(testNodeText(dropdown)).not.toContain("第一页书");
+  });
+
+  it("Escape 与外部点击关闭浮层；容器内点击不误关", async () => {
+    vi.spyOn(api, "listRecommendations").mockResolvedValue({
+      data: { items: [], nextPageToken: null, complete: true },
+    } as any);
+    vi.spyOn(api, "searchBooks").mockResolvedValue({
+      data: {
+        items: [makeDiscoveryItem({ bookId: "d1", title: "测试关闭图书" })],
+        nextPageToken: null,
+        complete: true,
+      },
+    } as any);
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    const input = findTestNodes(mounted.container, (n) => n.tag === "input")[0];
+    const searchBtn = findTestNodes(
+      mounted.container,
+      (n) => n.tag === "button" && testNodeText(n) === "搜索",
+    )[0];
+
+    // 触发搜索打开浮层
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "测试" } });
+    (searchBtn.props.onClick as () => void)();
+    await flushAsync();
+
+    const dropdownNode = findTestNodes(mounted.container, (n) =>
+      hasTestClass(n, "yuejian-feature__search-dropdown"),
+    )[0];
+    expect(dropdownNode).toBeDefined();
+
+    // 容器内部点击（例如浮层内或输入框）：不关闭
+    docStub.dispatch("pointerdown", { target: dropdownNode });
+    await flushAsync();
+    expect(
+      findTestNodes(mounted.container, (n) => hasTestClass(n, "yuejian-feature__search-dropdown")),
+    ).toHaveLength(1);
+
+    // 外部点击（例如推荐区标题或文档空白处）：关闭
+    const outsideNode = createTestNode("element", "div");
+    docStub.dispatch("pointerdown", { target: outsideNode });
+    await flushAsync();
+    expect(
+      findTestNodes(mounted.container, (n) => hasTestClass(n, "yuejian-feature__search-dropdown")),
+    ).toHaveLength(0);
+
+    // 再次点「搜索」重新打开，然后按 Escape 关闭
+    (searchBtn.props.onClick as () => void)();
+    await flushAsync();
+    expect(
+      findTestNodes(mounted.container, (n) => hasTestClass(n, "yuejian-feature__search-dropdown")),
+    ).toHaveLength(1);
+
+    docStub.dispatch("keydown", { key: "a" });
+    await flushAsync();
+    expect(
+      findTestNodes(mounted.container, (n) => hasTestClass(n, "yuejian-feature__search-dropdown")),
+    ).toHaveLength(1);
+
+    docStub.dispatch("keydown", { key: "Escape" });
+    await flushAsync();
+    expect(
+      findTestNodes(mounted.container, (n) => hasTestClass(n, "yuejian-feature__search-dropdown")),
+    ).toHaveLength(0);
+  });
+
+  it("卸载时清理防抖计时器、移除 document 事件监听并取消在途请求", async () => {
+    const recDeferred = createDeferred<{ data: DiscoveryPageData }>();
+    const recTokens: Array<{ signal: AbortSignal }> = [];
+    vi.spyOn(api, "listRecommendations").mockImplementation((_o, _p, token) => {
+      if (token) recTokens.push(token);
+      return recDeferred.promise as any;
+    });
+    const searchSpy = vi.spyOn(api, "searchBooks").mockResolvedValue({
+      data: { items: [], nextPageToken: null, complete: true },
+    } as any);
+
+    const mounted = mountDiscoverPage(OWNER);
+    await flushAsync();
+
+    // 确认已注册 document 监听
+    expect(docStub.addEventListener).toHaveBeenCalled();
+    const addedEvents = docStub.addEventListener.mock.calls.map((c) => c[0]);
+    expect(addedEvents).toContain("keydown");
+    expect(addedEvents).toContain("pointerdown");
+
+    // 启动未到期的 300ms 防抖
+    const input = findTestNodes(mounted.container, (n) => n.tag === "input")[0];
+    (input.props.onInput as (e: unknown) => void)({ target: { value: "未发出词" } });
+    expect(recTokens[0].signal.aborted).toBe(false);
+
+    // 卸载组件
+    mounted.unmount();
+
+    // 1) 移除监听
+    const removedEvents = docStub.removeEventListener.mock.calls.map((c) => c[0]);
+    expect(removedEvents).toContain("keydown");
+    expect(removedEvents).toContain("pointerdown");
+    expect(docStub.listeners.get("keydown")?.size ?? 0).toBe(0);
+    expect(docStub.listeners.get("pointerdown")?.size ?? 0).toBe(0);
+
+    // 2) 取消在途请求
+    expect(recTokens[0].signal.aborted).toBe(true);
+
+    // 3) 清理防抖计时器：推进时间后不再发 searchBooks
+    vi.advanceTimersByTime(500);
+    await flushAsync();
+    expect(searchSpy).not.toHaveBeenCalled();
   });
 });

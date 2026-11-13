@@ -1,4 +1,4 @@
-// 页面 6/6：发现（主人，Branch B08 / T09）。
+// 页面 6/6：发现（主人，Branch B08 / T09，UX-06 搜索下拉浮层）。
 //
 // 调用点（全部 O 组）：
 // - `GET O/recommendations`（docs/openapi.yaml:543-576）个性化推荐；
@@ -9,7 +9,9 @@
 
 import {
   defineComponent,
+  getCurrentInstance,
   h,
+  onUnmounted,
   ref,
   shallowRef,
   watch,
@@ -23,6 +25,9 @@ import { RequestSequencer } from "../../shared/http";
 import { createLoader, renderLoadState } from "./loadable";
 import { createSyncRunner, syncStateLabel } from "./sync-run";
 import { renderOwnerOnly } from "./note-editor";
+
+const SEARCH_DEBOUNCE_MS = 300;
+const SEARCH_KEY = "search";
 
 /**
  * 严格校验仅允许 http: / https: 绝对协议，杜绝 javascript:/data:/ftp: 或畸形字符串（F07 契约 §9.3）。
@@ -150,8 +155,12 @@ export const DiscoverPage = defineComponent({
   setup(props) {
     const sequencer = new RequestSequencer();
     const query = ref("");
+    const dropdownOpen = ref(false);
+    const searchBoxRef = shallowRef<HTMLElement | null>(null);
     const syncedEntryId = shallowRef<string | null>(null);
     const sync = props.owner ? createSyncRunner(props.owner, sequencer) : null;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let committedQuery = "";
 
     const emptyPage = (): DiscoveryPageData => ({
       items: [],
@@ -167,6 +176,21 @@ export const DiscoverPage = defineComponent({
     const search = createLoader<DiscoveryPageData>(sequencer, (data) => data.items.length === 0, {
       status: "empty",
     });
+
+    const clearDebounce = () => {
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+    };
+
+    const resetSearch = () => {
+      clearDebounce();
+      sequencer.cancel(SEARCH_KEY);
+      committedQuery = "";
+      dropdownOpen.value = false;
+      search.state.value = { status: "empty" };
+    };
 
     const loadRecommendations = async (more: boolean) => {
       const current = props.owner;
@@ -189,15 +213,24 @@ export const DiscoverPage = defineComponent({
 
     const runSearch = async (more: boolean) => {
       const current = props.owner;
-      const q = query.value.trim();
+      const trimmedQuery = query.value.trim();
+      if (more) {
+        if (!current || committedQuery.length === 0 || trimmedQuery !== committedQuery) {
+          return;
+        }
+      }
+      const q = more ? committedQuery : trimmedQuery;
       if (!current || q.length === 0) {
+        resetSearch();
         return;
       }
+      committedQuery = q;
       const owner: OwnerContext = current;
       const previous = more && search.state.value.status === "ready"
         ? search.state.value.data
         : emptyPage();
-      await search.load(more ? "search:more" : `search:${q}`, async (token) => {
+      dropdownOpen.value = true;
+      await search.load(SEARCH_KEY, async (token) => {
         const { data } = await searchBooks(q, owner, previous.nextPageToken ?? undefined, token);
         return {
           items: [...previous.items, ...data.items],
@@ -206,6 +239,77 @@ export const DiscoverPage = defineComponent({
         };
       });
     };
+
+    const handleInput = (event: Event) => {
+      const target = event.target as HTMLInputElement | null;
+      query.value = target?.value ?? "";
+      clearDebounce();
+      const trimmed = query.value.trim();
+      if (trimmed.length === 0) {
+        resetSearch();
+        return;
+      }
+      if (trimmed !== committedQuery) {
+        sequencer.cancel(SEARCH_KEY);
+        committedQuery = "";
+        dropdownOpen.value = false;
+        search.state.value = { status: "empty" };
+      }
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        void runSearch(false);
+      }, SEARCH_DEBOUNCE_MS);
+    };
+
+    const triggerImmediateSearch = () => {
+      clearDebounce();
+      if (query.value.trim().length === 0) {
+        resetSearch();
+        return;
+      }
+      void runSearch(false);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && (dropdownOpen.value || debounceTimer !== null)) {
+        clearDebounce();
+        dropdownOpen.value = false;
+      }
+    };
+
+    const handlePointerDown = (event: Event) => {
+      if (!dropdownOpen.value && debounceTimer === null) {
+        return;
+      }
+      const container = searchBoxRef.value;
+      const target = event.target as Node | null;
+      if (
+        container &&
+        target &&
+        typeof container.contains === "function" &&
+        container.contains(target)
+      ) {
+        return;
+      }
+      clearDebounce();
+      dropdownOpen.value = false;
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("keydown", handleKeyDown);
+      document.addEventListener("pointerdown", handlePointerDown);
+    }
+
+    if (getCurrentInstance()) {
+      onUnmounted(() => {
+        clearDebounce();
+        if (typeof document !== "undefined") {
+          document.removeEventListener("keydown", handleKeyDown);
+          document.removeEventListener("pointerdown", handlePointerDown);
+        }
+        sequencer.cancelAll();
+      });
+    }
 
     const runSync = async (entryId: string) => {
       if (!sync) {
@@ -298,33 +402,55 @@ export const DiscoverPage = defineComponent({
           ]),
         ]);
 
+      const showDropdown = dropdownOpen.value && query.value.trim().length > 0;
+
       return h("div", { class: "yuejian-feature" }, [
         h("div", { class: "yuejian-feature__toolbar" }, [
-          h("label", { class: "yuejian-feature__field is-inline" }, [
-            h("span", {}, "搜索电子书"),
-            h("input", {
-              type: "search",
-              value: query.value,
-              placeholder: "1—100 字关键词",
-              onInput: (event: Event) => {
-                query.value = (event.target as HTMLInputElement).value;
+          h("div", { class: "yuejian-feature__search", ref: searchBoxRef }, [
+            h("label", { class: "yuejian-feature__field is-inline" }, [
+              h("span", {}, "搜索电子书"),
+              h("input", {
+                type: "search",
+                value: query.value,
+                placeholder: "1—100 字关键词",
+                "aria-expanded": showDropdown ? "true" : "false",
+                onInput: handleInput,
+                onKeyup: (event: KeyboardEvent) => {
+                  if (event.key === "Enter") {
+                    triggerImmediateSearch();
+                  }
+                },
+              }),
+            ]),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "yuejian-feature__button is-primary",
+                onClick: triggerImmediateSearch,
               },
-              onKeyup: (event: KeyboardEvent) => {
-                if (event.key === "Enter") {
-                  void runSearch(false);
-                }
-              },
-            }),
+              "搜索",
+            ),
+            showDropdown
+              ? h(
+                  "div",
+                  {
+                    class: "yuejian-feature__search-dropdown",
+                    role: "region",
+                    "aria-label": "搜索结果",
+                  },
+                  [
+                    renderLoadState(search.state.value, {
+                      empty: "没有匹配的电子书",
+                      emptyDescription: "换个关键词试试。",
+                      rows: 3,
+                      onRetry: () => void runSearch(false),
+                      render: searchNode,
+                    }),
+                  ],
+                )
+              : null,
           ]),
-          h(
-            "button",
-            {
-              type: "button",
-              class: "yuejian-feature__button is-primary",
-              onClick: () => void runSearch(false),
-            },
-            "搜索",
-          ),
           h(
             "button",
             {
@@ -342,14 +468,6 @@ export const DiscoverPage = defineComponent({
           rows: 4,
           onRetry: () => void loadRecommendations(false),
           render: recommendationsNode,
-        }),
-        h("h3", { class: "yuejian-feature__section-title" }, "搜索结果"),
-        renderLoadState(search.state.value, {
-          empty: "还没有搜索",
-          emptyDescription: "输入关键词后回车或点「搜索」。",
-          rows: 3,
-          onRetry: () => void runSearch(false),
-          render: searchNode,
         }),
       ]);
     };
