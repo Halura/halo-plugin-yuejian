@@ -5,7 +5,8 @@
  * 1. 点「发布本期统计」只发 `POST O/publication-previews`，未确认前不发 `POST O/publications`；
  * 2. 点「取消」不发任何提交请求；
  * 3. 点「确认发布」时 `expectedSourceHash` 必须等于预览返回的 `sourceHash`；
- * 4. 预览被拒（PUBLICATION_BLOCKED 等）时显示服务端文案、不出现确认步、不提交。
+ * 4. 预览被拒（PUBLICATION_BLOCKED 等）时显示服务端文案、不出现确认步、不提交；
+ * 5. UX-05：页面展示自然语言周期而非「周期 <periodKey>」，但发布 preview/commit 的 sourceRef 仍等于原 periodKey。
  *
  * 【反作弊与诚实边界】
  * - 本测试证明：页面把「预览」与「提交」拆成了两次独立动作，且提交携带的哈希来自预览
@@ -161,6 +162,10 @@ describe("T6.5 统计发布两步确认", () => {
     const create = vi.spyOn(api, "createPublication");
     const render = await mountPage();
 
+    const pageText = textOf(render());
+    expect(pageText).toContain("2026年10月12日—10月18日");
+    expect(pageText).not.toContain("周期 2026-W42");
+
     const publish = button(render(), "发布本期统计");
     expect(publish).toBeDefined();
     await (publish?.props?.onClick as () => Promise<void>)();
@@ -195,9 +200,11 @@ describe("T6.5 统计发布两步确认", () => {
     expect(hasDialog(render())).toBe(false);
   });
 
-  it("确认时提交携带的 expectedSourceHash 等于预览返回的 sourceHash", async () => {
+  it("确认时提交携带的 expectedSourceHash 等于预览返回的 sourceHash，且 sourceRef 保持原 periodKey", async () => {
     const previewData = previewFixture({ sourceHash: "hash-verified-123" });
-    vi.spyOn(api, "previewPublication").mockResolvedValue(envelope(previewData) as never);
+    const preview = vi
+      .spyOn(api, "previewPublication")
+      .mockResolvedValue(envelope(previewData) as never);
     const create = vi.spyOn(api, "createPublication").mockResolvedValue(
       envelope({
         publicationId: "pub-1",
@@ -209,6 +216,9 @@ describe("T6.5 统计发布两步确认", () => {
     );
     const render = await mountPage();
 
+    expect(textOf(render())).toContain("2026年10月12日—10月18日");
+    expect(textOf(render())).not.toContain("2026-W42");
+
     await (button(render(), "发布本期统计")?.props?.onClick as () => Promise<void>)();
     await flush();
 
@@ -217,6 +227,8 @@ describe("T6.5 统计发布两步确认", () => {
     await (confirm?.props?.onClick as () => Promise<void>)();
     await flush();
 
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(preview.mock.calls[0][0]).toMatchObject({ kind: "STATS", sourceRef: "2026-W42" });
     expect(create).toHaveBeenCalledTimes(1);
     expect(create.mock.calls[0][0]).toMatchObject({
       kind: "STATS",

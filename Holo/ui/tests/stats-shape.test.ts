@@ -1,11 +1,13 @@
 /**
- * F02 验证：`GET O/stats` 响应形状校验（前端防御层）。
+ * F02 验证：`GET O/stats` 响应形状校验（前端防御层）与 UX-05 统计展示。
  *
  * 【测试范围】
  * 1. `statsDataIssue()`：契约 OkStats.data 的平铺形状、必填 non-empty periodKey、合法 mode；
  * 2. 旧实现（data 直接是 CR 模型：{apiVersion,kind,metadata,spec}）必须被识别为结构非法；
  * 3. `getStats()`：合法响应当成功能取到 periodKey；非法响应抛 CLIENT_BAD_RESPONSE，
- *    使 stats-page 进入错误态、发布按钮保持禁用，不会把 undefined 当 sourceRef 发写请求。
+ *    使 stats-page 进入错误态、发布按钮保持禁用，不会把 undefined 当 sourceRef 发写请求；
+ * 4. UX-05：`formatStatsPeriod()` 四周期与跨年/跨月/非法键回退，以及 `StatsPage`
+ *    自然语言周期与 `readSummary` 书目列表展示（空书名显示「书名暂缺」，不出现 entryId）。
  *
  * 【反作弊与诚实边界】
  * - 本测试证明了：前端在读取统计响应时会做局部运行时校验，而不是用类型断言强行放行；
@@ -15,8 +17,41 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as api from "../src/shared/api";
 import { getStats, statsDataIssue } from "../src/shared/api";
+import { BOOK_TITLE_PLACEHOLDER, formatStatsPeriod } from "../src/shared/format";
 import { isYuejianApiError } from "../src/shared/http";
+
+type AnyVNode = { type: unknown; props?: Record<string, unknown>; children?: unknown };
+
+const meta = { requestId: "r-shape", fetchedAt: "2026-10-23T00:00:00Z", stale: false };
+
+function textOf(node: unknown): string {
+  const parts: string[] = [];
+  const walk = (current: unknown): void => {
+    if (!current || typeof current !== "object") {
+      return;
+    }
+    const vnode = current as AnyVNode;
+    const children = vnode.children;
+    if (Array.isArray(children)) {
+      children.forEach(walk);
+    } else if (children && typeof children === "object") {
+      walk(children);
+    } else if (typeof children === "string") {
+      parts.push(children);
+    }
+  };
+  walk(node);
+  return parts.join(" ");
+}
+
+async function flush(rounds = 12): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
 
 /** 服务端修复后的真实形状（field 顺序不影响断言）。 */
 function flatStats(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -158,5 +193,127 @@ describe("getStats：读取即校验（不发写请求的前置防线）", () =>
     );
     // 只发生了这一次统计读取；没有发生任何 JSON 写请求（POST/PUT）。
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("UX-05 formatStatsPeriod：统计周期自然语言展示", () => {
+  it("weekly 正确换算为 ISO 周一至周日（含 2026-W45 与跨月周）", () => {
+    expect(formatStatsPeriod("weekly", "2026-W45")).toBe("2026年11月2日—11月8日");
+    expect(formatStatsPeriod("weekly", "2026-W44")).toBe("2026年10月26日—11月1日");
+    expect(formatStatsPeriod("weekly", "2026-W42")).toBe("2026年10月12日—10月18日");
+  });
+
+  it("weekly 正确处理 ISO 跨年周（2020-W53、2021-W01、2019-W01）", () => {
+    expect(formatStatsPeriod("weekly", "2020-W53")).toBe("2020年12月28日—2021年1月3日");
+    expect(formatStatsPeriod("weekly", "2021-W01")).toBe("2021年1月4日—1月10日");
+    expect(formatStatsPeriod("weekly", "2019-W01")).toBe("2018年12月31日—2019年1月6日");
+  });
+
+  it("monthly / annually / overall 返回对应自然语言周期", () => {
+    expect(formatStatsPeriod("monthly", "2026-11")).toBe("2026年11月");
+    expect(formatStatsPeriod("monthly", "2026-01")).toBe("2026年1月");
+    expect(formatStatsPeriod("annually", "2026")).toBe("2026年");
+    expect(formatStatsPeriod("overall", "overall-current")).toBe("累计阅读");
+  });
+
+  it("非法/缺失 periodKey 或未知 mode 回退到中文周期名，绝不直出原始标识且不抛异常", () => {
+    const weeklyBad = formatStatsPeriod("weekly", "2025-W53");
+    expect(weeklyBad).toContain("周");
+    expect(weeklyBad).not.toContain("2025-W53");
+
+    const weeklyMissing = formatStatsPeriod("weekly", "");
+    expect(weeklyMissing).toContain("周");
+
+    const monthlyBad = formatStatsPeriod("monthly", "2026-13");
+    expect(monthlyBad).toContain("月");
+    expect(monthlyBad).not.toContain("2026-13");
+
+    const annuallyBad = formatStatsPeriod("annually", "bad-year");
+    expect(annuallyBad).toContain("年");
+    expect(annuallyBad).not.toContain("bad-year");
+
+    const overallBad = formatStatsPeriod("overall", "weird-key");
+    expect(overallBad).toContain("累计");
+    expect(overallBad).not.toContain("weird-key");
+
+    const unknownMode = formatStatsPeriod("daily", "2026-11-13");
+    expect(unknownMode).not.toContain("daily");
+    expect(unknownMode).not.toContain("2026-11-13");
+
+    expect(() => formatStatsPeriod(null, undefined)).not.toThrow();
+    expect(formatStatsPeriod(null, undefined)).not.toBe("");
+  });
+});
+
+describe("UX-05 StatsPage：自然语言周期与 readSummary 书目列表", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("statsSummary 显示自然语言周期且不显示原始 periodKey；readSummary 显示真实书名、空书名占位且不出现 entryId", async () => {
+    const entryA = "e-" + "1".repeat(64);
+    const entryB = "e-" + "2".repeat(64);
+    vi.spyOn(api, "getStats").mockResolvedValue({
+      data: flatStats({
+        mode: "weekly",
+        periodKey: "2026-W45",
+        readSummary: [
+          {
+            entryId: entryA,
+            title: "三体",
+            author: "刘慈欣",
+            coverUrl: null,
+            readSeconds: 3690,
+            progressPercent: 80,
+          },
+          {
+            entryId: entryB,
+            title: "   ",
+            author: null,
+            coverUrl: null,
+            readSeconds: 89,
+            progressPercent: null,
+          },
+        ],
+      }),
+      meta,
+    } as never);
+    vi.spyOn(api, "listPublicSummaries").mockResolvedValue({
+      data: { items: [], page: 1, size: 20, total: 0 },
+      meta,
+    } as never);
+    vi.spyOn(api, "listOwnerPublications").mockResolvedValue({
+      data: { items: [], page: 1, size: 20, total: 0 },
+      meta,
+    } as never);
+
+    const { StatsPage } = await import("../src/reading/features/stats-page");
+    const setupFn = StatsPage.setup as unknown as (
+      props: unknown,
+      ctx: unknown,
+    ) => () => unknown;
+    const render = setupFn({ owner: { csrfToken: "t" } }, {
+      emit: vi.fn(),
+      attrs: {},
+      slots: {},
+      expose: () => {},
+    });
+    await flush();
+
+    const text = textOf(render());
+    expect(text).toContain("2026年11月2日—11月8日");
+    expect(text).not.toContain("周期 2026-W45");
+    expect(text).not.toContain("2026-W45");
+
+    expect(text).toContain("三体");
+    expect(text).toContain("刘慈欣");
+    expect(text).toContain("62 分钟");
+    expect(text).toContain("80%");
+
+    expect(text).toContain(BOOK_TITLE_PLACEHOLDER);
+    expect(text).toContain("1 分钟");
+    expect(text).not.toContain(entryA);
+    expect(text).not.toContain(entryB);
+    expect(text).not.toContain("进度 0%");
   });
 });

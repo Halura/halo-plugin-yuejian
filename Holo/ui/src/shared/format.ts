@@ -1,12 +1,14 @@
 /**
  * 展示层格式化工具（BL-04 / 决策 D2=A）。
  *
- * 只做两件事：
+ * 只做展示层映射：
  * 1. 接口枚举 → 中文（阅读状态、条目类型）；
- * 2. 时间点 → 浏览器本地时区的可读文本并**标注时区**。
+ * 2. 书名缺失兜底 → 「书名暂缺」；
+ * 3. 时间点 → 浏览器本地时区的可读文本并**标注时区**；
+ * 4. 统计周期键 → 自然语言周期（UX-05）。
  *
  * 约束：不改接口字段与枚举值、不参与任何业务判断（统计周/月/年边界仍由插件设置时区在服务端
- * 计算）、不引入国际化框架；时间格式化只在展示时发生，接口返回的 ISO 值与排序保持原样。
+ * 计算）、不引入国际化框架；格式化只在展示时发生，接口返回的原始值、sourceRef 与排序保持原样。
  */
 
 /** 书名缺失时的诚实占位：不显示空白，也不回退到 entryId。 */
@@ -29,6 +31,16 @@ export const READING_STATE_LABELS: Readonly<Record<string, string>> = Object.fre
 
 /** 未知枚举的中性回退（与 `UNKNOWN` 同文，便于统一断言）。 */
 export const UNKNOWN_STATE_LABEL = "未知";
+
+const STATS_PERIOD_FALLBACK_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  weekly: "本周",
+  monthly: "本月",
+  annually: "本年",
+  overall: "累计阅读",
+});
+
+const UNKNOWN_STATS_PERIOD_LABEL = "阅读统计";
+const DAY_MS = 86_400_000;
 
 function normalizeEnum(value: unknown): string {
   return typeof value === "string" ? value.trim().toUpperCase() : "";
@@ -62,6 +74,85 @@ export function readingStateLabel(value: unknown): string {
 export function displayBookTitle(title: unknown): string {
   const text = typeof title === "string" ? title.trim() : "";
   return text || BOOK_TITLE_PLACEHOLDER;
+}
+
+/**
+ * 统计周期（`mode` + `periodKey`）→ 自然语言周期展示（UX-05）。
+ *
+ * - weekly（`YYYY-Www`）按 ISO 周年与周数换算该周周一至周日（如 `2026年11月2日—11月8日`；跨年写清起止年份）；
+ * - monthly（`YYYY-MM`）→ `YYYY年M月`；
+ * - annually（`YYYY`）→ `YYYY年`；
+ * - overall → `累计阅读`；
+ * - 非法/缺失 `periodKey` 或未知 `mode` 回退到中文周期名，绝不直出原始标识，也不抛异常。
+ */
+export function formatStatsPeriod(mode: unknown, periodKey: unknown): string {
+  const normalizedMode = typeof mode === "string" ? mode.trim().toLowerCase() : "";
+  const fallback = STATS_PERIOD_FALLBACK_LABELS[normalizedMode] ?? UNKNOWN_STATS_PERIOD_LABEL;
+  if (normalizedMode === "overall") {
+    return "累计阅读";
+  }
+  const key = typeof periodKey === "string" ? periodKey.trim() : "";
+  if (!key) {
+    return fallback;
+  }
+
+  if (normalizedMode === "weekly") {
+    const match = /^(\d{4})-W(\d{2})$/.exec(key);
+    if (!match) {
+      return fallback;
+    }
+    const weekYear = Number(match[1]);
+    const week = Number(match[2]);
+    if (weekYear < 1000 || week < 1 || week > 53) {
+      return fallback;
+    }
+    const jan4 = new Date(Date.UTC(weekYear, 0, 4));
+    const isoDay = jan4.getUTCDay() || 7;
+    const mondayMs = Date.UTC(weekYear, 0, 4 - (isoDay - 1) + (week - 1) * 7);
+    const thursday = new Date(mondayMs + 3 * DAY_MS);
+    if (thursday.getUTCFullYear() !== weekYear) {
+      return fallback;
+    }
+    const monday = new Date(mondayMs);
+    const sunday = new Date(mondayMs + 6 * DAY_MS);
+    const y1 = monday.getUTCFullYear();
+    const m1 = monday.getUTCMonth() + 1;
+    const d1 = monday.getUTCDate();
+    const y2 = sunday.getUTCFullYear();
+    const m2 = sunday.getUTCMonth() + 1;
+    const d2 = sunday.getUTCDate();
+    if (y1 === y2) {
+      return `${y1}年${m1}月${d1}日—${m2}月${d2}日`;
+    }
+    return `${y1}年${m1}月${d1}日—${y2}年${m2}月${d2}日`;
+  }
+
+  if (normalizedMode === "monthly") {
+    const match = /^(\d{4})-(\d{2})$/.exec(key);
+    if (!match) {
+      return fallback;
+    }
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    if (year < 1000 || month < 1 || month > 12) {
+      return fallback;
+    }
+    return `${year}年${month}月`;
+  }
+
+  if (normalizedMode === "annually") {
+    const match = /^(\d{4})$/.exec(key);
+    if (!match) {
+      return fallback;
+    }
+    const year = Number(match[1]);
+    if (year < 1000) {
+      return fallback;
+    }
+    return `${year}年`;
+  }
+
+  return fallback;
 }
 
 export interface LocalDateTimeOptions {

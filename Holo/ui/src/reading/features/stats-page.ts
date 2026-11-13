@@ -11,7 +11,15 @@ import { defineComponent, h, ref, shallowRef, type PropType, type VNodeChild } f
 import { BarChart, type ChartBar } from "../components/bar-chart";
 import { StatePanel } from "../components/state-panel";
 import { getStats, listPublicSummaries, statsDataIssue, type OwnerContext } from "../../shared/api";
-import type { PublicationOwnerItem, PublicStats, ReadingStatsData, StatsMode, PublicationPreview } from "../../shared/contract";
+import type {
+  PublicationOwnerItem,
+  PublicStats,
+  ReadingStatsData,
+  StatsMode,
+  StatsReadSummaryItem,
+  PublicationPreview,
+} from "../../shared/contract";
+import { displayBookTitle, formatStatsPeriod } from "../../shared/format";
 import { RequestSequencer, isRequestAbortedError, isYuejianApiError } from "../../shared/http";
 import { createLoader, pageSummary, renderLoadState } from "./loadable";
 import { renderPublishConfirmPanel } from "./publication-confirm-panel";
@@ -33,13 +41,13 @@ const MODE_LABELS: Record<StatsMode, string> = {
 };
 
 function secondsToMinutes(seconds: number | null | undefined): number | null {
-  return typeof seconds === "number" ? Math.round(seconds / 60) : null;
+  return typeof seconds === "number" && Number.isFinite(seconds) ? Math.round(seconds / 60) : null;
 }
 
 function statsSummary(data: ReadingStatsData): string {
   const minutes = secondsToMinutes(data.totalReadSeconds);
   const parts = [
-    `周期 ${data.periodKey}`,
+    formatStatsPeriod(data.mode, data.periodKey),
     minutes === null ? "总时长未知" : `总时长 ${minutes} 分钟`,
     typeof data.readDays === "number" ? `阅读 ${data.readDays} 天` : "阅读天数未知",
     typeof data.dayAverageReadSeconds === "number"
@@ -47,6 +55,23 @@ function statsSummary(data: ReadingStatsData): string {
       : "",
   ];
   return parts.filter(Boolean).join(" · ");
+}
+
+function formatReadSummaryMeta(item: StatsReadSummaryItem): string {
+  const parts: string[] = [];
+  const author = typeof item.author === "string" ? item.author.trim() : "";
+  if (author) {
+    parts.push(author);
+  }
+  const readMinutes = secondsToMinutes(item.readSeconds);
+  if (readMinutes !== null) {
+    parts.push(`阅读 ${readMinutes} 分钟`);
+  }
+  if (typeof item.progressPercent === "number" && Number.isFinite(item.progressPercent)) {
+    const clamped = Math.min(100, Math.max(0, Math.round(item.progressPercent)));
+    parts.push(`进度 ${clamped}%`);
+  }
+  return parts.join(" · ");
 }
 
 export const StatsPage = defineComponent({
@@ -390,6 +415,35 @@ export const StatsPage = defineComponent({
                     ariaLabel: `${MODE_LABELS[data.mode]}阅读时长分布`,
                   })
                 : h("p", { class: "yuejian-feature__hint" }, "该周期没有分桶数据。"),
+              data.readSummary && data.readSummary.length > 0
+                ? h("section", {}, [
+                    h("h3", { class: "yuejian-feature__section-title" }, "本期书目"),
+                    h(
+                      "ul",
+                      { class: "yuejian-feature__list" },
+                      data.readSummary.map((item, index) => {
+                        const metaText = formatReadSummaryMeta(item);
+                        return h(
+                          "li",
+                          {
+                            key: item.entryId || `read-summary-${index}`,
+                            class: "yuejian-feature__list-item",
+                          },
+                          [
+                            h(
+                              "span",
+                              { class: "yuejian-feature__list-title" },
+                              displayBookTitle(item.title),
+                            ),
+                            metaText
+                              ? h("span", { class: "yuejian-feature__list-meta" }, metaText)
+                              : null,
+                          ],
+                        );
+                      }),
+                    ),
+                  ])
+                : null,
               data.categories && data.categories.length > 0
                 ? h(
                     "ul",
