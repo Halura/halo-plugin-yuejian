@@ -20,14 +20,15 @@
  *    - 20 条（C=7, pageSize=21）：全部落入第 1 页（7+7+6），无漏书，末页卡宽与上方一致、左对齐，不补虚拟书；
  *    - 21 条（C=7, pageSize=21）：第 1 页刚好 21 本（3 整行 x 7 列），完美填满；
  *    - 22 条（C=7, pageSize=21）：第 1 页 21 本，第 2 页 1 本；跨页书籍 ID 集合无交集、并集为全量（无重复、无遗漏）；
- * 5. ShelfPage 组件层集成测试：
- *    - 初始化渲染默认 2 列（pageSize=6）；
- *    - 访客视图调用公开书目接口；
- *    - 分页重置逻辑与三行尺寸保障。
+ * 5. ShelfPage 组件层集成测试（UX-03 首屏尺寸竞态与固定加载 key）：
+ *    - 六列容器首次挂载即以 size=18 发起唯一首请求，不先发 6 本，不重复请求；
+ *    - clientWidth <= 0 时不把默认 2 列当最终测量、不发首请求，待 ResizeObserver 拿到真实宽度后再发；
+ *    - 固定加载 key（shelf / public-books）下，6 本慢响应晚于 18 本返回不覆盖 18 本结果；
+ *    - 150ms 防抖、尺寸变化回到第 1 页、翻页、主人调 listShelf / 访客只调 listPublicBooks。
  */
 
-import { describe, expect, it, vi, beforeEach } from "vitest";
-import { h, type VNode } from "vue";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { createRenderer, h, nextTick, type VNode } from "vue";
 import { ReadingShell, SHELL_CLASS } from "../src/reading/layout/reading-shell";
 import {
   computeGridColumns,
@@ -40,7 +41,7 @@ import {
   ShelfPage,
 } from "../src/reading/features/shelf-page";
 import * as api from "../src/shared/api";
-import type { ShelfItem, ShelfPage as ApiShelfPage } from "../src/shared/contract";
+import type { PublicBook, ShelfItem, ShelfPage as ApiShelfPage } from "../src/shared/contract";
 import {
   BOOK_TITLE_PLACEHOLDER,
   ENTRY_TYPE_LABELS,
@@ -51,10 +52,10 @@ import {
 } from "../src/shared/format";
 import { BookCard } from "../src/reading/components/book-card";
 
-function makeBook(id: string, index: number): ShelfItem {
+function makeBook(id: string, index: number, title = `测试书籍 ${index}`): ShelfItem {
   return {
     entryId: id,
-    title: `测试书籍 ${index}`,
+    title,
     author: `作者 ${index}`,
     coverUrl: `https://example.com/cover-${index}.jpg`,
     type: "BOOK",
@@ -62,6 +63,248 @@ function makeBook(id: string, index: number): ShelfItem {
     progressPercent: (index * 7) % 100,
     readUpdatedAt: "2026-10-22T10:00:00Z",
   };
+}
+
+function makePublicBook(id: string, index: number, title = `公开书籍 ${index}`): PublicBook {
+  return {
+    publicationId: id,
+    sourceType: "BOOK",
+    sourceId: `src-${id}`,
+    title,
+    author: `公开作者 ${index}`,
+    coverUrl: `https://example.com/pub-${index}.jpg`,
+    category: "公开书目",
+    readingState: "READING",
+    progressPercent: (index * 5) % 100,
+    publishedAt: "2026-10-22T10:00:00Z",
+  };
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+interface TestNode {
+  kind: "element" | "text" | "comment";
+  tag?: string;
+  text?: string;
+  props: Record<string, unknown>;
+  children: TestNode[];
+  parentNode: TestNode | null;
+}
+
+function hasClass(node: TestNode, className: string): boolean {
+  const raw = node.props.class;
+  const collect = (val: unknown): string[] => {
+    if (typeof val === "string") return val.split(/\s+/).filter(Boolean);
+    if (Array.isArray(val)) return val.flatMap(collect);
+    if (val && typeof val === "object") {
+      return Object.entries(val as Record<string, unknown>)
+        .filter(([, active]) => Boolean(active))
+        .map(([k]) => k);
+    }
+    return [];
+  };
+  return collect(raw).includes(className);
+}
+
+function findNodes(root: TestNode, predicate: (node: TestNode) => boolean): TestNode[] {
+  const result: TestNode[] = [];
+  const visit = (node: TestNode) => {
+    if (predicate(node)) {
+      result.push(node);
+    }
+    for (const child of node.children) {
+      visit(child);
+    }
+  };
+  visit(root);
+  return result;
+}
+
+function nodeText(node: TestNode): string {
+  if (node.kind === "text") {
+    return node.text ?? "";
+  }
+  return node.children.map(nodeText).join(" ").replace(/\s+/g, " ").trim();
+}
+
+async function flushAsync(rounds = 6): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+  }
+  await nextTick();
+}
+
+function mountShelfPage(options: {
+  owner: api.OwnerContext | null;
+  width: number;
+  emitInitialResizeEntry?: boolean;
+}) {
+  const widthState = { value: options.width };
+  const observers: {
+    callback: ResizeObserverCallback;
+    targets: Set<Element>;
+    disconnected: boolean;
+  }[] = [];
+
+  class FakeResizeObserver implements ResizeObserver {
+    private readonly record: {
+      callback: ResizeObserverCallback;
+      targets: Set<Element>;
+      disconnected: boolean;
+    };
+
+    constructor(callback: ResizeObserverCallback) {
+      this.record = { callback, targets: new Set(), disconnected: false };
+      observers.push(this.record);
+    }
+
+    observe(target: Element): void {
+      this.record.targets.add(target);
+      if (options.emitInitialResizeEntry) {
+        queueMicrotask(() => {
+          if (!this.record.disconnected && this.record.targets.has(target)) {
+            this.record.callback(
+              [{ target } as ResizeObserverEntry],
+              this as unknown as ResizeObserver,
+            );
+          }
+        });
+      }
+    }
+
+    unobserve(target: Element): void {
+      this.record.targets.delete(target);
+    }
+
+    disconnect(): void {
+      this.record.disconnected = true;
+      this.record.targets.clear();
+    }
+  }
+
+  const prevResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+  (globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver;
+
+  const createElementNode = (tag: string): TestNode => {
+    const el: TestNode = {
+      kind: "element",
+      tag,
+      props: {},
+      children: [],
+      parentNode: null,
+    };
+    Object.defineProperty(el, "clientWidth", {
+      get: () => widthState.value,
+      configurable: true,
+    });
+    return el;
+  };
+
+  const removeNode = (child: TestNode) => {
+    const parent = child.parentNode;
+    if (!parent) return;
+    const idx = parent.children.indexOf(child);
+    if (idx >= 0) {
+      parent.children.splice(idx, 1);
+    }
+    child.parentNode = null;
+  };
+
+  const renderer = createRenderer<TestNode, TestNode>({
+    patchProp(el, key, _prevValue, nextValue) {
+      if (nextValue == null) {
+        delete el.props[key];
+      } else {
+        el.props[key] = nextValue;
+      }
+    },
+    insert(child, parent, anchor) {
+      removeNode(child);
+      child.parentNode = parent;
+      if (anchor) {
+        const idx = parent.children.indexOf(anchor);
+        if (idx >= 0) {
+          parent.children.splice(idx, 0, child);
+          return;
+        }
+      }
+      parent.children.push(child);
+    },
+    remove: removeNode,
+    createElement: (tag) => createElementNode(tag),
+    createText: (text) => ({
+      kind: "text",
+      text,
+      props: {},
+      children: [],
+      parentNode: null,
+    }),
+    createComment: (text) => ({
+      kind: "comment",
+      text,
+      props: {},
+      children: [],
+      parentNode: null,
+    }),
+    setText(node, text) {
+      node.text = text;
+    },
+    setElementText(el, text) {
+      el.children.forEach((c) => {
+        c.parentNode = null;
+      });
+      el.children = text
+        ? [{ kind: "text", text, props: {}, children: [], parentNode: el }]
+        : [];
+    },
+    parentNode: (node) => node.parentNode,
+    nextSibling(node) {
+      const parent = node.parentNode;
+      if (!parent) return null;
+      const idx = parent.children.indexOf(node);
+      return idx >= 0 && idx + 1 < parent.children.length ? parent.children[idx + 1] : null;
+    },
+  });
+
+  const container = createElementNode("div");
+  const app = renderer.createApp(ShelfPage, { owner: options.owner });
+  app.mount(container);
+
+  const triggerResize = (nextWidth: number) => {
+    widthState.value = nextWidth;
+    for (const obs of observers) {
+      if (obs.disconnected || obs.targets.size === 0) continue;
+      const entries = Array.from(obs.targets).map(
+        (target) => ({ target }) as ResizeObserverEntry,
+      );
+      obs.callback(entries, {} as ResizeObserver);
+    }
+  };
+
+  const unmount = () => {
+    app.unmount();
+    if (prevResizeObserver === undefined) {
+      delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    } else {
+      (globalThis as { ResizeObserver?: unknown }).ResizeObserver = prevResizeObserver;
+    }
+  };
+
+  return { container, triggerResize, unmount };
 }
 
 describe("Criterion 1: ReadingShell aside 轨与修饰类测试", () => {
@@ -341,80 +584,321 @@ describe("Criterion 4 & 5: 边界数据量（0 / 1 / 20 / 21 / 22 条）无漏�
   });
 });
 
-describe("Criterion 2 & 5: ShelfPage 组件渲染与响应式行为", () => {
+describe("UX-03 & Criterion 2/5: ShelfPage 首屏测量、固定加载 key 与竞态防覆盖", () => {
+  const OWNER: api.OwnerContext = { csrfToken: "test-token" };
+  let cleanups: (() => void)[] = [];
+
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.useFakeTimers();
+    cleanups = [];
   });
 
-  it("ShelfPage 挂载时发起初始请求，使用默认 2 列（pageSize=6）", async () => {
-    const mockShelfData: ApiShelfPage = {
-      items: [makeBook("book-1", 1), makeBook("book-2", 2)],
-      page: 1,
-      size: 6,
-      total: 2,
-      lastSuccessfulShelfAt: "2026-10-22T08:00:00Z",
-    };
+  afterEach(() => {
+    cleanups.forEach((fn) => fn());
+    cleanups = [];
+    vi.useRealTimers();
+  });
 
+  it("六列容器（1080px）首挂载首个 listShelf 请求即 size=18，无 size=6 试探且无重复请求", async () => {
+    const deferred = createDeferred<{ data: ApiShelfPage }>();
+    const listShelfSpy = vi.spyOn(api, "listShelf").mockReturnValue(deferred.promise as any);
+    const listPublicBooksSpy = vi.spyOn(api, "listPublicBooks");
+
+    const mounted = mountShelfPage({
+      owner: OWNER,
+      width: 1080,
+      emitInitialResizeEntry: true,
+    });
+    cleanups.push(mounted.unmount);
+
+    // 首挂载立即以真实 6 列尺寸（size = 3 * 6 = 18）发起唯一请求
+    expect(listShelfSpy).toHaveBeenCalledTimes(1);
+    expect(listShelfSpy.mock.calls[0][0]).toEqual({ page: 1, size: 18, sort: "title" });
+    expect(listShelfSpy.mock.calls[0][1]).toEqual(OWNER);
+    expect(listPublicBooksSpy).not.toHaveBeenCalled();
+
+    // 即使 ResizeObserver 随后发出同宽首帧观测，也不得产生重复请求
+    await flushAsync();
+    vi.advanceTimersByTime(200);
+    await flushAsync();
+    expect(listShelfSpy).toHaveBeenCalledTimes(1);
+
+    const books18 = Array.from({ length: 18 }, (_, i) =>
+      makeBook(`e-18-${i + 1}`, i + 1, `六列书 ${i + 1}`),
+    );
+    deferred.resolve({
+      data: {
+        items: books18,
+        page: 1,
+        size: 18,
+        total: 30,
+        lastSuccessfulShelfAt: "2026-11-13T10:00:00Z",
+      },
+    });
+    await flushAsync();
+
+    const cards = findNodes(mounted.container, (n) => hasClass(n, "yuejian-book-card"));
+    expect(cards).toHaveLength(18);
+    expect(nodeText(mounted.container)).toContain("第 1—18 条，共 30 条");
+  });
+
+  it("clientWidth <= 0 时不把默认 2 列当最终测量也不发首请求；获得六列宽度后才发 size=18 首请求", async () => {
+    const deferred = createDeferred<{ data: ApiShelfPage }>();
+    const listShelfSpy = vi.spyOn(api, "listShelf").mockReturnValue(deferred.promise as any);
+
+    const mounted = mountShelfPage({ owner: OWNER, width: 0 });
+    cleanups.push(mounted.unmount);
+
+    await flushAsync();
+    vi.advanceTimersByTime(200);
+    await flushAsync();
+
+    // 0 宽度绝不发出 size=6 首请求
+    expect(listShelfSpy).not.toHaveBeenCalled();
+
+    // 容器布局就绪为六列宽度 1080px
+    mounted.triggerResize(1080);
+    vi.advanceTimersByTime(150);
+    await flushAsync();
+
+    expect(listShelfSpy).toHaveBeenCalledTimes(1);
+    expect(listShelfSpy.mock.calls[0][0]).toEqual({ page: 1, size: 18, sort: "title" });
+
+    deferred.resolve({
+      data: {
+        items: Array.from({ length: 18 }, (_, i) => makeBook(`e-zero-${i + 1}`, i + 1)),
+        page: 1,
+        size: 18,
+        total: 18,
+        lastSuccessfulShelfAt: null,
+      },
+    });
+    await flushAsync();
+
+    const cards = findNodes(mounted.container, (n) => hasClass(n, "yuejian-book-card"));
+    expect(cards).toHaveLength(18);
+  });
+
+  it("竞态防御：6 本慢响应晚于 18 本响应返回时，旧请求被取消且最终界面仍显示 18 本结果", async () => {
+    const slow6Deferred = createDeferred<{ data: ApiShelfPage }>();
+    const fast18Deferred = createDeferred<{ data: ApiShelfPage }>();
+    const tokens: Array<{ signal: AbortSignal }> = [];
+
+    const listShelfSpy = vi.spyOn(api, "listShelf").mockImplementation((query, _owner, token) => {
+      if (token) tokens.push(token);
+      if (query.size === 6) return slow6Deferred.promise as any;
+      return fast18Deferred.promise as any;
+    });
+
+    // 先以 2 列窄容器（375px -> size=6）挂载并留住慢请求
+    const mounted = mountShelfPage({ owner: OWNER, width: 375 });
+    cleanups.push(mounted.unmount);
+
+    expect(listShelfSpy).toHaveBeenCalledTimes(1);
+    expect(listShelfSpy.mock.calls[0][0]).toEqual({ page: 1, size: 6, sort: "title" });
+    expect(tokens[0].signal.aborted).toBe(false);
+
+    // 尺寸切为 6 列（1080px -> size=18）：固定加载 key 必须立即取消前一个 6 本请求
+    mounted.triggerResize(1080);
+    vi.advanceTimersByTime(150);
+
+    expect(listShelfSpy).toHaveBeenCalledTimes(2);
+    expect(listShelfSpy.mock.calls[1][0]).toEqual({ page: 1, size: 18, sort: "title" });
+    expect(tokens[0].signal.aborted).toBe(true);
+    expect(tokens[1].signal.aborted).toBe(false);
+
+    // 18 本响应先返回
+    const books18 = Array.from({ length: 18 }, (_, i) =>
+      makeBook(`e-new-${i + 1}`, i + 1, `新版十八本 ${i + 1}`),
+    );
+    fast18Deferred.resolve({
+      data: {
+        items: books18,
+        page: 1,
+        size: 18,
+        total: 18,
+        lastSuccessfulShelfAt: null,
+      },
+    });
+    await flushAsync();
+
+    expect(findNodes(mounted.container, (n) => hasClass(n, "yuejian-book-card"))).toHaveLength(18);
+    expect(nodeText(mounted.container)).toContain("新版十八本 18");
+
+    // 即使旧的 6 本慢响应随后强行 resolve（忽略 abort），也必须被丢弃，不得覆盖 18 本结果
+    const stale6 = Array.from({ length: 6 }, (_, i) =>
+      makeBook(`e-old-${i + 1}`, i + 1, `过时六本 ${i + 1}`),
+    );
+    slow6Deferred.resolve({
+      data: {
+        items: stale6,
+        page: 1,
+        size: 6,
+        total: 6,
+        lastSuccessfulShelfAt: null,
+      },
+    });
+    await flushAsync();
+
+    const finalCards = findNodes(mounted.container, (n) => hasClass(n, "yuejian-book-card"));
+    expect(finalCards).toHaveLength(18);
+    const finalText = nodeText(mounted.container);
+    expect(finalText).toContain("新版十八本 1");
+    expect(finalText).toContain("新版十八本 18");
+    expect(finalText).not.toContain("过时六本");
+  });
+
+  it("ResizeObserver 150ms 防抖、尺寸变化回到第 1 页并按新列数取数；翻页按当前 pageSize 取数", async () => {
     const listShelfSpy = vi
       .spyOn(api, "listShelf")
-      .mockResolvedValue({ data: mockShelfData } as any);
-
-    const owner = {
-      username: "admin",
-      csrfToken: "test-token",
-    };
-
-    const props = { owner };
-    const dummyCtx = { emit: () => {}, attrs: {}, slots: {}, expose: () => {} };
-    const setupFn = ShelfPage.setup as (p: typeof props, ctx: any) => () => VNode;
-    const render = setupFn(props, dummyCtx);
-
-    // 触发初始 watch
-    await Promise.resolve();
-
-    expect(listShelfSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ page: 1, size: 6 }),
-      owner,
-      expect.anything(),
-    );
-
-    const vnode = render();
-    expect(vnode).toBeDefined();
-    expect(vnode.props?.class).toBe("yuejian-feature");
-  });
-
-  it("访客视角下调用 listPublicBooks，同样采用三行分页", async () => {
-    const listPublicBooksSpy = vi
-      .spyOn(api, "listPublicBooks")
-      .mockResolvedValue({
+      // 1. 首屏 6 列第 1 页（size=18）
+      .mockResolvedValueOnce({
         data: {
-          items: [],
+          items: Array.from({ length: 18 }, (_, i) => makeBook(`p1-${i + 1}`, i + 1)),
           page: 1,
-          size: 6,
-          total: 0,
+          size: 18,
+          total: 40,
+          lastSuccessfulShelfAt: null,
+        },
+      } as any)
+      // 2. 点击下一页 -> 第 2 页（size=18）
+      .mockResolvedValueOnce({
+        data: {
+          items: Array.from({ length: 18 }, (_, i) => makeBook(`p2-${i + 1}`, i + 19)),
+          page: 2,
+          size: 18,
+          total: 40,
+          lastSuccessfulShelfAt: null,
+        },
+      } as any)
+      // 3. 缩窄为 4 列（768px -> size=12）-> 回到第 1 页
+      .mockResolvedValueOnce({
+        data: {
+          items: Array.from({ length: 12 }, (_, i) => makeBook(`r1-${i + 1}`, i + 1)),
+          page: 1,
+          size: 12,
+          total: 40,
+          lastSuccessfulShelfAt: null,
         },
       } as any);
 
-    const props = { owner: null };
-    const dummyCtx = { emit: () => {}, attrs: {}, slots: {}, expose: () => {} };
-    const setupFn = ShelfPage.setup as (p: typeof props, ctx: any) => () => VNode;
-    const render = setupFn(props, dummyCtx);
+    const mounted = mountShelfPage({ owner: OWNER, width: 1080 });
+    cleanups.push(mounted.unmount);
+    await flushAsync();
 
-    await Promise.resolve();
+    expect(listShelfSpy).toHaveBeenCalledTimes(1);
+    expect(listShelfSpy.mock.calls[0][0]).toEqual({ page: 1, size: 18, sort: "title" });
 
-    expect(listPublicBooksSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ page: 1, size: 6 }),
-      expect.anything(),
-    );
+    // 翻到第 2 页
+    const nextBtn = findNodes(
+      mounted.container,
+      (n) => n.tag === "button" && nodeText(n) === "下一页",
+    )[0];
+    expect(nextBtn).toBeDefined();
+    (nextBtn.props.onClick as () => void)();
+    await flushAsync();
 
-    const vnode = render();
-    expect(vnode).toBeDefined();
+    expect(listShelfSpy).toHaveBeenCalledTimes(2);
+    expect(listShelfSpy.mock.calls[1][0]).toEqual({ page: 2, size: 18, sort: "title" });
+    expect(nodeText(mounted.container)).toContain("第 19—36 条，共 40 条");
+
+    // 改变尺寸到 768px（4 列 -> pageSize = 12），验证 150ms 防抖
+    mounted.triggerResize(768);
+    vi.advanceTimersByTime(100);
+    expect(listShelfSpy).toHaveBeenCalledTimes(2);
+
+    vi.advanceTimersByTime(50);
+    await flushAsync();
+
+    expect(listShelfSpy).toHaveBeenCalledTimes(3);
+    expect(listShelfSpy.mock.calls[2][0]).toEqual({ page: 1, size: 12, sort: "title" });
+    expect(nodeText(mounted.container)).toContain("第 1—12 条，共 40 条");
+    expect(findNodes(mounted.container, (n) => hasClass(n, "yuejian-book-card"))).toHaveLength(12);
+  });
+
+  it("访客视角（owner=null）：只调 listPublicBooks（不调 listShelf），六列首请求即 size=18 且固定 key 防覆盖", async () => {
+    const slow6Public = createDeferred<{ data: { items: PublicBook[]; page: number; size: number; total: number } }>();
+    const fast18Public = createDeferred<{ data: { items: PublicBook[]; page: number; size: number; total: number } }>();
+    const tokens: Array<{ signal: AbortSignal }> = [];
+
+    const listShelfSpy = vi.spyOn(api, "listShelf");
+    const listPublicBooksSpy = vi
+      .spyOn(api, "listPublicBooks")
+      .mockImplementation((query, token) => {
+        if (token) tokens.push(token);
+        if (query.size === 6) return slow6Public.promise as any;
+        return fast18Public.promise as any;
+      });
+
+    // 1) 直接以六列容器（1080px）挂载访客视角，验证首请求即 size=18
+    const sixCol = mountShelfPage({ owner: null, width: 1080 });
+    cleanups.push(sixCol.unmount);
+
+    expect(listShelfSpy).not.toHaveBeenCalled();
+    expect(listPublicBooksSpy).toHaveBeenCalledTimes(1);
+    expect(listPublicBooksSpy.mock.calls[0][0]).toEqual({ page: 1, size: 18 });
+    sixCol.unmount();
+
+    // 2) 窄屏慢 6 本 vs 宽屏快 18 本，验证访客固定 key "public-books" 取消旧请求并防覆盖
+    listPublicBooksSpy.mockClear();
+    tokens.length = 0;
+
+    const racing = mountShelfPage({ owner: null, width: 375 });
+    cleanups.push(racing.unmount);
+
+    expect(listPublicBooksSpy).toHaveBeenCalledTimes(1);
+    expect(listPublicBooksSpy.mock.calls[0][0]).toEqual({ page: 1, size: 6 });
+
+    racing.triggerResize(1080);
+    vi.advanceTimersByTime(150);
+
+    expect(listPublicBooksSpy).toHaveBeenCalledTimes(2);
+    expect(listPublicBooksSpy.mock.calls[1][0]).toEqual({ page: 1, size: 18 });
+    expect(tokens[0].signal.aborted).toBe(true);
+
+    fast18Public.resolve({
+      data: {
+        items: Array.from({ length: 18 }, (_, i) =>
+          makePublicBook(`pub-18-${i + 1}`, i + 1, `访客新十八本 ${i + 1}`),
+        ),
+        page: 1,
+        size: 18,
+        total: 18,
+      },
+    });
+    await flushAsync();
+
+    slow6Public.resolve({
+      data: {
+        items: Array.from({ length: 6 }, (_, i) =>
+          makePublicBook(`pub-6-${i + 1}`, i + 1, `访客旧六本 ${i + 1}`),
+        ),
+        page: 1,
+        size: 6,
+        total: 6,
+      },
+    });
+    await flushAsync();
+
+    expect(listShelfSpy).not.toHaveBeenCalled();
+    expect(findNodes(racing.container, (n) => hasClass(n, "yuejian-book-card"))).toHaveLength(18);
+    expect(nodeText(racing.container)).toContain("访客新十八本 18");
+    expect(nodeText(racing.container)).not.toContain("访客旧六本");
   });
 });
 
 describe("BL-04 书架展示层：状态中文化、空值回退与空书名占位", () => {
+  let cleanups: (() => void)[] = [];
+
   beforeEach(() => {
     vi.restoreAllMocks();
+    cleanups = [];
+  });
+
+  afterEach(() => {
+    cleanups.forEach((fn) => fn());
+    cleanups = [];
   });
 
   /** 收集 VNode 树里的文本节点（组件测试只断言可见文案，不引入 DOM 依赖）。 */
@@ -491,25 +975,6 @@ describe("BL-04 书架展示层：状态中文化、空值回退与空书名占�
     expect(BOOK_TITLE_PLACEHOLDER).toBe("书名暂缺");
   });
 
-  /** 遍历 vnode 树，收集所有子组件上某个 prop 的字符串值。 */
-  function collectProp(node: unknown, key: string): string[] {
-    const values: string[] = [];
-    const visit = (n: any): void => {
-      if (!n || typeof n !== "object") {
-        return;
-      }
-      const props = n.props ?? {};
-      if (typeof props[key] === "string") {
-        values.push(props[key]);
-      }
-      if (Array.isArray(n.children)) {
-        n.children.forEach(visit);
-      }
-    };
-    visit(node);
-    return values;
-  }
-
   it("BookCard 渲染空书名时显示「书名暂缺」，不留白、不显示 entryId", () => {
     const setupFn = BookCard.setup as (p: any, c: any) => () => VNode;
     const render = setupFn(
@@ -530,21 +995,24 @@ describe("BL-04 书架展示层：状态中文化、空值回退与空书名占�
       { ...makeBook("e-book-4", 4), type: "ALBUM" as never, readingState: "UNKNOWN" },
     ];
     vi.spyOn(api, "listShelf").mockResolvedValue({
-      data: { items, page: 1, size: 6, total: items.length, lastSuccessfulShelfAt: null },
+      data: { items, page: 1, size: 18, total: items.length, lastSuccessfulShelfAt: null },
     } as never);
 
-    const owner = { username: "admin", csrfToken: "test-token" };
-    const props = { owner };
-    const dummyCtx = { emit: () => {}, attrs: {}, slots: {}, expose: () => {} };
-    const setupFn = ShelfPage.setup as (p: typeof props, ctx: any) => () => VNode;
-    const render = setupFn(props, dummyCtx);
+    const mounted = mountShelfPage({
+      owner: { csrfToken: "test-token" },
+      width: 1080,
+    });
+    cleanups.push(mounted.unmount);
 
-    await Promise.resolve();
-    await Promise.resolve();
-    const vnode = render();
+    await flushAsync();
 
-    const titles = collectProp(vnode, "title");
-    const stateLabels = collectProp(vnode, "stateLabel");
+    const titles = findNodes(mounted.container, (n) => hasClass(n, "yuejian-book-card__title")).map(
+      nodeText,
+    );
+    const stateLabels = findNodes(
+      mounted.container,
+      (n) => hasClass(n, "yuejian-book-card__state"),
+    ).map(nodeText);
 
     // 空书名那条传给卡片的是占位，而不是空串
     expect(titles).toContain(BOOK_TITLE_PLACEHOLDER);

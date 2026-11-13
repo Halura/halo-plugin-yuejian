@@ -20,7 +20,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { reactive, type VNode } from "vue";
+import { createRenderer, nextTick, reactive, type VNode } from "vue";
 
 import * as api from "../src/shared/api";
 import { BOOK_TITLE_PLACEHOLDER, formatLocalDateTime } from "../src/shared/format";
@@ -407,27 +407,75 @@ describe("F04 Area 4: 书架点击新标签与无侧栏抽屉（ShelfPage）", (
         meta: { requestId: "req-shelf", fetchedAt: "", stale: false },
       });
 
-      const props = { owner: OWNER };
-      const dummyCtx = { emit: () => {}, attrs: {}, slots: {}, expose: () => {} };
-      const setupFn = ShelfPage.setup as unknown as (p: typeof props, ctx: unknown) => () => VNode;
-      const render = setupFn(props, dummyCtx);
-
-      await Promise.resolve();
-      await Promise.resolve();
-
-      const vnode = render();
-      // 遍历查找 BookCard 模拟 openBook 回调
-      let bookCardFound: Record<string, unknown> | undefined;
-      walk(vnode, (n) => {
-        if (!bookCardFound && n.props && (n.props as Record<string, unknown>).title === "卡片书名") {
-          bookCardFound = n;
-        }
+      // UX-03 后 ShelfPage 在 onMounted 完成容器宽度测量才发起首请求，故用 createRenderer 挂载真实生命周期
+      interface MiniNode {
+        tag?: string;
+        props: Record<string, unknown>;
+        children: MiniNode[];
+        parentNode: MiniNode | null;
+      }
+      const makeEl = (tag?: string): MiniNode => {
+        const el: MiniNode = { tag, props: {}, children: [], parentNode: null };
+        Object.defineProperty(el, "clientWidth", { value: 1080, configurable: true });
+        return el;
+      };
+      const removeEl = (child: MiniNode) => {
+        const p = child.parentNode;
+        if (!p) return;
+        const i = p.children.indexOf(child);
+        if (i >= 0) p.children.splice(i, 1);
+        child.parentNode = null;
+      };
+      const renderer = createRenderer<MiniNode, MiniNode>({
+        patchProp(el, k, _prev, next) {
+          if (next == null) delete el.props[k];
+          else el.props[k] = next;
+        },
+        insert(child, parent, anchor) {
+          removeEl(child);
+          child.parentNode = parent;
+          const i = anchor ? parent.children.indexOf(anchor) : -1;
+          if (i >= 0) parent.children.splice(i, 0, child);
+          else parent.children.push(child);
+        },
+        remove: removeEl,
+        createElement: (tag) => makeEl(tag),
+        createText: () => makeEl(),
+        createComment: () => makeEl(),
+        setText: () => {},
+        setElementText: () => {},
+        parentNode: (node) => node.parentNode,
+        nextSibling: (node) => {
+          const p = node.parentNode;
+          if (!p) return null;
+          const i = p.children.indexOf(node);
+          return i >= 0 && i + 1 < p.children.length ? p.children[i + 1] : null;
+        },
       });
-      expect(bookCardFound).toBeDefined();
+      const container = makeEl("div");
+      const app = renderer.createApp(ShelfPage, { owner: OWNER });
+      app.mount(container);
 
-      const onOpen = (bookCardFound?.props as Record<string, unknown>)?.onOpen as () => void;
-      expect(onOpen).toBeDefined();
-      onOpen();
+      await Promise.resolve();
+      await Promise.resolve();
+      await nextTick();
+
+      let cardButton: MiniNode | undefined;
+      const findButton = (node: MiniNode) => {
+        if (cardButton) return;
+        if (node.tag === "button" && node.props.class === "yuejian-book-card__button") {
+          cardButton = node;
+          return;
+        }
+        node.children.forEach(findButton);
+      };
+      findButton(container);
+      expect(cardButton).toBeDefined();
+
+      const onClick = cardButton?.props.onClick as () => void;
+      expect(onClick).toBeDefined();
+      onClick();
+      app.unmount();
 
       expect(fakeWindow.open).toHaveBeenCalledWith(
         "/reading?tab=shelf&entry=entry-card-1",

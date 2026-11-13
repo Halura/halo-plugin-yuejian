@@ -148,6 +148,7 @@ export const ShelfPage = defineComponent({
     const paginationNotice = ref<string>("");
     const rootRef = shallowRef<HTMLElement | null>(null);
     const gridRef = shallowRef<HTMLElement | null>(null);
+    let hasMeasuredInitial = false;
 
     const rows = createLoader<RowPage>(sequencer, (data) => data.items.length === 0);
     const sync = props.owner ? createSyncRunner(props.owner, sequencer) : null;
@@ -157,7 +158,7 @@ export const ShelfPage = defineComponent({
       const currentSize = pageSize.value;
       const currentPage = page.value;
       if (owner) {
-        await rows.load(`shelf:${currentPage}:${currentSize}`, async (token) => {
+        await rows.load("shelf", async (token) => {
           const { data } = await listShelf(
             { page: currentPage, size: currentSize, sort: "title" },
             owner,
@@ -175,7 +176,7 @@ export const ShelfPage = defineComponent({
         });
         return;
       }
-      await rows.load(`public-books:${currentPage}:${currentSize}`, async (token) => {
+      await rows.load("public-books", async (token) => {
         const { data } = await listPublicBooks(
           { page: currentPage, size: currentSize },
           token,
@@ -193,7 +194,7 @@ export const ShelfPage = defineComponent({
     let resizeObserver: ResizeObserver | null = null;
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const measureAndApply = (isInitial: boolean) => {
+    const measureAndApply = () => {
       const el = gridRef.value ?? rootRef.value;
       if (!el) {
         return;
@@ -207,27 +208,46 @@ export const ShelfPage = defineComponent({
       const newCols = computeGridColumns(width, metrics.minCardWidth, metrics.gap);
       const newPageSize = computePageSize(newCols);
 
-      if (newCols !== columns.value) {
+      if (!hasMeasuredInitial) {
+        hasMeasuredInitial = true;
+        columns.value = newCols;
+        pageSize.value = newPageSize;
+        page.value = 1;
+        paginationNotice.value =
+          newCols !== DEFAULT_SHELF_COLUMNS
+            ? `网格已自适应为 ${newCols} 列，每页显示 ${newPageSize} 本（3 行）。`
+            : "";
+        void load();
+        return;
+      }
+
+      if (newCols !== columns.value || newPageSize !== pageSize.value) {
         const oldCols = columns.value;
         columns.value = newCols;
         pageSize.value = newPageSize;
         page.value = 1;
-        paginationNotice.value = isInitial
-          ? `网格已自适应为 ${newCols} 列，每页显示 ${newPageSize} 本（3 行）。`
-          : `网格宽度已变更（由 ${oldCols} 列调整为 ${newCols} 列），每页显示 ${newPageSize} 本，已返回第 1 页。`;
+        paginationNotice.value = `网格宽度已变更（由 ${oldCols} 列调整为 ${newCols} 列），每页显示 ${newPageSize} 本，已返回第 1 页。`;
         void load();
       }
     };
 
+    const refresh = () => {
+      if (!hasMeasuredInitial) {
+        measureAndApply();
+        return;
+      }
+      void load();
+    };
+
     if (getCurrentInstance()) {
       onMounted(() => {
-        measureAndApply(true);
+        measureAndApply();
         if (typeof ResizeObserver !== "undefined") {
           resizeObserver = new ResizeObserver((entries) => {
             if (!entries.length) return;
             if (resizeTimer) clearTimeout(resizeTimer);
             resizeTimer = setTimeout(() => {
-              measureAndApply(false);
+              measureAndApply();
             }, 150);
           });
           const target = rootRef.value;
@@ -269,7 +289,11 @@ export const ShelfPage = defineComponent({
         return;
       }
       const ok = await sync.start("LIBRARY");
-      await load();
+      if (hasMeasuredInitial) {
+        await load();
+      } else {
+        measureAndApply();
+      }
       void ok;
     };
 
@@ -278,9 +302,12 @@ export const ShelfPage = defineComponent({
       () => {
         page.value = 1;
         paginationNotice.value = "";
-        void load();
+        sequencer.cancel("shelf");
+        sequencer.cancel("public-books");
+        if (hasMeasuredInitial) {
+          void load();
+        }
       },
-      { immediate: true },
     );
 
     const renderToolbar = () => {
@@ -290,7 +317,7 @@ export const ShelfPage = defineComponent({
           {
             type: "button",
             class: "yuejian-feature__button",
-            onClick: () => void load(),
+            onClick: refresh,
           },
           "刷新",
         ),
@@ -347,7 +374,7 @@ export const ShelfPage = defineComponent({
             ? "点击「同步书架」从微信读书拉取（需要已配置凭据）。"
             : "主人尚未公开任何书目。",
           rows: 4,
-          onRetry: () => void load(),
+          onRetry: refresh,
           render: (data) =>
             h("div", {}, [
               h(
