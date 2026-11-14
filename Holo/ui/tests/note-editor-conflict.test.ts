@@ -2,14 +2,14 @@
  * F05-7 验证：Reading 前台笔记改为只读模式
  *
  * 【测试范围】
- * 1. 纯函数：classifySaveError 异常分类、parseDownloadFilename 导出文件名解析。
- * 2. NoteEditor 只读特性：
+ * 1. 纯函数：classifySaveError 异常分类。
+ * 2. NoteEditor 只读特性（UX-02 移除前台导出入口）：
  *    - 仅读取 GET O/private-notes/{entryId}，展示 bodyHtml 与标题；
  *    - 不渲染 textarea / input 输入控件，不渲染「保存」按钮；
  *    - 严禁调用 savePrivateNote（无 PUT 请求）；
  *    - 渲染「去 Console 编辑」链接，且 href 包含 entryId 参数；
- *    - 导出按钮文案为「导出 HTML」，点击后落盘 .html 并提示「已导出 HTML 文件。」；
- *    - 笔记未创建（exists=false）时，显示暂无笔记提示与去 Console 引导，禁用导出。
+ *    - 不渲染「导出 HTML」按钮，且不调用 exportPrivateNoteMarkdown；
+ *    - 笔记未创建（exists=false）时，显示暂无笔记提示与去 Console 引导，同样不渲染导出按钮。
  * 3. renderOwnerOnly 访客占位渲染。
  */
 
@@ -18,7 +18,6 @@ import type { VNode } from "vue";
 import {
   classifySaveError,
   NoteEditor,
-  parseDownloadFilename,
   renderOwnerOnly,
 } from "../src/reading/features/note-editor";
 import { YuejianApiError } from "../src/shared/http";
@@ -88,30 +87,6 @@ describe("Area 3: classifySaveError 错误归类（纯函数）", () => {
       message: "保存失败，请稍后重试",
       retryable: true,
     });
-  });
-});
-
-describe("Area 3: parseDownloadFilename 文件名解析（RFC 5987 优先）", () => {
-  it("RFC 5987 filename* 优先级高于普通 filename，并正确解码 UTF-8 编码", () => {
-    const header = `attachment; filename="fallback.html"; filename*=UTF-8''%E9%98%85%E9%97%B4%E7%AC%94%E8%AE%B0.html`;
-    expect(parseDownloadFilename(header)).toBe("阅间笔记.html");
-  });
-
-  it("无 filename* 时使用带引号的 filename", () => {
-    const header = `attachment; filename="my-reading-note.html"`;
-    expect(parseDownloadFilename(header)).toBe("my-reading-note.html");
-  });
-
-  it("无引号的普通 filename 也能正常提取", () => {
-    const header = `attachment; filename=plain-note.html`;
-    expect(parseDownloadFilename(header)).toBe("plain-note.html");
-  });
-
-  it("缺失 Content-Disposition 或非法编码时返回 null（调用方回落默认书名）", () => {
-    expect(parseDownloadFilename(null)).toBeNull();
-    expect(parseDownloadFilename("")).toBeNull();
-    expect(parseDownloadFilename("attachment")).toBeNull();
-    expect(parseDownloadFilename("attachment; filename*=UTF-8''%E0%A4%A")).toBeNull();
   });
 });
 
@@ -235,7 +210,7 @@ describe("Area 3: NoteEditor 前台只读与 Console 引导 (F05-7)", () => {
     expect(consoleLink?.props?.target).toBe("_blank");
   });
 
-  it("导出 HTML：按钮文案为「导出 HTML」，点击后落盘并提示「已导出 HTML 文件。」", async () => {
+  it("UX-02 移除前台导出入口：存在笔记时不渲染「导出 HTML」按钮，且不调用 exportPrivateNoteMarkdown", async () => {
     vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
       data: {
         entryId: "entry-book-100",
@@ -244,43 +219,39 @@ describe("Area 3: NoteEditor 前台只读与 Console 引导 (F05-7)", () => {
         bodyHtml: "<p>精彩内容</p>",
         markdown: "精彩内容",
         revision: "3",
+        updatedAt: "2026-10-15T00:00:00Z",
       },
       meta: { timestamp: "2026-10-15T00:00:00Z", requestId: "r-init" },
     });
 
-    const exportSpy = vi.spyOn(api, "exportPrivateNoteMarkdown").mockResolvedValueOnce({
-      status: 200,
-      text: "<html><body><p>精彩内容</p></body></html>",
-      contentDisposition: 'attachment; filename="note-entry-book-100.html"',
-      contentType: "text/html;charset=utf-8",
-    });
-
-    // 模拟 URL.createObjectURL 与 DOM 操作
-    globalThis.URL.createObjectURL = vi.fn().mockReturnValue("blob:test");
-    globalThis.URL.revokeObjectURL = vi.fn();
+    const exportSpy = vi.spyOn(api, "exportPrivateNoteMarkdown");
 
     const setupFn = NoteEditor.setup as (p: typeof dummyProps, ctx: any) => () => VNode;
     const render = setupFn(dummyProps, dummyContext);
     await vi.waitFor(() => expect(render().type).toBe("section"));
 
-    const actionsDiv = (render().children as VNode[]).find(
+    const vnode = render();
+    const serialized = JSON.stringify(vnode);
+    expect(serialized).not.toContain("导出 HTML");
+    expect(serialized).not.toContain("导出");
+
+    const actionsDiv = (vnode.children as VNode[]).find(
       (c) => typeof c === "object" && c?.props?.class === "yuejian-feature__actions",
     );
-    const exportButton = (actionsDiv?.children as VNode[]).find(
-      (b) => typeof b === "object" && b?.type === "button" && (b.children as string) === "导出 HTML",
+    const buttons = (actionsDiv?.children as VNode[]).filter(
+      (b) => typeof b === "object" && b?.type === "button",
     );
-    expect(exportButton).toBeDefined();
+    expect(buttons).toHaveLength(0);
 
-    // 点击导出
-    await exportButton?.props?.onClick();
-
-    expect(exportSpy).toHaveBeenCalledWith("entry-book-100", dummyOwner, expect.anything());
-
-    const updated = render();
-    expect(JSON.stringify(updated)).toContain("已导出 HTML 文件。");
+    const consoleLink = (actionsDiv?.children as VNode[]).find(
+      (b) => typeof b === "object" && b?.type === "a" && (b.children as string) === "去 Console 编辑",
+    );
+    expect(consoleLink).toBeDefined();
+    expect(serialized).toContain("服务端版本 3");
+    expect(exportSpy).not.toHaveBeenCalled();
   });
 
-  it("未创建笔记（exists=false）时：展示暂无笔记提示，提供 Console 链接，禁用导出按钮", async () => {
+  it("未创建笔记（exists=false）时：展示暂无笔记提示，提供 Console 链接，且不渲染导出按钮", async () => {
     vi.spyOn(api, "getPrivateNote").mockResolvedValueOnce({
       data: {
         entryId: "entry-book-empty",
@@ -293,6 +264,8 @@ describe("Area 3: NoteEditor 前台只读与 Console 引导 (F05-7)", () => {
       meta: { timestamp: "2026-10-15T00:00:00Z", requestId: "r-empty" },
     });
 
+    const exportSpy = vi.spyOn(api, "exportPrivateNoteMarkdown");
+
     const setupFn = NoteEditor.setup as (p: typeof dummyProps, ctx: any) => () => VNode;
     const render = setupFn({ ...dummyProps, entryId: "entry-book-empty" }, dummyContext);
     await vi.waitFor(() => expect(render().type).toBe("section"));
@@ -300,6 +273,7 @@ describe("Area 3: NoteEditor 前台只读与 Console 引导 (F05-7)", () => {
     const serialized = JSON.stringify(render());
     expect(serialized).toContain("当前书籍尚未创建私人笔记。如需记录，请前往 Console 编辑。");
     expect(serialized).toContain("尚未创建笔记");
+    expect(serialized).not.toContain("导出 HTML");
 
     const actionsDiv = (render().children as VNode[]).find(
       (c) => typeof c === "object" && c?.props?.class === "yuejian-feature__actions",
@@ -307,7 +281,8 @@ describe("Area 3: NoteEditor 前台只读与 Console 引导 (F05-7)", () => {
     const exportButton = (actionsDiv?.children as VNode[]).find(
       (b) => typeof b === "object" && b?.type === "button" && (b.children as string) === "导出 HTML",
     );
-    expect(exportButton?.props?.disabled).toBe(true);
+    expect(exportButton).toBeUndefined();
+    expect(exportSpy).not.toHaveBeenCalled();
   });
 
   it("renderOwnerOnly 占位渲染", () => {

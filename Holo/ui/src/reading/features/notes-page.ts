@@ -3,7 +3,7 @@
 // 调用点（全部 O 组，写端点经 `OwnerContext` 带 `X-Yuejian-CSRF`）：
 // - `GET O/private-notes`（docs/openapi.yaml:707-740）摘要列表（**不含正文**）；
 // - `GET O/private-notes/{entryId}`（:742-778）详情（未创建返回 `exists=false` 空骨架）；
-// - 保存/导出在 `NoteEditor` 内（:780-855 / :912-953），409 交用户决定。
+// - 只读展示在 `NoteEditor` 内（编辑已迁至 Console）。
 //
 // 访客不可达本页（主人标签只在探测到主人后渲染）；若被误渲染，只显示提示且不发任何请求。
 
@@ -200,7 +200,7 @@ export const NotesPage = defineComponent({
               : h(StatePanel, {
                   variant: "info",
                   title: "选择左侧一条笔记查看",
-                  description: "前台提供只读查看与导出；编辑已移至 Console（支持富文本排版）。",
+                  description: "前台提供只读查看；编辑已移至 Console（支持富文本排版）。",
                 }),
           ]),
         ]),

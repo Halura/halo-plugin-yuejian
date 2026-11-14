@@ -383,3 +383,12 @@
 - **DEC-015**：已在本文件 DEC-015 条下追加 2026-10-23 的补充——「请求合并」从未落地，唯一实现 `sync/RequestCoalescer.java` 已按用户决定 4A 在 T6.6（commit `724977d`）删除；互斥（`SyncMutex`）与定时三重门禁不变，且不把「请求合并」记为已交付能力。
 - **DEC-028**（`GET O/sync-runs` 占位）：2026-10-23 用户再次确认维持占位（Q16 决策 2A），**代码与 `docs/openapi.yaml` 都不改**。
 - 事实性更正（不涉及决策本身）：JAR 名是 `plugin-yuejian-1.0.0-alpha.1.jar`（从未有 SNAPSHOT）；当前 SHA-256 `07d961a5…cc13`（2026-10-24，最终树 `724977d`）；`halo-test-b08-t05-acceptance.sh` 从未存在，实际是 `scripts/b08-t05-e2e.sh`。
+
+---
+
+### DEC-031：移除 Reading 前台笔记组件的 HTML 导出入口（UX-02，2026-11-14）
+
+- **状态**：已确定（经用户 2026-11-14 批准）
+- **决策**：采用全前台移除方案（B 方案），移除 Reading 前台全部笔记组件（`NoteEditor`）的 HTML 导出入口及 `notes-page.ts` 中的导出相关提示文案，**覆盖 DEC-030 Q4 的展示约束**；后端 `GET O/private-notes/{entryId}/export` 端点、数据能力、`docs/openapi.yaml` 契约与 `ui/src/shared/api.ts` 客户端导出能力均保留不动。
+- **原因**：Reading 前台定位为只读展示面，导出动作与编辑工作流同属 Console 管理职责；移除前台导出按钮可保持 Reading 界面简洁一致，同时保留后端与共享能力。
+- **影响范围**：`ui/src/reading/features/note-editor.ts`、`ui/src/reading/features/notes-page.ts` 及对应前台测试；不动后端 Java、`docs/openapi.yaml` 与 `ui/src/shared/api.ts`。

@@ -1,10 +1,9 @@
-// 私人笔记只读查看与导出（F05-7 / B08）。
+// 私人笔记只读查看（F05-7 / B08；UX-02 移除前台 HTML 导出入口，DEC-031）。
 //
 // 承担的验收点：
 // - F05-7：Reading 前台笔记改为只读模式，编辑全迁 Console，移除保存按钮与 PUT 调用。
 // - 展示：只读展示服务端净化的 `bodyHtml`；提供「去 Console 编辑」入口（指向 Console 笔记页）。
-// - 导出：`GET O/private-notes/{entryId}/export` 返回 `text/html` 正文，文件名取 `Content-Disposition`，
-//   按钮文案为「导出 HTML」。
+// - UX-02：前台不再提供导出按钮与导出调用；后端导出端点与共享 API 保留供其它模块/后续使用。
 // - 过时响应：同 entryId 的新装载会取消旧请求，旧响应回来时按序号丢弃。
 // - T5-F1（切换 entryId 必须换数据）：`entryId` 变化时取消在途请求、清空上一本并重新装载。
 
@@ -19,12 +18,11 @@ import {
 
 import { StatePanel } from "../components/state-panel";
 import {
-  exportPrivateNoteMarkdown,
   getPrivateNote,
   type OwnerContext,
 } from "../../shared/api";
 import type { NoteDetail } from "../../shared/contract";
-import { RequestSequencer, isRequestAbortedError, isYuejianApiError } from "../../shared/http";
+import { RequestSequencer, isYuejianApiError } from "../../shared/http";
 import { createLoader, renderLoadState } from "./loadable";
 import { formatLocalDateTime } from "../../shared/format";
 
@@ -57,44 +55,6 @@ export function classifySaveError(error: unknown): SaveOutcome {
   return { kind: "failed", message: "保存失败，请稍后重试", retryable: true };
 }
 
-/** 从 `Content-Disposition` 解析文件名（RFC 5987 `filename*` 优先，其次带引号的 `filename=`）。纯函数。 */
-export function parseDownloadFilename(header: string | null): string | null {
-  if (!header) {
-    return null;
-  }
-  const encoded = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
-  if (encoded) {
-    try {
-      return decodeURIComponent(encoded[1].trim());
-    } catch {
-      return null;
-    }
-  }
-  const quoted = /filename\s*=\s*"([^"]*)"/i.exec(header);
-  if (quoted) {
-    return quoted[1];
-  }
-  const plain = /filename\s*=\s*([^;]+)/i.exec(header);
-  return plain ? plain[1].trim() : null;
-}
-
-/** 浏览器下载 HTML 文本（导出入口的落盘动作）。 */
-export function downloadHtml(text: string, filename: string): void {
-  if (typeof document === "undefined") {
-    return;
-  }
-  const blob = new Blob([text], { type: "text/html;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.rel = "noopener";
-  document.body.append(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-}
-
 export const NoteEditor = defineComponent({
   name: "YuejianNoteEditor",
   props: {
@@ -117,8 +77,6 @@ export const NoteEditor = defineComponent({
     const revision = shallowRef<string | null>(null);
     const exists = ref(false);
     const updatedAt = shallowRef<string | null>(null);
-    const busy = ref(false);
-    const exportMessage = ref("");
 
     if (expose) {
       expose({
@@ -141,12 +99,10 @@ export const NoteEditor = defineComponent({
       revision.value = null;
       exists.value = false;
       updatedAt.value = null;
-      exportMessage.value = "";
     };
 
     const reload = async () => {
       const requested = props.entryId;
-      exportMessage.value = "";
       await loader.load(`note:${requested}`, async (token) => {
         const { data } = await getPrivateNote(requested, props.owner, token);
         return data;
@@ -158,32 +114,6 @@ export const NoteEditor = defineComponent({
       const state = loader.state.value;
       if (state.status === "ready") {
         seed(state.data);
-      }
-    };
-
-    const doExport = async () => {
-      exportMessage.value = "";
-      busy.value = true;
-      const key = `note-export:${props.entryId}`;
-      const token = sequencer.begin(key);
-      try {
-        const result = await exportPrivateNoteMarkdown(props.entryId, props.owner, token);
-        if (!sequencer.isCurrent(key, token)) {
-          return;
-        }
-        sequencer.finish(key, token);
-        const fallback = `${title.value.trim() || props.bookTitle || props.entryId}.html`;
-        downloadHtml(result.text, parseDownloadFilename(result.contentDisposition) ?? fallback);
-        exportMessage.value = "已导出 HTML 文件。";
-      } catch (error) {
-        if (isRequestAbortedError(error)) {
-          return;
-        }
-        exportMessage.value = isYuejianApiError(error)
-          ? `${error.message}（${error.code}）`
-          : "导出失败，请稍后重试。";
-      } finally {
-        busy.value = false;
       }
     };
 
@@ -229,7 +159,6 @@ export const NoteEditor = defineComponent({
             {
               type: "button",
               class: "yuejian-feature__button",
-              disabled: busy.value,
               onClick: () => void reload(),
             },
             "刷新",
@@ -259,21 +188,8 @@ export const NoteEditor = defineComponent({
             },
             "去 Console 编辑",
           ),
-          h(
-            "button",
-            {
-              type: "button",
-              class: "yuejian-feature__button",
-              disabled: busy.value || !exists.value,
-              onClick: () => void doExport(),
-            },
-            "导出 HTML",
-          ),
           h("span", { class: "yuejian-feature__hint" }, statusLine),
         ]),
-        exportMessage.value
-          ? h("div", { class: "yuejian-feature__notice", role: "status" }, exportMessage.value)
-          : null,
       ]);
     };
   },
