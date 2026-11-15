@@ -213,10 +213,7 @@ export const ShelfPage = defineComponent({
         columns.value = newCols;
         pageSize.value = newPageSize;
         page.value = 1;
-        paginationNotice.value =
-          newCols !== DEFAULT_SHELF_COLUMNS
-            ? `网格已自适应为 ${newCols} 列，每页显示 ${newPageSize} 本（3 行）。`
-            : "";
+        paginationNotice.value = "";
         void load();
         return;
       }

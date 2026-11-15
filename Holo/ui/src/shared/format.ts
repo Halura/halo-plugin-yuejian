@@ -155,6 +155,58 @@ export function formatStatsPeriod(mode: unknown, periodKey: unknown): string {
   return fallback;
 }
 
+/**
+ * 统计分桶键 → 人类可读的短标签（UX-04 评审）。
+ *
+ * 服务端可能返回 epoch 秒（如 1794153600）或日期键（2026-10-12 / 2026-10）；
+ * 展示层统一转成「11月9日」「2026年10月」，无法识别的键原样返回，不抛异常。
+ */
+export function formatBucketLabel(key: unknown, mode?: unknown): string {
+  const text = typeof key === "string" ? key.trim() : "";
+  if (!text) {
+    return "";
+  }
+  const normalizedMode = typeof mode === "string" ? mode.trim().toLowerCase() : "";
+  const epoch = /^\d{10}$/.test(text) ? Number(text) * 1000 : /^\d{13}$/.test(text) ? Number(text) : null;
+  if (epoch !== null) {
+    const date = new Date(epoch);
+    if (Number.isNaN(date.getTime())) {
+      return text;
+    }
+    const year = date.getFullYear();
+    const month = date.getMonth() + 1;
+    const day = date.getDate();
+    return normalizedMode === "annually" ? `${year}年${month}月` : `${month}月${day}日`;
+  }
+  const dayMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (dayMatch) {
+    return `${Number(dayMatch[2])}月${Number(dayMatch[3])}日`;
+  }
+  const monthMatch = /^(\d{4})-(\d{2})$/.exec(text);
+  if (monthMatch) {
+    return `${Number(monthMatch[1])}年${Number(monthMatch[2])}月`;
+  }
+  return text;
+}
+
+/**
+ * ISO 时间 → 「2026年6月7日 08:12」（浏览器本地时区，不带时区后缀）。
+ *
+ * 只用于展示；空值/非法时间返回空串，调用方按「无时间」省略即可。
+ */
+export function formatChineseDateTime(iso: unknown): string {
+  if (typeof iso !== "string" || !iso.trim()) {
+    return "";
+  }
+  const date = new Date(iso.trim());
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  const hour = String(date.getHours()).padStart(2, "0");
+  const minute = String(date.getMinutes()).padStart(2, "0");
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${hour}:${minute}`;
+}
+
 export interface LocalDateTimeOptions {
   /** 显式指定时区（如 `Asia/Shanghai`/`UTC`）；缺省用浏览器本地时区。 */
   timeZone?: string;

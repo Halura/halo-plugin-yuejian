@@ -19,7 +19,7 @@ import type {
   StatsReadSummaryItem,
   PublicationPreview,
 } from "../../shared/contract";
-import { displayBookTitle, formatStatsPeriod } from "../../shared/format";
+import { displayBookTitle, formatBucketLabel, formatStatsPeriod } from "../../shared/format";
 import { RequestSequencer, isRequestAbortedError, isYuejianApiError } from "../../shared/http";
 import { createLoader, pageSummary, renderLoadState } from "./loadable";
 import { renderPublishConfirmPanel } from "./publication-confirm-panel";
@@ -402,7 +402,7 @@ export const StatsPage = defineComponent({
             }
             const minutes = secondsToMinutes(data.totalReadSeconds);
             const bars: ChartBar[] = (data.buckets ?? []).map((bucket) => ({
-              label: bucket.key,
+              label: formatBucketLabel(bucket.key, data.mode),
               value: secondsToMinutes(bucket.readSeconds) ?? 0,
             }));
             return h("div", {}, [

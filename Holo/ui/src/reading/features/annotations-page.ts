@@ -31,6 +31,7 @@ import {
   RequestAbortedError,
   RequestSequencer,
 } from "../../shared/http";
+import { formatChineseDateTime } from "../../shared/format";
 import { createLoader, pageSummary, renderLoadState } from "./loadable";
 import { renderOwnerOnly } from "./note-editor";
 import { createSyncRunner, describeSync } from "./sync-run";
@@ -308,8 +309,7 @@ export const AnnotationsPage = defineComponent({
               { class: "yuejian-feature__list-meta" },
               [
                 item.chapterTitle ?? "",
-                item.createdAt ?? "",
-                item.annotationId.slice(0, 12) + "…",
+                formatChineseDateTime(item.createdAt),
               ]
                 .filter(Boolean)
                 .join(" · "),
@@ -454,17 +454,7 @@ export const AnnotationsPage = defineComponent({
           renderLoadState(detail.state.value, {
             empty: "条目不存在",
             onRetry: () => void loadAnnotations(),
-            render: (data) =>
-              h("div", {}, [
-                h(
-                  "p",
-                  { class: "yuejian-feature__hint" },
-                  `能力：${Object.entries(data.capabilities)
-                    .filter(([, enabled]) => enabled === true)
-                    .map(([name]) => name)
-                    .join("、") || "—"}`,
-                ),
-              ]),
+            render: () => h("div", {}),
           }),
           h("div", { class: "yuejian-feature__toolbar" }, [
             sync

@@ -560,11 +560,12 @@ describe("UX-04：划线与想法页改为纯查看（无发布交互、无 Note
     expect(fullText).not.toContain("去 Console 编辑");
     expect(fullText).not.toContain("私人笔记");
 
-    // 4) 保留查询、详情能力、同步操作
+    // 4) 保留查询与同步操作（能力清单与原始 ID 属技术噪音，UX-04 评审后移除）
     expect(allButtonTexts).toContain("查询");
     expect(allButtonTexts).toContain("抓取本书笔记");
     expect(allButtonTexts).toContain("核查书架");
-    expect(fullText).toContain("能力：detail");
+    expect(fullText).not.toContain("能力：");
+    expect(fullText).not.toContain("a-1234567890");
     expect(fullText).toContain("逐字划线内容");
   });
 

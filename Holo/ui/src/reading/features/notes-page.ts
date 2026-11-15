@@ -200,7 +200,6 @@ export const NotesPage = defineComponent({
               : h(StatePanel, {
                   variant: "info",
                   title: "选择左侧一条笔记查看",
-                  description: "前台提供只读查看；编辑已移至 Console（支持富文本排版）。",
                 }),
           ]),
         ]),

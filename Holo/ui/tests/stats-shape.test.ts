@@ -19,7 +19,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as api from "../src/shared/api";
 import { getStats, statsDataIssue } from "../src/shared/api";
-import { BOOK_TITLE_PLACEHOLDER, formatStatsPeriod } from "../src/shared/format";
+import {
+  BOOK_TITLE_PLACEHOLDER,
+  formatBucketLabel,
+  formatChineseDateTime,
+  formatStatsPeriod,
+} from "../src/shared/format";
 import { isYuejianApiError } from "../src/shared/http";
 
 type AnyVNode = { type: unknown; props?: Record<string, unknown>; children?: unknown };
@@ -315,5 +320,23 @@ describe("UX-05 StatsPage：自然语言周期与 readSummary 书目列表", () 
     expect(text).not.toContain(entryA);
     expect(text).not.toContain(entryB);
     expect(text).not.toContain("进度 0%");
+  });
+});
+
+describe("UX-04 评审：统计分桶标签人类可读", () => {
+  it("epoch 秒转日期/年月，日期键与月键直读，无法识别原样返回", () => {
+    expect(formatBucketLabel("1794153600", "weekly")).toMatch(/^\d{1,2}月\d{1,2}日$/);
+    expect(formatBucketLabel("1794153600", "annually")).toMatch(/^\d{4}年\d{1,2}月$/);
+    expect(formatBucketLabel("2026-10-12", "weekly")).toBe("10月12日");
+    expect(formatBucketLabel("2026-10", "monthly")).toBe("2026年10月");
+    expect(formatBucketLabel("unknown")).toBe("unknown");
+    expect(formatBucketLabel("")).toBe("");
+  });
+
+  it("ISO 时间转中文日期时间，空值/非法值返回空串", () => {
+    expect(formatChineseDateTime("2026-06-07T08:12:36Z")).toMatch(/^\d{4}年\d{1,2}月\d{1,2}日 \d{2}:\d{2}$/);
+    expect(formatChineseDateTime("bad")).toBe("");
+    expect(formatChineseDateTime(null)).toBe("");
+    expect(formatChineseDateTime(undefined)).toBe("");
   });
 });
