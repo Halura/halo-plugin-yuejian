@@ -13,7 +13,9 @@
  *   a) 前端在发起发布/更新请求前，能够准确基于本地已知出版物索引决策出请求动词与 If-Match revision，
  *      防止对已有出版物再次触发 409 的首次发布调用；
  *   b) formatIfMatch 在前端即可拦截非法 revision 格式，避免向服务端发送非法 HTTP If-Match 头；
- *   c) 同步状态机对 SUCCEEDED/PARTIAL/FAILED 等终态的判定逻辑与快照格式化正确。
+ *   c) 同步状态机对 SUCCEEDED/PARTIAL/FAILED 等终态的判定逻辑与快照格式化正确；
+ *   d) UX-04 后「划线与想法」页仅作纯查看，不挂载 NoteEditor、不提供发布/撤回交互、不调用发布/私人笔记接口，
+ *      并为划线/想法分别附加 is-highlight/is-thought 类与「划线」/「想法」文字标签。
  * - 本测试不能证明：
  *   a) 真实的微信读书凭据同步流程；
  *   b) 真实 Halo 站点数据库中 Publication 记录的并发条件更新与撤回物理状态。
@@ -322,8 +324,8 @@ describe("F01：预览 → 确认提交（sourceHash 与 409 保护不变）", (
   });
 });
 
-describe("F01：发布页交互（默认公开进度、预览→二次确认、取消不写）", () => {
-  /* Node 无 DOM：直接调用 setup() 拿 render 闭包，用 vnode 遍历模拟点击。 */
+describe("UX-04：划线与想法页改为纯查看（无发布交互、无 NoteEditor、区分划线与想法）", () => {
+  /* Node 无 DOM：直接调用 setup() 拿 render 闭包，用 vnode 遍历断言结构与样式类。 */
 
   type AnyVNode = { type: unknown; props?: Record<string, unknown>; children?: unknown };
 
@@ -368,25 +370,20 @@ describe("F01：发布页交互（默认公开进度、预览→二次确认、�
     return found;
   }
 
-  function buttons(root: unknown, label: string): AnyVNode[] {
-    return findAll(
-      root,
-      (node) => node.type === "button" && textOf(node).replace(/\s+/g, " ").trim() === label,
-    );
-  }
-
-  async function flush(rounds = 10): Promise<void> {
-    for (let i = 0; i < rounds; i += 1) {
-      await Promise.resolve();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+  function classListOf(node: AnyVNode): string[] {
+    const raw = node.props?.class;
+    if (typeof raw === "string") {
+      return raw.split(/\s+/).filter(Boolean);
     }
+    if (Array.isArray(raw)) {
+      return raw.flatMap((item) =>
+        typeof item === "string" ? item.split(/\s+/).filter(Boolean) : [],
+      );
+    }
+    return [];
   }
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it("进入页面不自动发布；发布本书默认勾选公开进度，必须二次确认才写", async () => {
+  function mockPageApis() {
     vi.spyOn(api, "listNotebooks").mockResolvedValue(
       pageEnvelope(
         [
@@ -397,7 +394,7 @@ describe("F01：发布页交互（默认公开进度、预览→二次确认、�
             author: "作者",
             coverUrl: null,
             highlightCount: 1,
-            thoughtCount: 0,
+            thoughtCount: 1,
             bookmarkCount: null,
             inShelf: true,
           },
@@ -416,56 +413,163 @@ describe("F01：发布页交互（默认公开进度、预览→二次确认、�
       },
       meta: { requestId: "r", fetchedAt: "", stale: false },
     });
-    vi.spyOn(api, "listEntryAnnotations").mockResolvedValue({
-      data: {
-        kind: "HIGHLIGHT",
-        state: "FRESH",
-        completeness: "COMPLETE",
-        remoteTotal: 1,
-        items: [
-          {
-            annotationId: "a-1",
-            kind: "HIGHLIGHT",
-            chapterUid: "c1",
-            chapterTitle: "第一章",
-            range: "1-2",
-            text: "逐字内容",
-            abstractText: null,
-            createdAt: "2026-10-01T00:00:00Z",
+    const listAnnotations = vi.spyOn(api, "listEntryAnnotations").mockImplementation(async (_entryId, params) => {
+      const requestedKind = params?.kind ?? "HIGHLIGHT";
+      if (requestedKind === "THOUGHT") {
+        return {
+          data: {
+            kind: "THOUGHT",
+            state: "FRESH",
+            completeness: "COMPLETE",
+            remoteTotal: 1,
+            items: [
+              {
+                annotationId: "t-1234567890ab",
+                kind: "THOUGHT",
+                chapterUid: "c2",
+                chapterTitle: "第二章",
+                range: "3-4",
+                text: "我的想法内容",
+                abstractText: "引用的划线原文",
+                createdAt: "2026-10-02T00:00:00Z",
+              },
+            ],
+            page: 1,
+            size: 50,
+            total: 1,
           },
-        ],
-        page: 1,
-        size: 50,
-        total: 1,
-      },
-      meta: { requestId: "r", fetchedAt: "", stale: false },
-    });
-    vi.spyOn(api, "listOwnerPublications").mockResolvedValue(pageEnvelope([], 1, 0));
-    vi.spyOn(api, "listPublicAnnotations").mockResolvedValue(pageEnvelope([], 1, 0));
-    const preview = vi.spyOn(api, "previewPublication").mockImplementation(async (body: unknown) => {
-      const includeProgress = Boolean(
-        (body as { options?: { includeProgress?: boolean } }).options?.includeProgress,
-      );
+          meta: { requestId: "r", fetchedAt: "", stale: false },
+        };
+      }
       return {
-        data: previewFixture({
-          snapshot: includeProgress
-            ? { title: "书一", readingState: "READING", progressPercent: 42 }
-            : { title: "书一" },
-        }),
+        data: {
+          kind: "HIGHLIGHT",
+          state: "FRESH",
+          completeness: "COMPLETE",
+          remoteTotal: 1,
+          items: [
+            {
+              annotationId: "a-1234567890ab",
+              kind: "HIGHLIGHT",
+              chapterUid: "c1",
+              chapterTitle: "第一章",
+              range: "1-2",
+              text: "逐字划线内容",
+              abstractText: null,
+              createdAt: "2026-10-01T00:00:00Z",
+            },
+          ],
+          page: 1,
+          size: 50,
+          total: 1,
+        },
         meta: { requestId: "r", fetchedAt: "", stale: false },
       };
     });
-    const create = vi.spyOn(api, "createPublication").mockResolvedValue({
-      data: {
-        publicationId: "pub-1",
-        revision: "1",
-        status: "PUBLISHED",
-        publishedAt: null,
-        updatedAt: null,
-      },
-      meta: { requestId: "r", fetchedAt: "", stale: false },
-    });
+    const preview = vi.spyOn(api, "previewPublication");
+    const create = vi.spyOn(api, "createPublication");
+    const update = vi.spyOn(api, "updatePublication");
+    const withdraw = vi.spyOn(api, "withdrawPublication");
+    const listOwnerPubs = vi.spyOn(api, "listOwnerPublications");
+    const listPublicAnns = vi.spyOn(api, "listPublicAnnotations");
+    const getNote = vi.spyOn(api, "getPrivateNote");
 
+    return {
+      listAnnotations,
+      preview,
+      create,
+      update,
+      withdraw,
+      listOwnerPubs,
+      listPublicAnns,
+      getNote,
+    };
+  }
+
+  async function flush(rounds = 10): Promise<void> {
+    for (let i = 0; i < rounds; i += 1) {
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("纯查看模式：不挂载 NoteEditor，无发布/撤回/访客可见按钮与文案，且不调用发布与私人笔记接口", async () => {
+    const spies = mockPageApis();
+    const { AnnotationsPage } = await import("../src/reading/features/annotations-page");
+    const { NoteEditor } = await import("../src/reading/features/note-editor");
+    const setupFn = AnnotationsPage.setup as unknown as (
+      props: unknown,
+      ctx: unknown,
+    ) => () => unknown;
+    const render = setupFn(
+      { owner: OWNER },
+      { emit: vi.fn(), attrs: {}, slots: {}, expose: () => {} },
+    );
+    await flush();
+
+    // 选书加载详情与划线
+    const bookButtons = findAll(
+      render(),
+      (node) => classListOf(node).includes("yuejian-feature__list-item"),
+    );
+    expect(bookButtons.length).toBeGreaterThan(0);
+    (bookButtons[0].props?.onClick as () => void)();
+    await flush();
+
+    const tree = render();
+    const fullText = textOf(tree);
+
+    // 1) 不挂载 NoteEditor，也不读取私人笔记
+    expect(findAll(tree, (node) => node.type === NoteEditor)).toHaveLength(0);
+    expect(spies.getNote).not.toHaveBeenCalled();
+
+    // 2) 不调用任何发布预览/创建/更新/撤回/发布状态查询接口
+    expect(spies.preview).not.toHaveBeenCalled();
+    expect(spies.create).not.toHaveBeenCalled();
+    expect(spies.update).not.toHaveBeenCalled();
+    expect(spies.withdraw).not.toHaveBeenCalled();
+    expect(spies.listOwnerPubs).not.toHaveBeenCalled();
+    expect(spies.listPublicAnns).not.toHaveBeenCalled();
+
+    // 3) 页面无任何发布/撤回/确认/访客可见性/刷新发布状态按钮与文案
+    const allButtonTexts = findAll(tree, (node) => node.type === "button").map((btn) =>
+      textOf(btn).replace(/\s+/g, " ").trim(),
+    );
+    for (const forbidden of [
+      "发布本书",
+      "先发布本书",
+      "更新发布本书",
+      "发布摘录",
+      "更新发布",
+      "重新发布摘录",
+      "撤回",
+      "撤回本书",
+      "确认发布",
+      "刷新发布状态",
+      "重新预览",
+    ]) {
+      expect(allButtonTexts).not.toContain(forbidden);
+      expect(fullText).not.toContain(forbidden);
+    }
+    expect(fullText).not.toContain("访客可见");
+    expect(fullText).not.toContain("访客不可见");
+    expect(fullText).not.toContain("去 Console 编辑");
+    expect(fullText).not.toContain("私人笔记");
+
+    // 4) 保留查询、详情能力、同步操作
+    expect(allButtonTexts).toContain("查询");
+    expect(allButtonTexts).toContain("抓取本书笔记");
+    expect(allButtonTexts).toContain("核查书架");
+    expect(fullText).toContain("能力：detail");
+    expect(fullText).toContain("逐字划线内容");
+  });
+
+  it("每条 annotation 的 li 同时含 yuejian-feature__annotation 与 is-highlight / is-thought 类并显示文字标签", async () => {
+    const spies = mockPageApis();
     const { AnnotationsPage } = await import("../src/reading/features/annotations-page");
     const setupFn = AnnotationsPage.setup as unknown as (
       props: unknown,
@@ -477,63 +581,45 @@ describe("F01：发布页交互（默认公开进度、预览→二次确认、�
     );
     await flush();
 
-    // 1) 进入页面：不自动预览、不自动发布。
-    expect(preview).not.toHaveBeenCalled();
-    expect(create).not.toHaveBeenCalled();
-
-    // 2) 选书后点“发布本书”→ 只发预览，且默认 includeProgress=true。
     const bookButtons = findAll(
       render(),
-      (node) =>
-        typeof node.props?.class === "string" &&
-        node.props.class.includes("yuejian-feature__list-item"),
+      (node) => classListOf(node).includes("yuejian-feature__list-item"),
     );
     (bookButtons[0].props?.onClick as () => void)();
     await flush();
-    (buttons(render(), "发布本书")[0].props?.onClick as () => void)();
+
+    // HIGHLIGHT 渲染校验
+    const highlightLis = findAll(render(), (node) => node.type === "li");
+    expect(highlightLis).toHaveLength(1);
+    expect(classListOf(highlightLis[0])).toContain("yuejian-feature__annotation");
+    expect(classListOf(highlightLis[0])).toContain("is-highlight");
+    expect(classListOf(highlightLis[0])).not.toContain("is-thought");
+    const highlightText = textOf(highlightLis[0]);
+    expect(highlightText).toContain("划线");
+    expect(highlightText).toContain("逐字划线内容");
+    expect(highlightText).toContain("第一章");
+
+    // 切换 kind 为 THOUGHT 后校验
+    const kindSelect = findAll(render(), (node) => node.type === "select")[0];
+    expect(kindSelect).toBeDefined();
+    (kindSelect.props?.onChange as (event: unknown) => void)({ target: { value: "THOUGHT" } });
     await flush();
 
-    expect(preview).toHaveBeenCalledTimes(1);
-    expect(preview).toHaveBeenCalledWith(
-      { kind: "BOOK", sourceRef: "e-1", options: { includeProgress: true } },
+    expect(spies.listAnnotations).toHaveBeenLastCalledWith(
+      "e-1",
+      { kind: "THOUGHT", page: 1, size: 50 },
       OWNER,
       expect.anything(),
     );
-    expect(create).not.toHaveBeenCalled();
-    const confirmText = textOf(render());
-    expect(confirmText).toContain("确认发布：发布本书");
-    expect(confirmText).toContain("同时公开阅读进度");
-    expect(confirmText).toContain("阅读进度（%）");
-    const checkbox = findAll(
-      render(),
-      (node) => node.type === "input" && node.props?.type === "checkbox",
-    )[0];
-    expect(checkbox.props?.checked).toBe(true);
-
-    // 3) 取消勾选 → 必须重新预览（sourceHash 含进度字段），仍不写。
-    (checkbox.props?.onChange as (event: unknown) => void)({
-      target: { checked: false },
-    });
-    await flush();
-    expect(preview).toHaveBeenLastCalledWith(
-      { kind: "BOOK", sourceRef: "e-1", options: { includeProgress: false } },
-      OWNER,
-      expect.anything(),
-    );
-    expect(create).not.toHaveBeenCalled();
-    expect(textOf(render())).toContain("取消勾选后匿名响应不含 progressPercent/readingState");
-
-    // 4) 点“取消”→ 关掉确认面板，不写。
-    (buttons(render(), "取消")[0].props?.onClick as () => void)();
-    await flush();
-    expect(create).not.toHaveBeenCalled();
-    expect(textOf(render())).not.toContain("确认发布：发布本书");
-
-    // 5) 再点“发布本书”并“确认发布”→ 才真正写入。
-    (buttons(render(), "发布本书")[0].props?.onClick as () => void)();
-    await flush();
-    (buttons(render(), "确认发布")[0].props?.onClick as () => void)();
-    await flush();
-    expect(create).toHaveBeenCalledTimes(1);
+    const thoughtLis = findAll(render(), (node) => node.type === "li");
+    expect(thoughtLis).toHaveLength(1);
+    expect(classListOf(thoughtLis[0])).toContain("yuejian-feature__annotation");
+    expect(classListOf(thoughtLis[0])).toContain("is-thought");
+    expect(classListOf(thoughtLis[0])).not.toContain("is-highlight");
+    const thoughtText = textOf(thoughtLis[0]);
+    expect(thoughtText).toContain("想法");
+    expect(thoughtText).toContain("我的想法内容");
+    expect(thoughtText).toContain("引用的划线原文");
+    expect(thoughtText).toContain("第二章");
   });
 });

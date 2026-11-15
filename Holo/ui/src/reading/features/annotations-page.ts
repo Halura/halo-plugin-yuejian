@@ -1,24 +1,20 @@
-// 页面 3/6：划线与想法（主人，Branch B08 / T09）——也是「发布摘录 / 撤回」的交互中心。
+// 页面 3/6：划线与想法（主人，Branch B08 / T09；UX-04 改为纯查看页面）。
 //
-// 调用点（全部 O 组，P 组只用于**核对访客可见性**）：
+// 调用点（全部 O 组，只读查看 + 用户主动同步）：
 // - `GET O/notebooks`（docs/openapi.yaml:434-463）笔记本列表（含书架外）；
 // - `GET O/entries/{entryId}`（:314-345）开书详情；
 // - `GET O/entries/{entryId}/annotations`（:392-432）划线/想法（kind 缺省 HIGHLIGHT，BOOKMARK 只回计数）；
-// - `POST O/sync-runs` + `GET O/sync-runs/{runId}`（:217-262 / :673-706）单条目同步；
-// - 发布/撤回经 `features/publication.ts`（预览 → 首次发布 / 条件更新 → 撤回）；
-// - `GET P/annotations`（:1324-1351）只用来判断「访客此刻是否真的能看到这条摘录」。
+// - `POST O/sync-runs` + `GET O/sync-runs/{runId}`（:217-262 / :673-706）单条目/书架主动同步。
 //
 // F06（缓存优先）：本页是**读本地缓存**的页面，进入时只发 GET，不自动出站同步。
 // - 选书/kind/页码存在模块级内存里（同一页面会话内切标签后能恢复），**不写任何浏览器存储**；
 //   正文与草稿永远不持久化（DEC 红线）。
 // - 已有缓存永远先显示；「未缓存」只由服务端证据（远端计数 / 状态）判定，不在前端猜。
-// - 只有用户点「抓取本书笔记」才提交 `POST O/sync-runs`，且 components 只含 ANNOTATIONS。
+// - 只有用户点「抓取本书笔记」才提交 `POST O/sync-runs`，且 components 只含 ANNOTATIONS；
+//   点「核查书架」才提交 `LIBRARY` 同步。
 // - 切书/切 kind 走同一条「选择通道」key：旧请求被取消，写回前再复核 entryId+kind。
-//
-// 顺序要求（有实现依据）：ANNOTATION 的父书发布必须已存在且可见，否则 409 `PUBLICATION_BLOCKED`
-// （`publication/PublicationService.java:269-295`）——因此每本书先给「发布本书」再给「发布摘录」。
 
-import { defineComponent, h, onUnmounted, ref, shallowRef, type PropType, type VNodeChild } from "vue";
+import { defineComponent, h, onUnmounted, ref, shallowRef, type PropType } from "vue";
 
 import { StatePanel } from "../components/state-panel";
 import {
@@ -30,31 +26,13 @@ import {
 import type {
   AnnotationItem,
   EntryDetailData,
-  PublicationKind,
-  PublicationOptions,
-  PublicationOwnerItem,
 } from "../../shared/contract";
 import {
   RequestAbortedError,
   RequestSequencer,
-  isRequestAbortedError,
-  isYuejianApiError,
 } from "../../shared/http";
 import { createLoader, pageSummary, renderLoadState } from "./loadable";
-import {
-  BOOK_PROGRESS_PUBLIC_FIELDS,
-  commitPublish,
-  loadPublicAnnotationIds,
-  loadPublicationIndex,
-  previewSource,
-  publicationErrorHint,
-  publicationKey,
-  publicationStatusLabel,
-  withdrawPublished,
-} from "./publication";
-import type { PublicationPreview } from "../../shared/contract";
-import { renderPublishConfirmPanel } from "./publication-confirm-panel";
-import { NoteEditor, renderOwnerOnly } from "./note-editor";
+import { renderOwnerOnly } from "./note-editor";
 import { createSyncRunner, describeSync } from "./sync-run";
 
 /** 笔记本列表每页条数（服务端 size 上限 100；50 足够，翻页可见后续）。 */
@@ -94,10 +72,6 @@ interface NotebookRow {
   author: string;
   highlightCount: number | null;
   thoughtCount: number | null;
-}
-
-function badge(text: string, tone: "ok" | "warn" | "muted"): VNodeChild {
-  return h("span", { class: `yuejian-feature__badge is-${tone}` }, text);
 }
 
 export const AnnotationsPage = defineComponent({
@@ -140,30 +114,7 @@ export const AnnotationsPage = defineComponent({
       total: number;
     }>(sequencer, () => false);
 
-    const publications = shallowRef<Map<string, PublicationOwnerItem>>(new Map());
-    const publicAnnotationIds = shallowRef<Set<string>>(new Set());
-    const actionBusy = ref(false);
-    const actionMessage = ref("");
-    const actionError = ref("");
     const sync = props.owner ? createSyncRunner(props.owner, sequencer) : null;
-
-    /** 待确认的发布动作（预览结果）：null = 没有待确认动作。F01：必须先预览、再由用户分别确认。 */
-    const pending = ref<{
-      kind: PublicationKind;
-      sourceRef: string;
-      label: string;
-      includeProgress: boolean;
-      options: PublicationOptions;
-      preview: PublicationPreview;
-    } | null>(null);
-    const previewBusy = ref(false);
-    /** 最近一次尝试的动作，供「操作区 → 重新预览」使用（SOURCE_CHANGED 后必须重预览）。 */
-    const lastAttempt = ref<{
-      kind: PublicationKind;
-      sourceRef: string;
-      label: string;
-      includeProgress: boolean;
-    } | null>(null);
 
     const loadNotebooks = async (targetPage = notebooksPage.value) => {
       const owner = props.owner;
@@ -195,7 +146,7 @@ export const AnnotationsPage = defineComponent({
     /**
      * 读本地缓存。
      *
-     * 这个 GET 只经 `AnnotationQueryService`（本地 CR，零出站），不依赖发布门禁或父书可见性；
+     * 这个 GET 只经 `AnnotationQueryService`（本地 CR，零出站）；
      * 匿名仍不可读（O 组 + OwnerGuard，本页只在 `props.owner` 存在时才能到这里）。
      */
     const loadAnnotations = async (targetPage = annotationPage.value) => {
@@ -240,36 +191,6 @@ export const AnnotationsPage = defineComponent({
       });
     };
 
-    /** 重新读取「主人发布状态」与「访客此刻可见的摘录」，用于核对两端一致。 */
-    const refreshPublications = async () => {
-      const owner = props.owner;
-      if (!owner) {
-        return;
-      }
-      const key = "publications";
-      const token = sequencer.begin(key);
-      try {
-        const index = await loadPublicationIndex(owner, undefined, token);
-        if (!sequencer.isCurrent(key, token)) {
-          return;
-        }
-        const visible = await loadPublicAnnotationIds(token);
-        if (!sequencer.isCurrent(key, token)) {
-          return;
-        }
-        sequencer.finish(key, token);
-        publications.value = index;
-        publicAnnotationIds.value = visible;
-      } catch (error) {
-        if (isRequestAbortedError(error)) {
-          return;
-        }
-        actionError.value = isYuejianApiError(error)
-          ? `发布状态读取失败：${error.message}（${error.code}）`
-          : "发布状态读取失败，请稍后重试。";
-      }
-    };
-
     const rememberSelection = () => {
       const book = selected.value;
       if (!book) {
@@ -287,8 +208,6 @@ export const AnnotationsPage = defineComponent({
     const selectBook = (book: { entryId: string; title: string }) => {
       selected.value = book;
       annotationPage.value = 1;
-      actionMessage.value = "";
-      actionError.value = "";
       restoreNotice.value = "";
       rememberSelection();
       void loadAnnotations(1);
@@ -319,195 +238,17 @@ export const AnnotationsPage = defineComponent({
       await loadAnnotations(wanted.annotationPage);
     };
 
-    const optionsOf = (
-      kindOfAction: PublicationKind,
-      includeProgress: boolean,
-    ): PublicationOptions => (kindOfAction === "BOOK" ? { includeProgress } : {});
-
-    const describeActionError = (label: string, error: unknown) => {
-      if (isYuejianApiError(error)) {
-        const hint = publicationErrorHint(error.code);
-        actionError.value = `${label}失败：${error.message}（${error.code}）${hint ? ` ${hint}` : ""}`;
-      } else {
-        actionError.value = `${label}失败，请稍后重试。`;
-      }
-    };
-
     /**
-     * 第一步：预览（不落盘）。F01 要求“先看清将公开什么，再由用户分别确认”；
-     * 预览失败时展示服务端给出的**具体**阻断原因，并给出通用操作区。
-     */
-    const beginPublish = async (
-      kindOfAction: PublicationKind,
-      sourceRef: string,
-      label: string,
-      includeProgress = false,
-    ) => {
-      const owner = props.owner;
-      if (!owner || previewBusy.value) {
-        return;
-      }
-      lastAttempt.value = { kind: kindOfAction, sourceRef, label, includeProgress };
-      previewBusy.value = true;
-      actionMessage.value = "";
-      actionError.value = "";
-      const key = `preview:${kindOfAction}:${sourceRef}`;
-      const token = sequencer.begin(key);
-      try {
-        const preview = await previewSource(
-          kindOfAction,
-          sourceRef,
-          optionsOf(kindOfAction, includeProgress),
-          owner,
-          token,
-        );
-        if (!sequencer.isCurrent(key, token)) {
-          return;
-        }
-        sequencer.finish(key, token);
-        pending.value = {
-          kind: kindOfAction,
-          sourceRef,
-          label,
-          includeProgress,
-          options: optionsOf(kindOfAction, includeProgress),
-          preview,
-        };
-      } catch (error) {
-        if (isRequestAbortedError(error)) {
-          return;
-        }
-        pending.value = null;
-        describeActionError(`${label}（预览）`, error);
-      } finally {
-        previewBusy.value = false;
-      }
-    };
-
-    /** 勾选/取消“公开阅读进度”：sourceHash 含这两个字段，必须重新预览，不能沿用旧快照。 */
-    const toggleIncludeProgress = async (checked: boolean) => {
-      const item = pending.value;
-      if (!item || item.kind !== "BOOK" || item.includeProgress === checked) {
-        return;
-      }
-      await beginPublish("BOOK", item.sourceRef, item.label, checked);
-    };
-
-    /** 第二步：用户点「确认发布」才真正提交；409 / SOURCE_CHANGED 交用户再次确认，不自动覆盖。 */
-    const confirmPending = async () => {
-      const owner = props.owner;
-      const item = pending.value;
-      if (!owner || !item || actionBusy.value) {
-        return;
-      }
-      lastAttempt.value = {
-        kind: item.kind,
-        sourceRef: item.sourceRef,
-        label: item.label,
-        includeProgress: item.includeProgress,
-      };
-      actionBusy.value = true;
-      actionMessage.value = "";
-      actionError.value = "";
-      const key = `publish:${item.kind}:${item.sourceRef}`;
-      const token = sequencer.begin(key);
-      try {
-        const existing = publications.value.get(publicationKey(item.kind, item.sourceRef));
-        const outcome = await commitPublish(
-          item.kind,
-          item.sourceRef,
-          item.options,
-          item.preview,
-          owner,
-          existing,
-          token,
-        );
-        if (!sequencer.isCurrent(key, token)) {
-          return;
-        }
-        sequencer.finish(key, token);
-        pending.value = null;
-        actionMessage.value = `${item.label}：${outcome.action === "create" ? "首次发布" : "条件更新"}成功，publicationId=${outcome.receipt.publicationId}，版本 ${outcome.receipt.revision}，状态 ${outcome.receipt.status}。提示：${outcome.warning}`;
-        await refreshPublications();
-      } catch (error) {
-        if (isRequestAbortedError(error)) {
-          return;
-        }
-        describeActionError(item.label, error);
-        await refreshPublications();
-      } finally {
-        actionBusy.value = false;
-      }
-    };
-
-    const cancelPending = () => {
-      pending.value = null;
-      actionError.value = "";
-    };
-
-    /**
-     * 通用操作区：只有用户主动点「核查书架」才提交 LIBRARY 作业（可能出站）。
-     * 单书同步不会打开完整书架门禁，所以启动关闸/核查过期必须靠这一步恢复。
+     * 只有用户主动点「核查书架」才提交 LIBRARY 作业（可能出站）。
      */
     const runLibraryCheck = async () => {
       if (!sync || sync.busy.value) {
         return;
       }
-      actionMessage.value = "";
-      actionError.value = "";
       await sync.start("LIBRARY");
       await loadNotebooks();
-      await refreshPublications();
-    };
-
-    /** 操作区 → 重新预览（SOURCE_CHANGED / 核查过期后必须重新预览才能发布）。 */
-    const retryPreview = async () => {
-      const attempt = lastAttempt.value;
-      if (!attempt) {
-        return;
-      }
-      await beginPublish(attempt.kind, attempt.sourceRef, attempt.label, attempt.includeProgress);
-    };
-
-    const runWithdraw = async (publicationId: string, revision: string, label: string) => {
-      const owner = props.owner;
-      if (!owner || actionBusy.value) {
-        return;
-      }
-      actionBusy.value = true;
-      actionMessage.value = "";
-      actionError.value = "";
-      const key = `withdraw:${publicationId}`;
-      const token = sequencer.begin(key);
-      try {
-        // 撤回前先取一次最新版本，避免用过时 revision 触发 409（不是自动重试：只有一次显式读取）。
-        const index = await loadPublicationIndex(owner, undefined, token);
-        if (!sequencer.isCurrent(key, token)) {
-          return;
-        }
-        const current = Array.from(index.values()).find(
-          (item) => item.publicationId === publicationId,
-        );
-        // 用刚读到的最新版本撤回；服务端仍会校验 If-Match，不符会回 409（交用户决定，不自动重试）。
-        await withdrawPublished(publicationId, current?.revision ?? revision, owner, token);
-        if (!sequencer.isCurrent(key, token)) {
-          return;
-        }
-        sequencer.finish(key, token);
-        actionMessage.value = `${label}已撤回：访客不再可见（记录保留，状态 WITHDRAWN）。`;
-        await refreshPublications();
-      } catch (error) {
-        if (isRequestAbortedError(error)) {
-          return;
-        }
-        if (isYuejianApiError(error)) {
-          const hint = publicationErrorHint(error.code);
-          actionError.value = `${label}撤回失败：${error.message}（${error.code}）${hint ? ` ${hint}` : ""}`;
-        } else {
-          actionError.value = `${label}撤回失败，请稍后重试。`;
-        }
-      } finally {
-        actionBusy.value = false;
+      if (selected.value) {
+        await loadAnnotations();
       }
     };
 
@@ -530,7 +271,6 @@ export const AnnotationsPage = defineComponent({
 
     if (props.owner) {
       void boot();
-      void refreshPublications();
     }
 
     onUnmounted(() => {
@@ -546,108 +286,36 @@ export const AnnotationsPage = defineComponent({
       }
       const book = selected.value;
 
-      const bookPublication = book
-        ? publications.value.get(publicationKey("BOOK", book.entryId))
-        : undefined;
-
       const renderAnnotation = (item: AnnotationItem) => {
-        const publication = publications.value.get(publicationKey("ANNOTATION", item.annotationId));
-        const visible = publication ? publicAnnotationIds.value.has(publication.publicationId) : false;
-        const actions: VNodeChild[] = [];
-        // F01：摘录发布依赖父书发布。父书未发布时给出独立的“先发布本书”动作（需单独确认），
-        // 不自动代替用户发布，也不替用户勾选任何公开字段。
-        const parentPublication = book
-          ? publications.value.get(publicationKey("BOOK", book.entryId))
-          : undefined;
-        if (!parentPublication && book) {
-          actions.push(
+        const kindClass = item.kind === "THOUGHT" ? "is-thought" : "is-highlight";
+        const kindLabel = KIND_LABELS[item.kind];
+        return h(
+          "li",
+          {
+            key: item.annotationId,
+            class: `yuejian-feature__annotation ${kindClass}`,
+          },
+          [
+            h("div", { class: "yuejian-feature__annotation-head" }, [
+              h("span", { class: `yuejian-feature__annotation-kind ${kindClass}` }, kindLabel),
+            ]),
+            h("p", { class: "yuejian-feature__annotation-text" }, item.text ?? "（无正文）"),
+            item.abstractText
+              ? h("p", { class: "yuejian-feature__annotation-abstract" }, item.abstractText)
+              : null,
             h(
-              "button",
-              {
-                type: "button",
-                class: "yuejian-feature__button",
-                disabled: previewBusy.value,
-                onClick: () => void beginPublish("BOOK", book.entryId, "发布本书", true),
-              },
-              "先发布本书",
+              "p",
+              { class: "yuejian-feature__list-meta" },
+              [
+                item.chapterTitle ?? "",
+                item.createdAt ?? "",
+                item.annotationId.slice(0, 12) + "…",
+              ]
+                .filter(Boolean)
+                .join(" · "),
             ),
-          );
-        }
-        if (publication) {
-          actions.push(
-            badge(publicationStatusLabel(publication.status), publication.status === "PUBLISHED" ? "ok" : "warn"),
-          );
-          actions.push(
-            badge(
-              publication.status === "PUBLISHED" && visible ? "访客可见" : "访客不可见",
-              publication.status === "PUBLISHED" && visible ? "ok" : "muted",
-            ),
-          );
-          actions.push(
-            h(
-              "button",
-              {
-                type: "button",
-                class: "yuejian-feature__button",
-                disabled: actionBusy.value,
-                onClick: () =>
-                  void beginPublish("ANNOTATION", item.annotationId, "重新发布摘录", false),
-              },
-              "更新发布",
-            ),
-          );
-          if (publication.status !== "WITHDRAWN") {
-            actions.push(
-              h(
-                "button",
-                {
-                  type: "button",
-                  class: "yuejian-feature__button is-danger",
-                  disabled: actionBusy.value,
-                  onClick: () =>
-                    void runWithdraw(publication.publicationId, publication.revision, "摘录"),
-                },
-                "撤回",
-              ),
-            );
-          }
-        } else {
-          actions.push(
-            h(
-              "button",
-              {
-                type: "button",
-                class: "yuejian-feature__button is-primary",
-                disabled: actionBusy.value,
-                onClick: () => void beginPublish("ANNOTATION", item.annotationId, "发布摘录", false),
-              },
-              "发布摘录",
-            ),
-          );
-        }
-
-        return h("li", { key: item.annotationId, class: "yuejian-feature__annotation" }, [
-          h("p", { class: "yuejian-feature__annotation-text" }, item.text ?? "（无正文）"),
-          item.abstractText
-            ? h("p", { class: "yuejian-feature__annotation-abstract" }, item.abstractText)
-            : null,
-          !parentPublication
-            ? h(
-                "p",
-                { class: "yuejian-feature__hint is-error" },
-                "父书尚未发布：先点「先发布本书」并确认（父书与摘录是两个独立动作，服务端会拒绝未发布父书的摘录）。",
-              )
-            : null,
-          h("p", { class: "yuejian-feature__list-meta" }, [
-            KIND_LABELS[item.kind],
-            item.chapterTitle ?? "",
-            item.createdAt ?? "",
-            item.annotationId.slice(0, 12) + "…",
-          ]
-            .filter(Boolean)
-            .join(" · ")),
-          h("div", { class: "yuejian-feature__actions" }, actions),
-        ]);
+          ],
+        );
       };
 
       const renderPager = (params: {
@@ -778,86 +446,11 @@ export const AnnotationsPage = defineComponent({
           return h(StatePanel, {
             variant: "info",
             title: "选择左侧一本书",
-            description: "先发布本书，再发布它的摘录（父书不可见时发布摘录会被 409 拒绝）。",
+            description: "从左侧选择一本书，查看已同步的划线与想法。",
           });
         }
-        const bookActions: VNodeChild[] = [];
-        bookActions.push(
-          h(
-            "button",
-            {
-              type: "button",
-              class: "yuejian-feature__button",
-              disabled: actionBusy.value || previewBusy.value,
-              onClick: () =>
-                void beginPublish(
-                  "BOOK",
-                  book.entryId,
-                  bookPublication ? "更新发布本书" : "发布本书",
-                  true,
-                ),
-            },
-            bookPublication ? "更新发布本书" : "发布本书",
-          ),
-        );
-        if (bookPublication && bookPublication.status !== "WITHDRAWN") {
-          bookActions.push(
-            h(
-              "button",
-              {
-                type: "button",
-                class: "yuejian-feature__button is-danger",
-                disabled: actionBusy.value,
-                onClick: () =>
-                  void runWithdraw(bookPublication.publicationId, bookPublication.revision, "本书"),
-              },
-              "撤回本书",
-            ),
-          );
-        }
-        if (sync) {
-          bookActions.push(
-            h(
-              "button",
-              {
-                type: "button",
-                class: "yuejian-feature__button",
-                disabled: sync.busy.value,
-                onClick: () => void runSyncAnnotations(),
-              },
-              sync.busy.value ? "抓取中…" : "抓取本书笔记",
-            ),
-          );
-        }
-        if (bookPublication) {
-          bookActions.push(
-            badge(publicationStatusLabel(bookPublication.status), bookPublication.status === "PUBLISHED" ? "ok" : "warn"),
-          );
-        }
-
-        const syncSnapshot = sync?.snapshot.value ?? null;
-        const syncFailed = syncSnapshot !== null &&
-          (syncSnapshot.state === "FAILED" || syncSnapshot.state === "PARTIAL");
 
         return h("div", {}, [
-          h("div", { class: "yuejian-feature__actions" }, bookActions),
-          syncSnapshot
-            ? h(
-                "p",
-                { class: syncFailed ? "yuejian-feature__hint is-error" : "yuejian-feature__hint" },
-                `同步作业 ${syncSnapshot.runId.slice(0, 8)}… ${describeSync(syncSnapshot)}${syncSnapshot.timedOut ? "（仍在运行，可稍后刷新）" : ""}`,
-              )
-            : null,
-          sync?.errorMessage.value
-            ? h("div", { class: "yuejian-feature__notice is-error", role: "alert" }, sync.errorMessage.value)
-            : null,
-          syncFailed && syncSnapshot?.message
-            ? h(
-                "div",
-                { class: "yuejian-feature__notice is-error", role: "status" },
-                `上游同步未完全成功：${syncSnapshot.message}。本地缓存已保留，可稍后重试。`,
-              )
-            : null,
           renderLoadState(detail.state.value, {
             empty: "条目不存在",
             onRetry: () => void loadAnnotations(),
@@ -874,6 +467,18 @@ export const AnnotationsPage = defineComponent({
               ]),
           }),
           h("div", { class: "yuejian-feature__toolbar" }, [
+            sync
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "yuejian-feature__button",
+                    disabled: sync.busy.value,
+                    onClick: () => void runSyncAnnotations(),
+                  },
+                  sync.busy.value ? "抓取中…" : "抓取本书笔记",
+                )
+              : null,
             h(
               "button",
               { type: "button", class: "yuejian-feature__button", onClick: () => void loadAnnotations() },
@@ -881,54 +486,13 @@ export const AnnotationsPage = defineComponent({
             ),
           ]),
           renderAnnotationsPanel(),
-          h(NoteEditor, { entryId: book.entryId, owner, bookTitle: book.title }),
         ]);
       };
 
-      /**
-       * 发布确认面板：逐字段列出**服务端预览快照**（将公开什么），BOOK 额外给“公开进度”勾选框。
-       * 只有点「确认发布」才会写；取消不改任何数据。
-       */
-      const renderConfirmPanel = (): VNodeChild => {
-        const item = pending.value;
-        if (!item) {
-          return null;
-        }
-        const progressFields = BOOK_PROGRESS_PUBLIC_FIELDS.filter(
-          (key) => key in item.preview.snapshot,
-        );
-        const progressNode =
-          item.kind === "BOOK"
-            ? h("label", { class: "yuejian-feature__field is-inline" }, [
-                h("input", {
-                  type: "checkbox",
-                  checked: item.includeProgress,
-                  disabled: previewBusy.value || actionBusy.value,
-                  onChange: (event: Event) =>
-                    void toggleIncludeProgress((event.target as HTMLInputElement).checked),
-                }),
-                h("span", {}, "同时公开阅读进度（progressPercent / readingState）"),
-              ])
-            : null;
-        const progressHint =
-          item.kind === "BOOK"
-            ? h(
-                "p",
-                { class: "yuejian-feature__hint" },
-                progressFields.length > 0
-                  ? `将公开的进度字段：${progressFields.join("、")}。取消勾选会重新预览，匿名响应就不再包含它们。`
-                  : "当前预览未包含进度字段：取消勾选后匿名响应不含 progressPercent/readingState。",
-              )
-            : null;
-        return renderPublishConfirmPanel({
-          label: item.label,
-          preview: item.preview,
-          busy: actionBusy.value,
-          onConfirm: () => void confirmPending(),
-          onCancel: () => cancelPending(),
-          extra: [progressNode, progressHint],
-        });
-      };
+      const syncSnapshot = sync?.snapshot.value ?? null;
+      const syncFailed =
+        syncSnapshot !== null &&
+        (syncSnapshot.state === "FAILED" || syncSnapshot.state === "PARTIAL");
 
       return h("div", { class: "yuejian-feature" }, [
         h("div", { class: "yuejian-feature__toolbar" }, [
@@ -976,65 +540,39 @@ export const AnnotationsPage = defineComponent({
             },
             "查询",
           ),
-          h(
-            "button",
-            {
-              type: "button",
-              class: "yuejian-feature__button",
-              onClick: () => void refreshPublications(),
-            },
-            "刷新发布状态",
-          ),
+          sync
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  class: "yuejian-feature__button",
+                  disabled: sync.busy.value,
+                  onClick: () => void runLibraryCheck(),
+                },
+                sync.busy.value ? "核查中…" : "核查书架",
+              )
+            : null,
         ]),
         restoreNotice.value
           ? h("div", { class: "yuejian-feature__notice", role: "status" }, restoreNotice.value)
           : null,
-        actionError.value
-          ? h("div", { class: "yuejian-feature__notice is-error", role: "alert" }, [
-              h("p", {}, actionError.value),
-              // 通用操作区：不猜原因，只给三种可执行动作（具体原因在服务端 message 里）。
-              h("div", { class: "yuejian-feature__actions" }, [
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "yuejian-feature__button",
-                    disabled: sync?.busy.value ?? false,
-                    onClick: () => void runLibraryCheck(),
-                  },
-                  "核查书架（LIBRARY 同步，可能出站）",
-                ),
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "yuejian-feature__button",
-                    disabled: previewBusy.value || lastAttempt.value === null,
-                    onClick: () => void retryPreview(),
-                  },
-                  "重新预览",
-                ),
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "yuejian-feature__button",
-                    onClick: () => void refreshPublications(),
-                  },
-                  "刷新发布状态",
-                ),
-              ]),
-            ])
+        syncSnapshot
+          ? h(
+              "p",
+              { class: syncFailed ? "yuejian-feature__hint is-error" : "yuejian-feature__hint" },
+              `同步作业 ${syncSnapshot.runId.slice(0, 8)}… ${describeSync(syncSnapshot)}${syncSnapshot.timedOut ? "（仍在运行，可稍后刷新）" : ""}`,
+            )
           : null,
-        actionMessage.value
-          ? h("div", { class: "yuejian-feature__notice is-ok", role: "status" }, actionMessage.value)
+        sync?.errorMessage.value
+          ? h("div", { class: "yuejian-feature__notice is-error", role: "alert" }, sync.errorMessage.value)
           : null,
-        renderConfirmPanel(),
-        h(
-          "p",
-          { class: "yuejian-feature__hint" },
-          "说明：发布状态（已发布/已撤回/已挂起）只代表发布记录本身，不代表此刻访客可见；可见性以「访客可见/不可见」徽章为准（来自匿名接口实时读取）。若已发布却显示访客不可见，请检查插件控制台的公开总开关是否开启、是否处于安全模式，以及完整书架核查是否在有效期内。",
-        ),
+        syncFailed && syncSnapshot?.message
+          ? h(
+              "div",
+              { class: "yuejian-feature__notice is-error", role: "status" },
+              `上游同步未完全成功：${syncSnapshot.message}。本地缓存已保留，可稍后重试。`,
+            )
+          : null,
         h("div", { class: "yuejian-feature__split" }, [
           h("div", { class: "yuejian-feature__split-main" }, [renderBooks]),
           h("div", { class: "yuejian-feature__split-side" }, [renderDetail()]),

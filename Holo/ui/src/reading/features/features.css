@@ -635,3 +635,100 @@
     transition: none;
   }
 }
+
+/* UX-04 划线与想法样式区分（限定在 .yuejian-root 作用域内） */
+.yuejian-root .yuejian-feature__annotation-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.yuejian-root .yuejian-feature__annotation-kind {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--yuejian-border, #d7dbe0);
+  color: var(--yuejian-text, #1f2328);
+  background: var(--yuejian-bg, #ffffff);
+}
+
+.yuejian-root .yuejian-feature__annotation-kind.is-highlight {
+  border-radius: 4px;
+  border-color: var(--yuejian-link, #1d4ed8);
+  color: var(--yuejian-link, #1d4ed8);
+  background: var(--yuejian-bg, #ffffff);
+  background: color-mix(in srgb, var(--yuejian-link, #1d4ed8) 10%, transparent);
+}
+
+.yuejian-root .yuejian-feature__annotation-kind.is-thought {
+  border-radius: 999px;
+  border-style: dashed;
+  border-color: var(--yuejian-text, #1f2328);
+  color: var(--yuejian-text, #1f2328);
+  background: var(--yuejian-surface, rgba(15, 23, 42, 0.05));
+}
+
+.yuejian-root .yuejian-feature__annotation.is-highlight {
+  border: 1px solid var(--yuejian-border, #d7dbe0);
+  border-left: 4px solid var(--yuejian-link, #1d4ed8);
+  border-radius: var(--yuejian-radius, 10px);
+  padding: 12px 14px;
+  background: var(--yuejian-bg, #ffffff);
+  background: color-mix(in srgb, var(--yuejian-link, #1d4ed8) 4%, var(--yuejian-bg, #ffffff));
+  transition:
+    border-color var(--yuejian-transition, 200ms ease),
+    background-color var(--yuejian-transition, 200ms ease);
+}
+
+.yuejian-root .yuejian-feature__annotation.is-thought {
+  border: 1px dashed var(--yuejian-text-secondary, #5b6472);
+  border-left: 5px solid var(--yuejian-text-secondary, #5b6472);
+  border-radius: var(--yuejian-radius, 10px);
+  padding: 12px 14px;
+  background: var(--yuejian-surface, rgba(15, 23, 42, 0.05));
+  transition:
+    border-color var(--yuejian-transition, 200ms ease),
+    background-color var(--yuejian-transition, 200ms ease);
+}
+
+.yuejian-root .yuejian-feature__annotation.is-thought .yuejian-feature__annotation-abstract {
+  padding-left: 8px;
+  border-left: 2px solid var(--yuejian-border, #d7dbe0);
+}
+
+@media (max-width: 768px) {
+  .yuejian-root .yuejian-feature__annotation.is-highlight,
+  .yuejian-root .yuejian-feature__annotation.is-thought {
+    padding: 10px 12px;
+  }
+}
+
+@media (max-width: 375px) {
+  .yuejian-root .yuejian-feature__annotation.is-highlight,
+  .yuejian-root .yuejian-feature__annotation.is-thought {
+    padding: 8px 10px;
+    border-left-width: 3px;
+  }
+
+  .yuejian-root .yuejian-feature__annotation-head {
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+
+  .yuejian-root .yuejian-feature__annotation-kind {
+    padding: 1px 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yuejian-root .yuejian-feature__annotation.is-highlight,
+  .yuejian-root .yuejian-feature__annotation.is-thought {
+    transition: none;
+  }
+}
