@@ -1,61 +1,172 @@
-/* 前台阅读栏目样式（Branch B06 / T08 页面基础层）。
+/* 前台阅读栏目全局基础层样式（UI-R2 基础层：设计令牌 / 页面壳 / Tab 导航 / 动效）。
  *
- * 硬约束（DEVELOPMENT_PLAN.md §3.3 / §6.3）：
- * - 全部选择器限定在 .yuejian-root 内，不做 body/button/h1 等全站级 reset；
- *   本文件不修改主题页面既有元素。
- * - 颜色继承 Jyf 主题变量（--bg-color / --text-color / --text-secondary / --link-color /
- *   --border-color），缺失时使用本文件的作用域后备值，并跟随系统深浅色。
- * - 断点按 375 / 768 / 1440px 三个测试宽度设计：手机书架 2 列、≥768px 3 列、
- *   ≥1024px 出现右栏；网格统一 minmax(0, 1fr) 且子项 min-width: 0，保证无横向溢出。
- * - 过渡 200ms（§6.3 约 180—240ms），prefers-reduced-motion 下降为立即生效。
+ * 约束边界：
+ * - 全部选择器严格限定在 .yuejian-root 作用域内，不做 body/button/h1 等全站级 reset；
+ *   不复刻站点顶栏或站点导航结构，不修改主题既有元素。
+ * - 颜色优先继承 Jyf 主题变量（--bg-color / --text-color / --text-secondary /
+ *   --link-color / --border-color），缺失时使用绿色系与冷白/深色后备值。
+ * - 浅色模式下 #50e3c2 在 #ffffff 上对比度仅 1.60:1（不达 WCAG AA），因此前景色、
+ *   Tab 激活态、指示条、进度条与焦点环统一使用基于主题 --yuejian-accent 派生的
+ *   --yuejian-accent-ink（浅色混合 50% --yuejian-accent + 50% --yuejian-text，后备
+ *   #307d76 [4.86:1]；深色混合 65% --yuejian-accent + 35% --yuejian-text，后备
+ *   #88e9d5 [12.28:1]），随 Jyf --link-color 实时跟随并保持 AA 对比度。
+ * - --yuejian-accent-strong (#2c5e4f) 保留为 2026-11-17 用户确认方案例外，仅用于
+ *   深底白字主按钮与浅色想法强调条等明确深色强调场景。
+ * - 断点按 375 / 768 / 1024 / 1440px 响应式适配；网格统一 minmax(0, 1fr) + min-width: 0。
+ * - 动效令牌统一 200ms cubic-bezier(0.22, 1, 0.36, 1)，prefers-reduced-motion 降级为 1ms。
  */
 
 .yuejian-root {
-  /* 深浅色后备值：主题变量存在时不会用到这些值 */
-  --yuejian-fallback-bg: #ffffff;
-  --yuejian-fallback-text: #1f2328;
-  --yuejian-fallback-secondary: #5b6472;
-  --yuejian-fallback-link: #1d4ed8;
-  --yuejian-fallback-border: #d7dbe0;
-  --yuejian-fallback-surface: rgba(15, 23, 42, 0.05);
+  /* ---------------------------------------------------------- 字体与基础尺寸 */
+  --yuejian-font-sans:
+    -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --yuejian-font-serif: "Songti SC", "STSong", "Noto Serif CJK SC", serif;
 
+  /* ---------------------------------------------------------- 浅色后备值（冷白基调） */
+  --yuejian-fallback-bg: #ffffff;
+  --yuejian-fallback-bg-elevated: #f8fafc;
+  --yuejian-fallback-text: #0f172a;
+  --yuejian-fallback-secondary: #475569;
+  --yuejian-fallback-muted: #64748b;
+  --yuejian-fallback-link: #50e3c2;
+  --yuejian-fallback-link-hover: #2c5e4f;
+  --yuejian-fallback-border: #e2e8f0;
+  --yuejian-fallback-border-strong: #cbd5e1;
+  --yuejian-fallback-surface: rgba(15, 23, 42, 0.045);
+
+  /* ---------------------------------------------------------- Jyf 变量优先继承 */
   --yuejian-bg: var(--bg-color, var(--yuejian-fallback-bg));
+  --yuejian-bg-elevated: var(--yuejian-fallback-bg-elevated);
   --yuejian-text: var(--text-color, var(--yuejian-fallback-text));
   --yuejian-text-secondary: var(--text-secondary, var(--yuejian-fallback-secondary));
+  --yuejian-text-muted: var(--yuejian-fallback-muted);
   --yuejian-link: var(--link-color, var(--yuejian-fallback-link));
+  --yuejian-link-hover: var(--yuejian-fallback-link-hover);
+  --yuejian-accent: var(--link-color, var(--yuejian-fallback-link));
+  /* 深色强调令牌（2026-11-17 用户方案例外）：仅用于深底白字主按钮（7.44:1）与想法强调条 */
+  --yuejian-accent-strong: #2c5e4f;
+  --yuejian-accent-strong-hover: #22493d;
+  /* 随主题 --link-color 与深浅色正文自动派生的高对比度前景强调色（不支持 color-mix 回退 #307d76） */
+  --yuejian-accent-ink: #307d76;
+  --yuejian-accent-ink: color-mix(in srgb, var(--yuejian-accent) 50%, var(--yuejian-text));
+  /* 浅色柔光底：不支持 color-mix 的浏览器回退到半透明薄荷绿 */
+  --yuejian-accent-soft: rgba(80, 227, 194, 0.14);
+  --yuejian-accent-soft: color-mix(in srgb, var(--yuejian-accent) 14%, transparent);
+  --yuejian-link-soft: var(--yuejian-accent-soft);
+
   --yuejian-border: var(--border-color, var(--yuejian-fallback-border));
+  --yuejian-border-strong: var(--yuejian-fallback-border-strong);
   --yuejian-surface: var(--yuejian-fallback-surface);
-  /* 跟随实际生效的文字色派生浅层底色；不支持 color-mix 的浏览器沿用上一行后备值 */
-  --yuejian-surface: color-mix(in srgb, var(--yuejian-text) 7%, transparent);
+  --yuejian-surface: color-mix(in srgb, var(--yuejian-text) 5.5%, transparent);
 
-  --yuejian-radius: 10px;
-  --yuejian-gap: 1rem;
-  --yuejian-transition: 200ms ease;
+  /* ---------------------------------------------------------- 语义状态色（AA 对比度） */
+  --yuejian-ok: #047857;
+  --yuejian-ok-bg: #ecfdf5;
+  --yuejian-ok-border: #a7f3d0;
+  --yuejian-warn: #b45309;
+  --yuejian-warn-bg: #fffbeb;
+  --yuejian-warn-border: #fde68a;
+  --yuejian-danger: #b91c1c;
+  --yuejian-danger-bg: #fef2f2;
+  --yuejian-danger-border: #fecaca;
 
+  /* ---------------------------------------------------------- 圆角、阴影、间距与动效 */
+  --yuejian-radius-sm: 6px;
+  --yuejian-radius: 12px;
+  --yuejian-radius-lg: 16px;
+  --yuejian-gap: 16px;
+
+  --yuejian-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02);
+  --yuejian-shadow-md: 0 10px 28px -6px rgba(15, 23, 42, 0.08), 0 4px 10px -4px rgba(15, 23, 42, 0.04);
+
+  --yuejian-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --yuejian-transition-fast: 150ms var(--yuejian-ease-out);
+  --yuejian-transition: 200ms var(--yuejian-ease-out);
+  --yuejian-transition-slow: 320ms var(--yuejian-ease-out);
+
+  /* 书架网格度量（与 shelf-grid-pagination 单测契约保持一致） */
   --yuejian-shelf-min-card-width: 160px;
   --yuejian-shelf-grid-gap: 12px;
 
   color: var(--yuejian-text);
-  /* 容器宽度与内边距交给主题内容容器（§6.1：约 1,000px，以实际 Jyf 测量为准），
-     这里只保证自身不超出可用宽度。 */
   max-width: 100%;
   overflow-wrap: break-word;
 }
 
+/* 深色模式：优先响应 html[data-theme="dark"]，未显式指定浅色时跟随系统偏好 */
+html[data-theme="dark"] .yuejian-root {
+  --yuejian-fallback-bg: #151922;
+  --yuejian-fallback-bg-elevated: #1c212d;
+  --yuejian-fallback-text: #f1f5f9;
+  --yuejian-fallback-secondary: #94a3b8;
+  --yuejian-fallback-muted: #94a3b8;
+  --yuejian-fallback-link: #50e3c2;
+  --yuejian-fallback-link-hover: #7ef0d6;
+  --yuejian-fallback-border: #262c3a;
+  --yuejian-fallback-border-strong: #374151;
+  --yuejian-fallback-surface: rgba(255, 255, 255, 0.06);
+  --yuejian-accent-ink: var(--yuejian-link);
+  --yuejian-accent-ink: color-mix(in srgb, var(--yuejian-accent) 65%, var(--yuejian-text));
+  --yuejian-ok: #34d399;
+  --yuejian-ok-bg: rgba(16, 185, 129, 0.14);
+  --yuejian-ok-border: rgba(52, 211, 153, 0.3);
+  --yuejian-warn: #fbbf24;
+  --yuejian-warn-bg: rgba(245, 158, 11, 0.14);
+  --yuejian-warn-border: rgba(251, 191, 36, 0.3);
+  --yuejian-danger: #f87171;
+  --yuejian-danger-bg: rgba(239, 68, 68, 0.14);
+  --yuejian-danger-border: rgba(248, 113, 113, 0.3);
+  --yuejian-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.25);
+  --yuejian-shadow-md: 0 12px 30px -6px rgba(0, 0, 0, 0.45);
+}
+
 @media (prefers-color-scheme: dark) {
-  .yuejian-root {
-    --yuejian-fallback-bg: #16181d;
-    --yuejian-fallback-text: #e8eaed;
-    --yuejian-fallback-secondary: #a6adb8;
-    --yuejian-fallback-link: #8ab4f8;
-    --yuejian-fallback-border: #363a42;
-    --yuejian-fallback-surface: rgba(255, 255, 255, 0.07);
+  html:not([data-theme="light"]) .yuejian-root {
+    --yuejian-fallback-bg: #151922;
+    --yuejian-fallback-bg-elevated: #1c212d;
+    --yuejian-fallback-text: #f1f5f9;
+    --yuejian-fallback-secondary: #94a3b8;
+    --yuejian-fallback-muted: #94a3b8;
+    --yuejian-fallback-link: #50e3c2;
+    --yuejian-fallback-link-hover: #7ef0d6;
+    --yuejian-fallback-border: #262c3a;
+    --yuejian-fallback-border-strong: #374151;
+    --yuejian-fallback-surface: rgba(255, 255, 255, 0.06);
+    --yuejian-accent-ink: var(--yuejian-link);
+    --yuejian-accent-ink: color-mix(in srgb, var(--yuejian-accent) 65%, var(--yuejian-text));
+    --yuejian-ok: #34d399;
+    --yuejian-ok-bg: rgba(16, 185, 129, 0.14);
+    --yuejian-ok-border: rgba(52, 211, 153, 0.3);
+    --yuejian-warn: #fbbf24;
+    --yuejian-warn-bg: rgba(245, 158, 11, 0.14);
+    --yuejian-warn-border: rgba(251, 191, 36, 0.3);
+    --yuejian-danger: #f87171;
+    --yuejian-danger-bg: rgba(239, 68, 68, 0.14);
+    --yuejian-danger-border: rgba(248, 113, 113, 0.3);
+    --yuejian-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.25);
+    --yuejian-shadow-md: 0 12px 30px -6px rgba(0, 0, 0, 0.45);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .yuejian-root {
+    --yuejian-transition-fast: 1ms linear;
     --yuejian-transition: 1ms linear;
+    --yuejian-transition-slow: 1ms linear;
+  }
+
+  .yuejian-root,
+  .yuejian-root *,
+  .yuejian-root *::before,
+  .yuejian-root *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+
+  .yuejian-root .yuejian-skeleton {
+    animation: none;
   }
 }
 
@@ -73,26 +184,111 @@
 }
 
 .yuejian-root :focus-visible {
-  outline: 2px solid var(--yuejian-link);
+  outline: 2px solid var(--yuejian-accent-ink);
   outline-offset: 2px;
 }
 
-/* ------------------------------------------------------------ 页面壳（服务端模板渲染） */
+/* ------------------------------------------------------------ 通用动效与工具基类 */
+
+@keyframes yuejian-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.48;
+  }
+}
+
+@keyframes yuejian-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes yuejian-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.yuejian-root .yuejian-skeleton {
+  display: block;
+  border-radius: var(--yuejian-radius-sm);
+  background: var(--yuejian-surface);
+  animation: yuejian-skeleton-pulse 1.5s ease-in-out infinite;
+}
+
+.yuejian-root .yuejian-skeleton--text {
+  height: 0.75rem;
+  border-radius: 999px;
+}
+
+.yuejian-root .yuejian-skeleton--cover {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border-radius: var(--yuejian-radius-sm);
+}
+
+.yuejian-root .yuejian-surface-card {
+  background: var(--yuejian-bg);
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius);
+  box-shadow: var(--yuejian-shadow-sm);
+}
+
+.yuejian-root .yuejian-tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.yuejian-root .yuejian-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ------------------------------------------------------------ 页面壳标题区（服务端模板渲染） */
 
 .yuejian-root .yuejian-page__header {
-  margin: 0 0 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 20px;
 }
 
 .yuejian-root .yuejian-page__title {
-  margin: 0 0 0.35rem;
+  margin: 0;
   font-size: 1.75rem;
+  font-weight: 700;
   line-height: 1.25;
+  letter-spacing: -0.01em;
 }
 
-.yuejian-root .yuejian-page__subtitle,
+.yuejian-root .yuejian-page__subtitle {
+  margin: 0;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  color: var(--yuejian-text-secondary);
+}
+
 .yuejian-root .yuejian-page__loading,
 .yuejian-root .yuejian-page__fallback {
   margin: 0;
+  font-size: 0.9375rem;
   color: var(--yuejian-text-secondary);
 }
 
@@ -100,7 +296,25 @@
   min-width: 0;
 }
 
-/* ------------------------------------------------------------ 布局：标签导航 + 主区 + 右栏 */
+@media (max-width: 640px) {
+  .yuejian-root .yuejian-page__header {
+    margin-bottom: 16px;
+  }
+
+  .yuejian-root .yuejian-page__title {
+    font-size: 1.4rem;
+  }
+
+  .yuejian-root .yuejian-page__subtitle {
+    font-size: 0.875rem;
+  }
+}
+
+/* ------------------------------------------------------------ 页面壳栅格：标签导航 + 主区 + 右栏 */
+
+.yuejian-root .yuejian-shell {
+  min-width: 0;
+}
 
 .yuejian-root .yuejian-shell__body {
   display: grid;
@@ -108,7 +322,7 @@
   gap: var(--yuejian-gap);
 }
 
-/* 手机：单列，右栏自然排在主区之后（「右栏下移」，§6.2） */
+/* 手机：单列，右栏自然排在主区之后（「右栏下移」） */
 .yuejian-root .yuejian-shell__main,
 .yuejian-root .yuejian-shell__aside {
   min-width: 0;
@@ -118,10 +332,11 @@
   .yuejian-root .yuejian-shell--has-aside .yuejian-shell__body,
   .yuejian-root .yuejian-shell__body--has-aside {
     grid-template-columns: minmax(0, 1fr) minmax(240px, 20rem);
+    gap: 20px;
   }
 }
 
-/* 书架网格：手机 2 列、≥768px 3 列（§6.2） */
+/* 书架网格基础栅格（供未迁移前兜底；页面任务接手后由页面层细化） */
 .yuejian-root .yuejian-book-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -137,117 +352,130 @@
   }
 }
 
-/* ------------------------------------------------------------ 标签导航 */
+/* ------------------------------------------------------------ 标签导航（胶囊底色 + transform 指示条） */
 
 .yuejian-root .yuejian-tabs {
+  position: relative;
   display: flex;
-  gap: 0.25rem;
-  margin: 0 0 1rem;
+  gap: 4px;
+  margin: 0 0 18px;
+  padding: 0 4px;
   border-bottom: 1px solid var(--yuejian-border);
   /* 手机端标签过多时由标签条自身横向滚动，避免把页面撑出横向滚动条 */
   overflow-x: auto;
   overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.yuejian-root .yuejian-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.yuejian-root .yuejian-tabs__indicator {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2.5px;
+  border-radius: 999px;
+  background: var(--yuejian-accent-ink);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform var(--yuejian-transition),
+    width var(--yuejian-transition),
+    opacity var(--yuejian-transition);
+}
+
+.yuejian-root .yuejian-tabs.has-indicator .yuejian-tabs__indicator {
+  opacity: 1;
 }
 
 .yuejian-root .yuejian-tabs__tab {
+  position: relative;
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.5rem 0.75rem;
+  gap: 6px;
+  padding: 10px 14px;
   border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: var(--yuejian-radius) var(--yuejian-radius) 0 0;
+  border-radius: 8px 8px 0 0;
   background: none;
   color: var(--yuejian-text-secondary);
   font: inherit;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  line-height: 1.4;
+  text-decoration: none;
   cursor: pointer;
   transition:
     color var(--yuejian-transition),
-    border-color var(--yuejian-transition);
+    background-color var(--yuejian-transition),
+    transform var(--yuejian-transition-fast);
+}
+
+.yuejian-root .yuejian-tabs__tab::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 2.5px;
+  border-radius: 999px;
+  background: var(--yuejian-accent-ink);
+  transform: scaleX(0);
+  transform-origin: center;
+  opacity: 0;
+  transition:
+    transform var(--yuejian-transition),
+    opacity var(--yuejian-transition);
+}
+
+.yuejian-root .yuejian-tabs:not(.has-indicator) .yuejian-tabs__tab.is-active::after {
+  transform: scaleX(1);
+  opacity: 1;
+}
+
+.yuejian-root .yuejian-tabs__tab:hover {
+  color: var(--yuejian-text);
+  background: var(--yuejian-surface);
+}
+
+.yuejian-root .yuejian-tabs__tab:active {
+  transform: scale(0.98);
 }
 
 .yuejian-root .yuejian-tabs__tab.is-active {
-  border-bottom-color: var(--yuejian-link);
-  color: var(--yuejian-text);
+  color: var(--yuejian-accent-ink);
   font-weight: 600;
+  background: var(--yuejian-accent-soft);
 }
 
 .yuejian-root .yuejian-tabs__count {
-  padding: 0 0.35rem;
+  padding: 1px 7px;
   border-radius: 999px;
   background: var(--yuejian-surface);
+  color: var(--yuejian-text-secondary);
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
+  transition:
+    background-color var(--yuejian-transition),
+    color var(--yuejian-transition);
 }
 
-/* ------------------------------------------------------------ 状态提示 */
-
-.yuejian-root .yuejian-state {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  align-items: flex-start;
-  padding: 1rem;
-  border: 1px dashed var(--yuejian-border);
-  border-radius: var(--yuejian-radius);
+.yuejian-root .yuejian-tabs__tab.is-active .yuejian-tabs__count {
+  background: var(--yuejian-bg);
+  color: var(--yuejian-accent-ink);
 }
 
-.yuejian-root .yuejian-state--loading,
-.yuejian-root .yuejian-state--error {
-  border-style: solid;
-}
-
-.yuejian-root .yuejian-state__title {
-  margin: 0;
-  font-weight: 600;
-}
-
-.yuejian-root .yuejian-state__description {
-  margin: 0;
-  color: var(--yuejian-text-secondary);
-}
-
-.yuejian-root .yuejian-state__action {
-  padding: 0.4rem 0.8rem;
-  border: 1px solid var(--yuejian-border);
-  border-radius: var(--yuejian-radius);
-  background: none;
-  color: var(--yuejian-link);
-  font: inherit;
-  cursor: pointer;
-}
-
-.yuejian-root .yuejian-state__skeleton-row {
-  display: block;
-  width: 100%;
-  height: 0.75rem;
-  border-radius: 999px;
-  background: var(--yuejian-surface);
-  animation: yuejian-skeleton-pulse 1.6s ease-in-out infinite;
-}
-
-.yuejian-root .yuejian-state__skeleton-row:nth-child(2) {
-  width: 82%;
-}
-
-.yuejian-root .yuejian-state__skeleton-row:nth-child(3) {
-  width: 64%;
-}
-
-@keyframes yuejian-skeleton-pulse {
-  0%,
-  100% {
-    opacity: 1;
+@media (max-width: 640px) {
+  .yuejian-root .yuejian-tabs {
+    margin-bottom: 14px;
+    padding: 0;
   }
-  50% {
-    opacity: 0.55;
-  }
-}
 
-@media (prefers-reduced-motion: reduce) {
-  .yuejian-root .yuejian-state__skeleton-row {
-    animation: none;
+  .yuejian-root .yuejian-tabs__tab {
+    padding: 9px 12px;
+    font-size: 0.875rem;
   }
 }
 
@@ -262,7 +490,7 @@
 .yuejian-root .yuejian-progress__track {
   flex: 1 1 auto;
   min-width: 0;
-  height: 0.375rem;
+  height: 5px;
   border-radius: 999px;
   background: var(--yuejian-surface);
   overflow: hidden;
@@ -271,30 +499,37 @@
 .yuejian-root .yuejian-progress__bar {
   display: block;
   height: 100%;
-  background: var(--yuejian-link);
-  transition: width var(--yuejian-transition);
+  border-radius: 999px;
+  background: var(--yuejian-accent-ink);
+  transition: width var(--yuejian-transition-slow);
 }
 
 .yuejian-root .yuejian-progress__value {
   flex: 0 0 auto;
   color: var(--yuejian-text-secondary);
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
-/* ------------------------------------------------------------ 书卡 */
+/* ------------------------------------------------------------ 书卡（通用基础层） */
 
 .yuejian-root .yuejian-book-card {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  background: var(--yuejian-bg);
   border: 1px solid var(--yuejian-border);
   border-radius: var(--yuejian-radius);
-  transition: border-color var(--yuejian-transition);
+  box-shadow: var(--yuejian-shadow-sm);
+  transition:
+    transform var(--yuejian-transition),
+    border-color var(--yuejian-transition),
+    box-shadow var(--yuejian-transition);
 }
 
 .yuejian-root .yuejian-book-card.is-active {
-  border-color: var(--yuejian-link);
+  border-color: var(--yuejian-accent-ink);
 }
 
 .yuejian-root .yuejian-book-card__button {
@@ -312,12 +547,12 @@
   cursor: pointer;
 }
 
-/* 固定宽高比：封面加载失败时卡片高度不变（§6.2） */
+/* 固定宽高比：封面加载失败时卡片高度不变 */
 .yuejian-root .yuejian-book-card__cover {
   display: block;
   width: 100%;
   aspect-ratio: 3 / 4;
-  border-radius: calc(var(--yuejian-radius) - 2px);
+  border-radius: var(--yuejian-radius-sm);
   background: var(--yuejian-surface);
   overflow: hidden;
 }
@@ -374,7 +609,7 @@
   background: rgba(15, 23, 42, 0.45);
 }
 
-/* 手机全屏；≥768px 变成右侧面板（§6.2） */
+/* 手机全屏；≥768px 变成右侧面板 */
 .yuejian-root .yuejian-drawer__panel {
   position: absolute;
   inset: 0;
@@ -383,6 +618,7 @@
   min-width: 0;
   background: var(--yuejian-bg);
   color: var(--yuejian-text);
+  box-shadow: var(--yuejian-shadow-md);
 }
 
 @media (min-width: 768px) {
@@ -415,7 +651,7 @@
 .yuejian-root .yuejian-drawer__close {
   padding: 0.3rem 0.6rem;
   border: 1px solid var(--yuejian-border);
-  border-radius: var(--yuejian-radius);
+  border-radius: var(--yuejian-radius-sm);
   background: none;
   color: var(--yuejian-text-secondary);
   font: inherit;
@@ -429,7 +665,7 @@
   overflow: auto;
 }
 
-/* ------------------------------------------------------------ 图表 */
+/* ------------------------------------------------------------ 图表（通用基础层） */
 
 .yuejian-root .yuejian-chart {
   margin: 0;
@@ -468,7 +704,8 @@
 .yuejian-root .yuejian-chart__bar-fill {
   display: block;
   height: 100%;
-  background: var(--yuejian-link);
+  background: var(--yuejian-accent-ink);
+  transition: width var(--yuejian-transition-slow);
 }
 
 .yuejian-root .yuejian-chart__bar-value {

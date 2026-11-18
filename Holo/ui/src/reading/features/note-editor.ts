@@ -6,6 +6,11 @@
 // - UX-02：前台不再提供导出按钮与导出调用；后端导出端点与共享 API 保留供其它模块/后续使用。
 // - 过时响应：同 entryId 的新装载会取消旧请求，旧响应回来时按序号丢弃。
 // - T5-F1（切换 entryId 必须换数据）：`entryId` 变化时取消在途请求、清空上一本并重新装载。
+//
+// UI-R2（t2）只读排版：按 docs/design/ui-refresh 03/02 重做阅读外观（衬线正文、段落/引用/列表/
+// 图片约束、标题与本地时间），DOM 结构保持 head → 标题 → 正文 → 操作区；请求与错误处理逻辑不变。
+// 「去 Console 编辑」指向仓库现有的 Console 笔记页路由（ui/src/index.ts 注册的
+// `/yuejian/notes`，Console 前缀为 /console），不是猜测出来的地址。
 
 import {
   defineComponent,
@@ -147,50 +152,50 @@ export const NoteEditor = defineComponent({
         .filter(Boolean)
         .join(" · ");
 
-      return h("section", { class: "yuejian-feature__editor" }, [
-        h("div", { class: "yuejian-feature__editor-head" }, [
-          h(
-            "h3",
-            { class: "yuejian-feature__editor-title" },
-            props.bookTitle ? `私人笔记 · ${props.bookTitle}` : "私人笔记",
-          ),
-          h(
-            "button",
-            {
-              type: "button",
-              class: "yuejian-feature__button",
-              onClick: () => void reload(),
-            },
-            "刷新",
-          ),
-        ]),
-        title.value
-          ? h("div", { class: "yuejian-feature__field" }, [
-              h("h4", { class: "yuejian-feature__note-title" }, title.value),
-            ])
-          : null,
-        h("div", { class: "yuejian-feature__field" }, [
+      return h(
+        "section",
+        { class: "yuejian-feature__editor", "aria-label": "私人笔记正文" },
+        [
+          h("div", { class: "yuejian-feature__editor-head" }, [
+            h(
+              "h3",
+              { class: "yuejian-feature__editor-title" },
+              props.bookTitle ? `私人笔记 · 《${props.bookTitle}》` : "私人笔记",
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "yuejian-feature__button",
+                onClick: () => void reload(),
+              },
+              "刷新",
+            ),
+          ]),
+          title.value
+            ? h("h4", { class: "yuejian-feature__note-title" }, title.value)
+            : null,
           h("div", {
             class: "yuejian-feature__note-body markdown-body",
             innerHTML: exists.value
               ? bodyHtml.value || "<p class=\"yuejian-feature__empty-note\">（笔记内容为空）</p>"
               : "<p class=\"yuejian-feature__empty-note\">当前书籍尚未创建私人笔记。如需记录，请前往 Console 编辑。</p>",
           }),
-        ]),
-        h("div", { class: "yuejian-feature__actions" }, [
-          h(
-            "a",
-            {
-              class: "yuejian-feature__button is-primary",
-              href: consoleEditUrl,
-              target: "_blank",
-              rel: "noopener",
-            },
-            "去 Console 编辑",
-          ),
-          h("span", { class: "yuejian-feature__hint" }, statusLine),
-        ]),
-      ]);
+          h("div", { class: "yuejian-feature__actions" }, [
+            h(
+              "a",
+              {
+                class: "yuejian-feature__button is-primary",
+                href: consoleEditUrl,
+                target: "_blank",
+                rel: "noopener",
+              },
+              "去 Console 编辑",
+            ),
+            h("span", { class: "yuejian-feature__hint" }, statusLine),
+          ]),
+        ],
+      );
     };
   },
 });

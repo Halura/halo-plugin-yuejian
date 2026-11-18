@@ -1,0 +1,668 @@
+/* 阅读足迹页面专属样式（UI-R2 / t7，仅承载 .yuejian-stats* 样式）。
+ *
+ * 约束边界：
+ * - 全部选择器严格限定在 .yuejian-root 作用域内，且使用 .yuejian-stats* 前缀；
+ * - 不重定义全局变量，不硬编码旧蓝色色值，全部颜色消费 reading.css 全局 --yuejian-*；
+ * - 适配 375 / 640 / 1024 / 1440px 断点，保证 minmax(0, 1fr) + min-width: 0；
+ * - prefers-reduced-motion: reduce 立即关闭柱状图生长动画、进场动画与过渡。
+ */
+
+@keyframes yuejian-stats-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes yuejian-stats-bar-grow {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+.yuejian-root .yuejian-stats {
+  gap: 18px;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------ 顶部工具栏：周期切换与发布控制 */
+
+.yuejian-root .yuejian-stats__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 16px;
+  background: var(--yuejian-bg);
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius);
+  box-shadow: var(--yuejian-shadow-sm);
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-stats__toolbar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-stats__toolbar-label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--yuejian-text);
+  white-space: nowrap;
+}
+
+.yuejian-root .yuejian-stats__mode-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  background: var(--yuejian-bg-elevated);
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius-sm);
+}
+
+.yuejian-root .yuejian-stats__mode-pill {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--yuejian-text-secondary);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 500;
+  padding: 5px 13px;
+  border-radius: var(--yuejian-radius-sm);
+  cursor: pointer;
+  transition:
+    background-color var(--yuejian-transition-fast),
+    color var(--yuejian-transition-fast),
+    box-shadow var(--yuejian-transition-fast);
+}
+
+.yuejian-root .yuejian-stats__mode-pill:hover {
+  color: var(--yuejian-text);
+}
+
+.yuejian-root .yuejian-stats__mode-pill.is-active {
+  background: var(--yuejian-bg);
+  color: var(--yuejian-accent-ink);
+  font-weight: 600;
+  box-shadow: var(--yuejian-shadow-sm);
+}
+
+.yuejian-root .yuejian-stats__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.yuejian-root .yuejian-stats__badge.is-ok {
+  background: var(--yuejian-ok-bg);
+  color: var(--yuejian-ok);
+  border: 1px solid var(--yuejian-ok-border);
+}
+
+.yuejian-root .yuejian-stats__badge.is-warn {
+  background: var(--yuejian-warn-bg);
+  color: var(--yuejian-warn);
+  border: 1px solid var(--yuejian-warn-border);
+}
+
+.yuejian-root .yuejian-stats__badge.is-muted {
+  background: var(--yuejian-surface);
+  color: var(--yuejian-text-secondary);
+  border: 1px solid var(--yuejian-border);
+}
+
+/* ------------------------------------------------------------ 周期标题与 4 张指标卡 */
+
+.yuejian-root .yuejian-stats__hero {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-stats__period-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.yuejian-root .yuejian-stats__period-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--yuejian-text);
+}
+
+.yuejian-root .yuejian-stats__period-title::before {
+  content: "";
+  display: inline-block;
+  width: 4px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--yuejian-accent-ink);
+  flex-shrink: 0;
+}
+
+.yuejian-root .yuejian-stats__metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-stats__metric-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px 18px;
+  background: var(--yuejian-bg);
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius);
+  box-shadow: var(--yuejian-shadow-sm);
+  transition:
+    transform var(--yuejian-transition),
+    box-shadow var(--yuejian-transition);
+}
+
+.yuejian-root .yuejian-stats__metric-card:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--yuejian-shadow-md);
+}
+
+.yuejian-root .yuejian-stats__metric-card.is-animated {
+  animation: yuejian-stats-card-in 260ms var(--yuejian-ease-out) both;
+}
+
+.yuejian-root .yuejian-stats__metric-card.is-animated:nth-child(2) {
+  animation-delay: 40ms;
+}
+
+.yuejian-root .yuejian-stats__metric-card.is-animated:nth-child(3) {
+  animation-delay: 80ms;
+}
+
+.yuejian-root .yuejian-stats__metric-card.is-animated:nth-child(4) {
+  animation-delay: 120ms;
+}
+
+.yuejian-root .yuejian-stats__metric-icon {
+  flex: 0 0 46px;
+  width: 46px;
+  height: 46px;
+  border-radius: var(--yuejian-radius);
+  display: grid;
+  place-items: center;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.yuejian-root .yuejian-stats__metric-icon.is-duration {
+  background: var(--yuejian-accent-soft);
+  color: var(--yuejian-accent-ink);
+}
+
+.yuejian-root .yuejian-stats__metric-icon.is-days {
+  background: var(--yuejian-ok-bg);
+  color: var(--yuejian-ok);
+}
+
+.yuejian-root .yuejian-stats__metric-icon.is-avg {
+  background: var(--yuejian-warn-bg);
+  color: var(--yuejian-warn);
+}
+
+.yuejian-root .yuejian-stats__metric-icon.is-books {
+  background: color-mix(in srgb, var(--yuejian-accent) 10%, var(--yuejian-bg));
+  color: var(--yuejian-accent-ink);
+}
+
+.yuejian-root .yuejian-stats__metric-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.yuejian-root .yuejian-stats__metric-value-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px;
+}
+
+.yuejian-root .yuejian-stats__metric-value {
+  display: inline-block;
+  min-width: calc(var(--stats-value-digits, 1) * 1ch);
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--yuejian-text);
+}
+
+.yuejian-root .yuejian-stats__metric-unit {
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--yuejian-text-secondary);
+}
+
+.yuejian-root .yuejian-stats__metric-label {
+  font-size: 0.8125rem;
+  color: var(--yuejian-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------ 垂直柱状图与卡片容器 */
+
+.yuejian-root .yuejian-stats__chart-card {
+  background: var(--yuejian-bg);
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius-lg);
+  padding: 20px 24px;
+  margin: 0;
+  box-shadow: var(--yuejian-shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-stats__chart-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.yuejian-root .yuejian-stats__chart-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--yuejian-text);
+}
+
+.yuejian-root .yuejian-stats__chart-unit {
+  font-size: 0.8rem;
+  color: var(--yuejian-text-secondary);
+}
+
+.yuejian-root .yuejian-stats__chart-columns {
+  display: grid;
+  grid-template-columns: repeat(var(--stats-bucket-count, 7), minmax(0, 1fr));
+  gap: 10px;
+  align-items: end;
+  height: 210px;
+  padding: 24px 8px 8px;
+  border-bottom: 1px solid var(--yuejian-border);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-stats__chart-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  height: 100%;
+  min-width: 38px;
+  gap: 6px;
+}
+
+.yuejian-root .yuejian-stats__chart-val {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--yuejian-text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.yuejian-root .yuejian-stats__chart-track {
+  width: min(100%, 38px);
+  height: 135px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: var(--yuejian-bg-elevated);
+  border-radius: 8px 8px 4px 4px;
+  overflow: hidden;
+}
+
+.yuejian-root .yuejian-stats__chart-fill {
+  width: 100%;
+  background: linear-gradient(180deg, var(--yuejian-accent) 0%, var(--yuejian-accent-ink) 100%);
+  border-radius: 6px 6px 2px 2px;
+  transform-origin: bottom;
+  transition:
+    height var(--yuejian-transition-slow),
+    filter var(--yuejian-transition-fast);
+}
+
+.yuejian-root .yuejian-stats__chart-fill.is-animated {
+  animation: yuejian-stats-bar-grow 360ms var(--yuejian-ease-out) both;
+}
+
+.yuejian-root .yuejian-stats__chart-fill.is-zero {
+  min-height: 0;
+  border-radius: 0;
+}
+
+.yuejian-root .yuejian-stats__chart-col:hover .yuejian-stats__chart-fill {
+  filter: brightness(1.06);
+}
+
+.yuejian-root .yuejian-stats__chart-label {
+  font-size: 0.78rem;
+  color: var(--yuejian-text-secondary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.yuejian-root .yuejian-stats__chart-summary {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--yuejian-text-secondary);
+}
+
+/* ------------------------------------------------------------ 下方双栏：本期书目 + 分类分布 */
+
+.yuejian-root .yuejian-stats__bottom {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  min-width: 0;
+}
+
+@media (min-width: 1024px) {
+  .yuejian-root .yuejian-stats__bottom {
+    grid-template-columns: minmax(0, 1.45fr) minmax(280px, 0.95fr);
+  }
+}
+
+.yuejian-root .yuejian-stats__books {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-stats__book-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--yuejian-border);
+  border-radius: 10px;
+  background: var(--yuejian-bg-elevated);
+  min-width: 0;
+  transition:
+    border-color var(--yuejian-transition),
+    transform var(--yuejian-transition-fast);
+}
+
+.yuejian-root .yuejian-stats__book-item:hover {
+  border-color: color-mix(in srgb, var(--yuejian-accent-ink) 40%, var(--yuejian-border));
+  transform: translateX(2px);
+}
+
+.yuejian-root .yuejian-stats__book-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.yuejian-root .yuejian-stats__book-title {
+  font-weight: 600;
+  font-size: 0.9375rem;
+  color: var(--yuejian-text);
+  overflow-wrap: anywhere;
+}
+
+.yuejian-root .yuejian-stats__book-meta {
+  font-size: 0.8125rem;
+  color: var(--yuejian-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.yuejian-root .yuejian-stats__book-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.yuejian-root .yuejian-stats__book-duration {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--yuejian-accent-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.yuejian-root .yuejian-stats__mini-progress {
+  width: 96px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--yuejian-surface);
+  overflow: hidden;
+}
+
+.yuejian-root .yuejian-stats__mini-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--yuejian-accent-ink);
+  border-radius: 999px;
+  transition: width var(--yuejian-transition-slow);
+}
+
+.yuejian-root .yuejian-stats__categories {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-stats__cat-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-stats__cat-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+
+.yuejian-root .yuejian-stats__cat-meta {
+  color: var(--yuejian-text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.yuejian-root .yuejian-stats__cat-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--yuejian-surface);
+  overflow: hidden;
+}
+
+.yuejian-root .yuejian-stats__cat-fill {
+  display: block;
+  height: 100%;
+  background: var(--yuejian-accent-ink);
+  border-radius: 999px;
+  transition: width var(--yuejian-transition-slow);
+}
+
+/* ------------------------------------------------------------ 访客公开统计卡片 */
+
+.yuejian-root .yuejian-stats__public-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 14px;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-stats__public-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 18px 20px;
+  background: var(--yuejian-bg);
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius-lg);
+  box-shadow: var(--yuejian-shadow-sm);
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-stats__public-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.yuejian-root .yuejian-stats__public-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--yuejian-text);
+}
+
+.yuejian-root .yuejian-stats__public-metric {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--yuejian-accent-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.yuejian-root .yuejian-stats__public-sub {
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--yuejian-text-secondary);
+}
+
+.yuejian-root .yuejian-stats__public-meta {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--yuejian-text-muted);
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------ 响应式与动效降级 */
+
+@media (max-width: 1023px) {
+  .yuejian-root .yuejian-stats__metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .yuejian-root .yuejian-stats__toolbar {
+    padding: 12px;
+  }
+
+  .yuejian-root .yuejian-stats__metrics {
+    gap: 10px;
+  }
+
+  .yuejian-root .yuejian-stats__chart-card {
+    padding: 16px;
+  }
+
+  .yuejian-root .yuejian-stats__book-item {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .yuejian-root .yuejian-stats__book-right {
+    width: 100%;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
+
+@media (max-width: 375px) {
+  .yuejian-root .yuejian-stats__metric-card {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .yuejian-root .yuejian-stats__metric-icon {
+    flex: 0 0 38px;
+    width: 38px;
+    height: 38px;
+    font-size: 0.7rem;
+  }
+
+  .yuejian-root .yuejian-stats__metric-value {
+    font-size: 1.25rem;
+  }
+
+  .yuejian-root .yuejian-stats__chart-columns {
+    height: 186px;
+    padding: 18px 4px 8px;
+    gap: 8px;
+  }
+
+  .yuejian-root .yuejian-stats__chart-track {
+    height: 116px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yuejian-root .yuejian-stats__metric-card,
+  .yuejian-root .yuejian-stats__metric-card.is-animated,
+  .yuejian-root .yuejian-stats__chart-fill,
+  .yuejian-root .yuejian-stats__chart-fill.is-animated,
+  .yuejian-root .yuejian-stats__book-item,
+  .yuejian-root .yuejian-stats__mini-progress > span,
+  .yuejian-root .yuejian-stats__cat-fill,
+  .yuejian-root .yuejian-stats__mode-pill {
+    animation: none;
+    transition: none;
+    transform: none;
+  }
+}

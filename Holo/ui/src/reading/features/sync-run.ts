@@ -11,6 +11,7 @@
 import { ref, shallowRef, type Ref } from "vue";
 
 import { getSyncRun, submitSyncRun, type OwnerContext } from "../../shared/api";
+import { formatUserErrorMessage } from "../../shared/format";
 import type {
   SyncComponentName,
   SyncRunComponent,
@@ -143,7 +144,11 @@ export function createSyncRunner(owner: OwnerContext, sequencer: RequestSequence
       if (isYuejianApiError(error) && error.code === "SYNC_BUSY") {
         errorMessage.value = "已有同类同步在进行中，请等待完成后再试。";
       } else if (isYuejianApiError(error)) {
-        errorMessage.value = `${error.message}（${error.code}）`;
+        errorMessage.value = formatUserErrorMessage(
+          error.message,
+          error.code,
+          "同步提交失败，请稍后重试。",
+        );
       } else {
         errorMessage.value = "同步提交失败，请稍后重试。";
       }

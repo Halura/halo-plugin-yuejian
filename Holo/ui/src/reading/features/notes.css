@@ -1,0 +1,245 @@
+/* 私人笔记页面专属样式（UI-R2 / t5，仅承载 .yuejian-notes__* 样式）。
+ *
+ * 约束边界：
+ * - 全部选择器限定在 .yuejian-root 作用域内，且只使用 .yuejian-notes__* 前缀；
+ * - 不重定义 .yuejian-root 令牌变量，不硬编码旧蓝色色值，全部颜色消费全局 --yuejian-*；
+ * - 适配 375 / 768 / 1024 / 1440px，保证 min-width: 0、无横向溢出；
+ * - 动效尊重 prefers-reduced-motion: reduce 降级。
+ */
+
+.yuejian-root .yuejian-notes {
+  gap: 16px;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------ 顶部搜索与 Console 操作条 */
+
+.yuejian-root .yuejian-notes__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 16px;
+  background: var(--yuejian-bg);
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius);
+  box-shadow: var(--yuejian-shadow-sm);
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-notes__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 260px;
+  max-width: 440px;
+  min-width: 0;
+  font-size: 0.875rem;
+}
+
+.yuejian-root .yuejian-notes__search-label {
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--yuejian-text);
+}
+
+.yuejian-root .yuejian-notes__search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 7px 12px;
+  border: 1px solid var(--yuejian-border-strong);
+  border-radius: 8px;
+  background: var(--yuejian-bg-elevated);
+  color: var(--yuejian-text);
+  font: inherit;
+  font-size: 0.875rem;
+  transition:
+    border-color var(--yuejian-transition),
+    background-color var(--yuejian-transition);
+}
+
+.yuejian-root .yuejian-notes__search-input:focus {
+  border-color: var(--yuejian-accent-ink);
+  background: var(--yuejian-bg);
+  outline: 2px solid var(--yuejian-accent-ink);
+  outline-offset: 1px;
+}
+
+.yuejian-root .yuejian-notes__toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.yuejian-root .yuejian-notes__console-link {
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------ 分栏工作台（左列表 + 右正文） */
+
+.yuejian-root .yuejian-notes__split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+@media (min-width: 1024px) {
+  .yuejian-root .yuejian-notes__split {
+    grid-template-columns: minmax(310px, 0.92fr) minmax(0, 1.48fr);
+    gap: 18px;
+  }
+}
+
+.yuejian-root .yuejian-notes__list-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px;
+  background: var(--yuejian-bg);
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius-lg);
+  box-shadow: var(--yuejian-shadow-sm);
+}
+
+.yuejian-root .yuejian-notes__list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-notes__list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--yuejian-border);
+  border-left: 3.5px solid transparent;
+  border-radius: 10px;
+  background: var(--yuejian-bg);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--yuejian-transition),
+    border-color var(--yuejian-transition),
+    transform var(--yuejian-transition-fast);
+}
+
+.yuejian-root .yuejian-notes__list-item:hover {
+  background: var(--yuejian-bg-elevated);
+  border-color: var(--yuejian-border-strong);
+}
+
+.yuejian-root .yuejian-notes__list-item.is-active {
+  border-color: color-mix(in srgb, var(--yuejian-accent-ink) 40%, var(--yuejian-border));
+  border-left-color: var(--yuejian-accent-ink);
+  background: var(--yuejian-accent-soft);
+}
+
+.yuejian-root .yuejian-notes__list-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-notes__list-rev {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--yuejian-surface);
+  color: var(--yuejian-text-secondary);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.yuejian-root .yuejian-notes__list-item.is-active .yuejian-notes__list-rev {
+  background: var(--yuejian-bg);
+  color: var(--yuejian-accent-ink);
+}
+
+.yuejian-root .yuejian-notes__pager {
+  margin-top: 2px;
+  padding-top: 10px;
+}
+
+.yuejian-root .yuejian-notes__pager-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ------------------------------------------------------------ 右侧加载骨架占位 */
+
+.yuejian-root .yuejian-notes__skeleton-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 20px 22px;
+  background: var(--yuejian-bg);
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius-lg);
+  box-shadow: var(--yuejian-shadow-sm);
+}
+
+.yuejian-root .yuejian-notes__skeleton-title {
+  width: 58%;
+  height: 28px;
+  border-radius: 8px;
+}
+
+.yuejian-root .yuejian-notes__skeleton-body {
+  width: 100%;
+  height: 220px;
+  border-radius: 10px;
+}
+
+/* ------------------------------------------------------------ 响应式与动效降级 */
+
+@media (max-width: 640px) {
+  .yuejian-root .yuejian-notes__toolbar {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .yuejian-root .yuejian-notes__search {
+    flex-basis: 100%;
+    max-width: none;
+  }
+
+  .yuejian-root .yuejian-notes__toolbar-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 375px) {
+  .yuejian-root .yuejian-notes__list-card {
+    padding: 12px;
+  }
+
+  .yuejian-root .yuejian-notes__list-item {
+    padding: 10px 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yuejian-root .yuejian-notes__search-input,
+  .yuejian-root .yuejian-notes__list-item {
+    transition: none;
+  }
+}

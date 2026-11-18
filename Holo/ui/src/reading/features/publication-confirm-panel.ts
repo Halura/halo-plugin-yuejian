@@ -3,6 +3,12 @@
 // 为什么抽出来：F01 与 Q17（决策 3A）要求「先预览、用户确认、再提交」，三个发布入口必须是
 // **同一套**界面与文案——字段清单来自服务端预览快照，没有逐字改写；任何页面都不得绕过它直接提交。
 // 只有点「确认发布」才会写；点「取消」不发任何请求。
+//
+// DEC-018 白名单语义（保持不变）：确认框只列服务端预览快照里出现的字段（未列出的字段不会公开），
+// 并且始终展示固定的撤回提示；这里不新增/删减字段，也不改提交动作。
+//
+// UI-R2（t2）：按 docs/design/ui-refresh 01/05 重做确认框视觉（卡片 + 逐字段清单 + 右下角二次确认），
+// 输入参数、回调时机与 DOM 语义（role="dialog"）保持向后兼容。
 
 import { h, type VNode, type VNodeChild } from "vue";
 import type { PublicationPreview } from "../../shared/contract";
@@ -30,24 +36,24 @@ export function renderPublishConfirmPanel(input: PublishConfirmPanelInput): VNod
   return h(
     "section",
     {
-      class: "yuejian-feature__notice",
+      class: "yuejian-confirm-panel",
       role: "dialog",
       "aria-label": `确认发布：${input.label}`,
     },
     [
-      h("h3", {}, `确认发布：${input.label}`),
+      h("h3", { class: "yuejian-confirm-panel__title" }, `确认发布：${input.label}`),
       h(
         "p",
-        { class: "yuejian-feature__hint" },
+        { class: "yuejian-confirm-panel__lead" },
         "以下字段将公开给匿名访客（来自服务端预览，逐字段列出；未列出的字段不会公开）：",
       ),
       h(
         "ul",
-        { class: "yuejian-feature__list" },
+        { class: "yuejian-confirm-fields" },
         fields.map((field) =>
-          h("li", { key: field.key, class: "yuejian-feature__list-item" }, [
-            h("span", { class: "yuejian-feature__list-title" }, field.label),
-            h("span", { class: "yuejian-feature__list-meta" }, field.value),
+          h("li", { key: field.key, class: "yuejian-confirm-field" }, [
+            h("strong", { class: "yuejian-confirm-field__label" }, field.label),
+            h("span", { class: "yuejian-confirm-field__value" }, field.value),
           ]),
         ),
       ),
@@ -55,12 +61,12 @@ export function renderPublishConfirmPanel(input: PublishConfirmPanelInput): VNod
       input.preview.parentBookPublicationId
         ? h(
             "p",
-            { class: "yuejian-feature__hint" },
-            `依赖父书发布：${input.preview.parentBookPublicationId}（父书已发布才可能成功）`,
+            { class: "yuejian-confirm-panel__dependency" },
+            "依赖父书：需先发布本书，本条摘录才可能发布成功（父书已发布才可公开）。",
           )
         : null,
-      h("p", { class: "yuejian-feature__notice is-error", role: "status" }, input.preview.warning),
-      h("div", { class: "yuejian-feature__actions" }, [
+      h("p", { class: "yuejian-notice is-warn", role: "status" }, input.preview.warning),
+      h("div", { class: "yuejian-confirm-panel__actions" }, [
         h(
           "button",
           {

@@ -5,10 +5,15 @@
 //
 // 本模块只做两件事：把一次取数收敛成 `LoadState`，以及把 `LoadState` 渲染成 `StatePanel`
 // 或真实内容。业务取数仍由各页面通过 `shared/api.ts` 发起。
+//
+// UI-R2（t2）：`LoadState` 契约与返回结构保持不变（页面与单测都依赖它），四态的视觉与文案
+// 呈现由 `StatePanel` + `features.css` 承担；这里只补一条加载中的说明文案，
+// 所有文案均面向读者，不出现内部实现细节。
 
 import { h, shallowRef, type Ref, type VNodeChild } from "vue";
 
 import { StatePanel } from "../components/state-panel";
+import { formatUserErrorMessage } from "../../shared/format";
 import {
   isRequestAbortedError,
   isYuejianApiError,
@@ -22,12 +27,12 @@ export type LoadState<T> =
   | { status: "error"; message: string; code: string | null; retryable: boolean }
   | { status: "ready"; data: T };
 
-/** 把任意异常转成可见失败态（契约错误码原样保留，便于页面给出针对性文案）。 */
+/** 把任意异常转成可见失败态（契约错误码保留在 state.code，展示文案经过读者安全映射）。 */
 export function errorState(error: unknown): LoadState<never> {
   if (isYuejianApiError(error)) {
     return {
       status: "error",
-      message: error.message,
+      message: formatUserErrorMessage(error.message, error.code),
       code: error.code,
       retryable: error.retryable,
     };
@@ -96,6 +101,7 @@ export function renderLoadState<T>(state: LoadState<T>, options: RenderOptions<T
       return h(StatePanel, {
         variant: "loading",
         title: "正在加载…",
+        description: "正在获取最新数据，请稍候。",
         rows: options.rows ?? 3,
       });
     case "empty":
@@ -108,7 +114,7 @@ export function renderLoadState<T>(state: LoadState<T>, options: RenderOptions<T
       return h(StatePanel, {
         variant: "error",
         title: "加载失败",
-        description: state.message,
+        description: formatUserErrorMessage(state.message, state.code, "请求失败，请稍后重试"),
         actionLabel: state.retryable ? "重试" : "",
         // F5/O5 修复：StatePanel 的 emit 名是 `action`（Vue 里对应 prop `onAction`）。
         // 这里过去漏了连线：按钮渲染出来但点了没反应。`retryable === false` 时

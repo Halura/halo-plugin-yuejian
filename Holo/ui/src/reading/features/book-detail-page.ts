@@ -45,9 +45,12 @@ import {
   displayBookTitle,
   entryTypeLabel,
   formatLocalDateTime,
+  formatUserErrorMessage,
   readingStateLabel,
 } from "../../shared/format";
 import { NoteEditor } from "./note-editor";
+
+import "./book-detail.css";
 
 export interface ReadingRoute {
   tab: string;
@@ -221,10 +224,21 @@ export function extractEntryFields(entry: Record<string, unknown> | null | undef
 const BOOK_TITLE_FALLBACK = displayBookTitle("");
 
 function kv(label: string, value: string | null | undefined): VNodeChild {
-  return h("p", { class: "yuejian-feature__kv" }, [
-    h("span", { class: "yuejian-feature__k" }, label),
-    h("span", {}, value === null || value === undefined || value === "" ? "—" : value),
+  return h("p", { class: "yuejian-detail__kv" }, [
+    h("span", { class: "yuejian-detail__k" }, label),
+    h(
+      "span",
+      { class: "yuejian-detail__v" },
+      value === null || value === undefined || value === "" ? "—" : value,
+    ),
   ]);
+}
+
+/** 书卡信息芯片：视觉只放值，读屏补一个「标签」前缀（文本顺序：标签 + 值）。 */
+interface DetailChip {
+  label: string;
+  value: string;
+  tone: "is-info" | "is-ok" | "is-muted";
 }
 
 export const BookDetailPage = defineComponent({
@@ -310,7 +324,7 @@ export const BookDetailPage = defineComponent({
         chaptersState.value = {
           status: "error",
           message: isYuejianApiError(err)
-            ? `${err.message}（${err.code}）`
+            ? formatUserErrorMessage(err.message, err.code, "加载章节失败，请重试。")
             : "加载章节失败，请重试。",
         };
       }
@@ -379,7 +393,7 @@ export const BookDetailPage = defineComponent({
           return;
         }
         sideExtraError.value = isYuejianApiError(err)
-          ? `${err.message}（${err.code}）`
+          ? formatUserErrorMessage(err.message, err.code, "载入公开摘录失败，请重试。")
           : "载入公开摘录失败，请重试。";
       } finally {
         sideExtraBusy.value = false;
@@ -424,12 +438,31 @@ export const BookDetailPage = defineComponent({
     }
 
     /**
+     * 同步状态的中文短标签（把 FRESH/STALE 等内部状态码翻成读者能看懂的话，不直出状态码）。
+     */
+    const syncStateLabel = (components: EntryDetailData["components"]): string => {
+      const state = components?.["detail"]?.state;
+      switch (state) {
+        case "FRESH":
+          return "已同步";
+        case "STALE":
+          return "待刷新";
+        case "UNFETCHED":
+          return "尚未同步";
+        case "ERROR":
+          return "同步失败";
+        default:
+          return "";
+      }
+    };
+
+    /**
      * 详情页封面：有合法 URL 且未失败时渲染图片，否则回退到稳定占位。
      * 主人与访客详情共用同一实现（BL-05 要求两侧渲染一致）。
      */
     const renderCover = (coverUrl: string | null | undefined, title: string): VNodeChild =>
       coverUrl && !coverFailed.value
-        ? h("div", { class: "yuejian-feature__detail-cover" }, [
+        ? h("div", { class: "yuejian-detail__cover" }, [
             h("img", {
               src: coverUrl,
               alt: `《${displayBookTitle(title)}》封面`,
@@ -440,21 +473,79 @@ export const BookDetailPage = defineComponent({
               },
             }),
           ])
-        : h("div", { class: "yuejian-feature__detail-cover is-fallback" }, "📖");
+        : h("div", { class: "yuejian-detail__cover is-fallback" }, "📖");
 
     const renderHeader = () =>
-      h("div", { class: "yuejian-feature__detail-header" }, [
-        h(
-          "button",
-          {
-            type: "button",
-            class: "yuejian-feature__button is-primary yuejian-feature__back-button",
-            "aria-label": "返回书架",
-            onClick: handleBackToShelf,
-          },
-          "← 返回书架",
-        ),
+      h("div", { class: "yuejian-detail__header" }, [
+        h("div", { class: "yuejian-detail__header-left" }, [
+          h(
+            "button",
+            {
+              type: "button",
+              class: "yuejian-feature__button is-primary yuejian-detail__back",
+              "aria-label": "返回书架",
+              onClick: handleBackToShelf,
+            },
+            "← 返回书架",
+          ),
+        ]),
       ]);
+
+    const renderChips = (chips: DetailChip[]): VNodeChild =>
+      chips.length === 0
+        ? null
+        : h(
+            "div",
+            { class: "yuejian-detail__chips" },
+            chips.map((chip) =>
+              h("span", { key: chip.label, class: `yuejian-detail__chip ${chip.tone}` }, [
+                h("span", { class: "yuejian-sr-only" }, chip.label),
+                h("span", { class: "yuejian-detail__chip-value" }, chip.value),
+              ]),
+            ),
+          );
+
+    /** 阅读进度条：进度缺失时整行不渲染，避免出现 "null%"。 */
+    const renderProgress = (percent: number | null): VNodeChild => {
+      if (percent === null || Number.isNaN(percent)) {
+        return null;
+      }
+      const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+      return h("div", { class: "yuejian-detail__progress" }, [
+        h("span", { class: "yuejian-detail__k" }, "阅读进度"),
+        h(
+          "span",
+          {
+            class: "yuejian-detail__progress-track",
+            role: "img",
+            "aria-label": `阅读进度 ${clamped}%`,
+          },
+          [h("span", { class: "yuejian-detail__progress-bar", style: { width: `${clamped}%` } })],
+        ),
+        h("strong", { class: "yuejian-detail__progress-value" }, `${clamped}%`),
+      ]);
+    };
+
+    /** 详情加载骨架：形状与真实信息卡一致，避免加载时页面跳动。 */
+    const renderDetailSkeleton = () =>
+      h(
+        "div",
+        {
+          class: "yuejian-detail__skeleton",
+          role: "status",
+          "aria-busy": "true",
+          "aria-label": "正在加载书籍详情",
+        },
+        [
+          h("div", { class: "yuejian-skeleton yuejian-detail__skeleton-cover" }),
+          h("div", { class: "yuejian-detail__skeleton-body" }, [
+            h("span", { class: "yuejian-skeleton yuejian-detail__skeleton-line is-title" }),
+            h("span", { class: "yuejian-skeleton yuejian-detail__skeleton-line is-meta" }),
+            h("span", { class: "yuejian-skeleton yuejian-detail__skeleton-line is-block" }),
+            h("span", { class: "yuejian-skeleton yuejian-detail__skeleton-line is-text" }),
+          ]),
+        ],
+      );
 
     const renderChaptersSection = (entryId: string, enabled: boolean | undefined): VNodeChild => {
       if (!enabled) {
@@ -467,7 +558,7 @@ export const BookDetailPage = defineComponent({
           body = h(
             "p",
             {
-              class: "yuejian-feature__hint yuejian-feature__chapters-status",
+              class: "yuejian-detail__chapters-status",
               role: "status",
               "aria-live": "polite",
             },
@@ -477,10 +568,7 @@ export const BookDetailPage = defineComponent({
         case "empty":
           body = h(
             "p",
-            {
-              class: "yuejian-feature__hint yuejian-feature__chapters-empty",
-              role: "status",
-            },
+            { class: "yuejian-detail__chapters-empty", role: "status" },
             "该书暂无可展示章节",
           );
           break;
@@ -488,7 +576,7 @@ export const BookDetailPage = defineComponent({
           body = h(
             "div",
             {
-              class: "yuejian-feature__notice is-error yuejian-feature__chapters-error",
+              class: "yuejian-notice is-error yuejian-detail__chapters-error",
               role: "alert",
             },
             [
@@ -498,7 +586,7 @@ export const BookDetailPage = defineComponent({
                   "button",
                   {
                     type: "button",
-                    class: "yuejian-feature__button yuejian-feature__chapters-retry",
+                    class: "yuejian-feature__button yuejian-detail__chapters-retry",
                     onClick: () => void loadChapters(entryId),
                   },
                   "重试",
@@ -508,31 +596,39 @@ export const BookDetailPage = defineComponent({
           );
           break;
         case "ready":
-          body = h(
-            "ol",
-            { class: "yuejian-feature__chapters-list" },
-            state.chapters.map((chapter, index) => {
-              const rawTitle = typeof chapter.title === "string" ? chapter.title.trim() : "";
-              const title = rawTitle.length > 0 ? rawTitle : "未命名章节";
-              const level =
-                typeof chapter.level === "number" && chapter.level > 1
-                  ? Math.min(chapter.level, 4)
-                  : 1;
-              return h(
-                "li",
-                {
-                  key: chapter.chapterUid ?? chapter.chapterIdx ?? index,
-                  class: [
-                    "yuejian-feature__chapter-item",
-                    level > 1 ? `is-level-${level}` : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" "),
-                },
-                title,
-              );
-            }),
-          );
+          // UX-01：进入即自动载入，全量渲染 <ol>，不截断、不分页、不做多列。
+          body = h("div", { class: "yuejian-detail__chapters-wrap" }, [
+            h(
+              "ol",
+              {
+                class: "yuejian-detail__chapters-list",
+                "aria-label": `章节目录，共 ${state.chapters.length} 节`,
+              },
+              state.chapters.map((chapter, index) => {
+                const rawTitle = typeof chapter.title === "string" ? chapter.title.trim() : "";
+                const chapterTitle = rawTitle.length > 0 ? rawTitle : "未命名章节";
+                const level =
+                  typeof chapter.level === "number" && chapter.level > 1
+                    ? Math.min(chapter.level, 4)
+                    : 1;
+                return h(
+                  "li",
+                  {
+                    key: chapter.chapterUid ?? chapter.chapterIdx ?? index,
+                    class: [
+                      "yuejian-detail__chapter-item",
+                      level > 1 ? `is-level-${level}` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" "),
+                    // 序号徽标由 CSS 的 ::before content: attr(...) 渲染，DOM 不额外塞文本。
+                    "data-chapter-index": String(index + 1).padStart(2, "0"),
+                  },
+                  chapterTitle,
+                );
+              }),
+            ),
+          ]);
           break;
         default:
           body = null;
@@ -542,8 +638,12 @@ export const BookDetailPage = defineComponent({
         return null;
       }
 
-      return h("section", { class: "yuejian-feature__chapters", "aria-label": "章节目录" }, [
-        h("h2", { class: "yuejian-feature__section-title" }, "章节目录"),
+      const sectionTitle =
+        state.status === "ready" ? `章节目录（共 ${state.chapters.length} 节）` : "章节目录";
+      return h("section", { class: "yuejian-detail__chapters", "aria-label": "章节目录" }, [
+        h("div", { class: "yuejian-detail__section-head" }, [
+          h("h2", { class: "yuejian-detail__section-title" }, sectionTitle),
+        ]),
         body,
       ]);
     };
@@ -553,31 +653,23 @@ export const BookDetailPage = defineComponent({
 
       // 1. 参数错误或冲突：明确提示，不发任何接口请求（F04 验收 5）
       if (currentRoute.error) {
-        return h("div", { class: "yuejian-feature yuejian-feature__detail" }, [
+        return h("div", { class: "yuejian-detail" }, [
           renderHeader(),
-          h(
-            "div",
-            { class: "yuejian-feature__notice is-error", role: "alert" },
-            [
-              h("p", { class: "yuejian-feature__notice-title" }, "参数错误"),
-              h("p", {}, currentRoute.error),
-            ],
-          ),
+          h("div", { class: "yuejian-notice is-error", role: "alert" }, [
+            h("p", { class: "yuejian-detail__notice-title" }, "参数错误"),
+            h("p", {}, currentRoute.error),
+          ]),
         ]);
       }
 
       // 2. 访客试图访问主人私密条目（entry）：直接拒绝，不调 O 组接口（F04 验收 4 & 5）
       if (currentRoute.entry && !props.owner) {
-        return h("div", { class: "yuejian-feature yuejian-feature__detail" }, [
+        return h("div", { class: "yuejian-detail" }, [
           renderHeader(),
-          h(
-            "div",
-            { class: "yuejian-feature__notice is-error", role: "alert" },
-            [
-              h("p", { class: "yuejian-feature__notice-title" }, "无权访问"),
-              h("p", {}, "未登录或当前为访客会话，私人书籍详情仅主人可见。"),
-            ],
-          ),
+          h("div", { class: "yuejian-notice is-error", role: "alert" }, [
+            h("p", { class: "yuejian-detail__notice-title" }, "无权访问"),
+            h("p", {}, "未登录或当前为访客会话，私人书籍详情仅主人可见。"),
+          ]),
         ]);
       }
 
@@ -585,106 +677,133 @@ export const BookDetailPage = defineComponent({
       if (currentRoute.entry && props.owner) {
         const entryId = currentRoute.entry;
         const owner = props.owner;
+        const detailState = entryLoader.state.value;
 
-        return h("div", { class: "yuejian-feature yuejian-feature__detail" }, [
+        return h("div", { class: "yuejian-detail" }, [
           renderHeader(),
-          renderLoadState(entryLoader.state.value, {
-            empty: "条目不存在",
-            onRetry: () => void loadOwnerDetail(entryId),
-            render: (data) => {
-              const info = extractEntryFields(data.entry);
+          detailState.status === "loading"
+            ? renderDetailSkeleton()
+            : renderLoadState(detailState, {
+                empty: "条目不存在",
+                onRetry: () => void loadOwnerDetail(entryId),
+                render: (data) => {
+                  const info = extractEntryFields(data.entry);
+                  const chips: DetailChip[] = [];
+                  const typeLabel = entryTypeLabel(info.sourceType);
+                  if (typeLabel) {
+                    chips.push({ label: "类型", value: typeLabel, tone: "is-info" });
+                  }
+                  const readingLabel = readingStateLabel(info.readingState);
+                  if (readingLabel) {
+                    chips.push({ label: "阅读状态", value: readingLabel, tone: "is-ok" });
+                  }
+                  const syncLabel = syncStateLabel(data.components);
+                  if (syncLabel) {
+                    chips.push({ label: "同步状态", value: syncLabel, tone: "is-muted" });
+                  }
 
-              return h("div", { class: "yuejian-feature__detail-content" }, [
-                h("div", { class: "yuejian-feature__detail-card" }, [
-                  renderCover(info.coverUrl, info.title),
-                  h("div", { class: "yuejian-feature__detail-info" }, [
-                    h("h1", { class: "yuejian-feature__detail-title" }, displayBookTitle(info.title)),
-                    kv("作者", info.author),
-                    kv("出版社", info.publisher),
-                    kv("分类", info.category),
-                    kv("类型", entryTypeLabel(info.sourceType) || "—"),
-                    kv(
-                      "阅读进度",
-                      info.progressPercent !== null ? `${info.progressPercent}%` : "未读/无进度",
-                    ),
-                    kv("阅读状态", readingStateLabel(info.readingState) || "—"),
-                    kv("简介", info.intro),
-                  ]),
-                ]),
-                renderChaptersSection(entryId, data.capabilities.chapters),
-                // 复用 NoteEditor，key 与 entryId 强绑定，切书取消旧请求
-                h(NoteEditor, {
-                  key: entryId,
-                  entryId: entryId,
-                  owner: owner,
-                  bookTitle: info.title,
-                  onDirtyChange: (dirty: boolean) => {
-                    isDirty.value = dirty;
-                  },
-                }),
-              ]);
-            },
-          }),
+                  return h("div", { class: "yuejian-detail__content" }, [
+                    h("div", { class: "yuejian-detail__card" }, [
+                      renderCover(info.coverUrl, info.title),
+                      h("div", { class: "yuejian-detail__info" }, [
+                        h("div", { class: "yuejian-detail__title-row" }, [
+                          h(
+                            "h1",
+                            { class: "yuejian-detail__title" },
+                            displayBookTitle(info.title),
+                          ),
+                          renderChips(chips),
+                        ]),
+                        h("div", { class: "yuejian-detail__kv-grid" }, [
+                          kv("作者", info.author),
+                          kv("出版社", info.publisher),
+                          kv("分类", info.category),
+                        ]),
+                        renderProgress(info.progressPercent),
+                        h("p", { class: "yuejian-detail__intro" }, info.intro),
+                      ]),
+                    ]),
+                    renderChaptersSection(entryId, data.capabilities.chapters),
+                    // 复用 NoteEditor（纯只读），key 与 entryId 强绑定，切书取消旧请求
+                    h(NoteEditor, {
+                      key: entryId,
+                      entryId,
+                      owner,
+                      bookTitle: info.title,
+                      onDirtyChange: (dirty: boolean) => {
+                        isDirty.value = dirty;
+                      },
+                    }),
+                  ]);
+                },
+              }),
         ]);
       }
 
       // 4. 访客公开书籍详情（publication）——只调 P 组，绝不挂载 NoteEditor
       if (currentRoute.publication) {
         const publicationId = currentRoute.publication;
+        const publicState = publicLoader.state.value;
 
-        return h("div", { class: "yuejian-feature yuejian-feature__detail" }, [
+        return h("div", { class: "yuejian-detail" }, [
           renderHeader(),
-          renderLoadState(publicLoader.state.value, {
-            empty: "书目不存在或已撤回",
-            onRetry: () => void loadPublicDetail(publicationId),
-            render: (data) =>
-              h("div", { class: "yuejian-feature__detail-content" }, [
-                h("div", { class: "yuejian-feature__detail-card" }, [
-                  renderCover(data.coverUrl, data.title),
-                  h("div", { class: "yuejian-feature__detail-info" }, [
-                    h("h1", { class: "yuejian-feature__detail-title" }, displayBookTitle(data.title)),
-                    kv("作者", data.author),
-                    kv("分类", data.category),
-                    kv("出版方", data.publisher),
-                    kv(
-                      "阅读进度",
-                      typeof data.progressPercent === "number"
-                        ? `${data.progressPercent}%`
-                        : "—",
-                    ),
-                    kv("发布时间", formatLocalDateTime(data.publishedAt)),
-                    kv("简介", data.intro),
-                    h("div", { class: "yuejian-feature__actions" }, [
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          class: "yuejian-feature__button",
-                          disabled: sideExtraBusy.value,
-                          onClick: () => void loadPublicAnnotations(publicationId),
-                        },
-                        "载入公开摘录",
-                      ),
+          publicState.status === "loading"
+            ? renderDetailSkeleton()
+            : renderLoadState(publicState, {
+                empty: "书目不存在或已撤回",
+                onRetry: () => void loadPublicDetail(publicationId),
+                render: (data) =>
+                  h("div", { class: "yuejian-detail__content" }, [
+                    h("div", { class: "yuejian-detail__card" }, [
+                      renderCover(data.coverUrl, data.title),
+                      h("div", { class: "yuejian-detail__info" }, [
+                        h("div", { class: "yuejian-detail__title-row" }, [
+                          h("h1", { class: "yuejian-detail__title" }, displayBookTitle(data.title)),
+                          renderChips([
+                            { label: "公开状态", value: "主人已公开书目", tone: "is-ok" },
+                          ]),
+                        ]),
+                        h("div", { class: "yuejian-detail__kv-grid" }, [
+                          kv("作者", data.author),
+                          kv("出版方", data.publisher),
+                          kv("分类", data.category),
+                          kv("发布时间", formatLocalDateTime(data.publishedAt)),
+                        ]),
+                        renderProgress(
+                          typeof data.progressPercent === "number" ? data.progressPercent : null,
+                        ),
+                        h("p", { class: "yuejian-detail__intro" }, data.intro ?? ""),
+                        h("div", { class: "yuejian-feature__actions" }, [
+                          h(
+                            "button",
+                            {
+                              type: "button",
+                              class: "yuejian-feature__button",
+                              disabled: sideExtraBusy.value,
+                              onClick: () => void loadPublicAnnotations(publicationId),
+                            },
+                            "载入公开摘录",
+                          ),
+                        ]),
+                        sideExtraError.value
+                          ? h(
+                              "div",
+                              { class: "yuejian-notice is-error", role: "alert" },
+                              sideExtraError.value,
+                            )
+                          : null,
+                        sideExtra.value
+                          ? h("p", { class: "yuejian-feature__hint" }, sideExtra.value)
+                          : null,
+                      ]),
                     ]),
-                    sideExtraError.value
-                      ? h(
-                          "div",
-                          { class: "yuejian-feature__notice is-error", role: "alert" },
-                          sideExtraError.value,
-                        )
-                      : null,
-                    sideExtra.value
-                      ? h("p", { class: "yuejian-feature__hint" }, sideExtra.value)
-                      : null,
                   ]),
-                ]),
-              ]),
-          }),
+              }),
         ]);
       }
 
       // 默认空回落
-      return h("div", { class: "yuejian-feature yuejian-feature__detail" }, [
+      return h("div", { class: "yuejian-detail" }, [
         renderHeader(),
         h("p", { class: "yuejian-feature__hint" }, "未指定要查看的书籍。"),
       ]);

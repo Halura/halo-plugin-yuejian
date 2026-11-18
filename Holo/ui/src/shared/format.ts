@@ -176,15 +176,28 @@ export function formatBucketLabel(key: unknown, mode?: unknown): string {
     const year = date.getFullYear();
     const month = date.getMonth() + 1;
     const day = date.getDate();
+    if (normalizedMode === "overall") {
+      return `${year}年`;
+    }
     return normalizedMode === "annually" ? `${year}年${month}月` : `${month}月${day}日`;
   }
   const dayMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
   if (dayMatch) {
+    if (normalizedMode === "overall") {
+      return `${Number(dayMatch[1])}年`;
+    }
     return `${Number(dayMatch[2])}月${Number(dayMatch[3])}日`;
   }
   const monthMatch = /^(\d{4})-(\d{2})$/.exec(text);
   if (monthMatch) {
+    if (normalizedMode === "overall") {
+      return `${Number(monthMatch[1])}年`;
+    }
     return `${Number(monthMatch[1])}年${Number(monthMatch[2])}月`;
+  }
+  const yearMatch = /^(\d{4})$/.exec(text);
+  if (yearMatch && normalizedMode === "overall") {
+    return `${Number(yearMatch[1])}年`;
   }
   return text;
 }
@@ -258,4 +271,31 @@ export function formatLocalDateTime(
     }).format(date);
     return `${fallback}（${timeZone ?? "本地时区"}）`;
   }
+}
+
+export const UPSTREAM_UNAVAILABLE_MESSAGE = "微信读书服务暂时不可用，请稍后重试。";
+
+const UPSTREAM_SKILL_UPGRADE_RE =
+  /SKILL_UPGRADE_REQUIRED|微信读书\s*Skill\s*有新版本|upgrade_url|upgrade_info|SKILL\.md|请升级\s*skill/i;
+const TRAILING_ERROR_CODE_RE = /\s*[（(][A-Z][A-Z0-9_]{2,}[）)]\s*$/;
+
+/**
+ * 面向读者的错误文案映射（R2-04）：
+ * - 隐藏上游 Skill 升级/内部提示（SKILL_UPGRADE_REQUIRED、upgrade_url、SKILL.md 等），统一提示服务暂不可用；
+ * - 剥离末尾 `（ERROR_CODE）` / `(ERROR_CODE)` 原始错误码后缀，不把内部枚举直出给前台读者。
+ */
+export function formatUserErrorMessage(
+  message: unknown,
+  code?: unknown,
+  fallback = "请求失败，请稍后重试",
+): string {
+  const normalizedCode = typeof code === "string" ? code.trim().toUpperCase() : "";
+  const rawMessage = typeof message === "string" ? message.trim() : "";
+
+  if (normalizedCode === "SKILL_UPGRADE_REQUIRED" || UPSTREAM_SKILL_UPGRADE_RE.test(rawMessage)) {
+    return UPSTREAM_UNAVAILABLE_MESSAGE;
+  }
+
+  const sanitized = rawMessage.replace(TRAILING_ERROR_CODE_RE, "").trim();
+  return sanitized || fallback;
 }

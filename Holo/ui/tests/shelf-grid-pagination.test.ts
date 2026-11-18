@@ -1,5 +1,6 @@
 /**
- * F03 验证：书架网格与分页算法、ReadingShell 空轨修复与数据一致性测试。
+ * F03 验证：书架网格与分页算法、ReadingShell 空轨修复与数据一致性测试，
+ * 以及 UI-R2（t3）指标卡、阅读状态筛选、DEC-018 发布白名单与样式边界验证。
  *
  * 【测试范围】
  * 1. ReadingShell aside 插槽与修饰类（空轨防御）：
@@ -25,10 +26,19 @@
  *    - clientWidth <= 0 时不把默认 2 列当最终测量、不发首请求，待 ResizeObserver 拿到真实宽度后再发；
  *    - 固定加载 key（shelf / public-books）下，6 本慢响应晚于 18 本返回不覆盖 18 本结果；
  *    - 150ms 防抖、尺寸变化回到第 1 页、翻页、主人调 listShelf / 访客只调 listPublicBooks。
+ * 6. UI-R2（t3）书架改造验收：
+ *    - shelf.css 作用域严格限定在 .yuejian-root 且仅使用 .yuejian-shelf__* 前缀，无 #2563eb，无令牌重定义；
+ *    - 01-shelf.html 静态稿主色同步为 #50e3c2 / #2c5e4f；
+ *    - 顶部 4 张指标卡位置固定、主人统计聚合与缺省降级；
+ *    - 筛选（全部 / 已读完 / 阅读中 / 已公开）与 DEC-018 发布确认/撤回流程；
+ *    - 访客严格隔离（零 O 组调用）、无工程黑话与原始内部 ID 泄露、时间本地化格式化。
  */
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { createRenderer, h, nextTick, type VNode } from "vue";
+import { createRenderer, h, nextTick, reactive, type VNode } from "vue";
 import { ReadingShell, SHELL_CLASS } from "../src/reading/layout/reading-shell";
 import {
   computeGridColumns,
@@ -41,15 +51,25 @@ import {
   ShelfPage,
 } from "../src/reading/features/shelf-page";
 import * as api from "../src/shared/api";
-import type { PublicBook, ShelfItem, ShelfPage as ApiShelfPage } from "../src/shared/contract";
+import type {
+  NotebookItem,
+  PublicBook,
+  PublicationOwnerItem,
+  PublicationPreview,
+  ShelfItem,
+  ShelfPage as ApiShelfPage,
+} from "../src/shared/contract";
 import {
   BOOK_TITLE_PLACEHOLDER,
   ENTRY_TYPE_LABELS,
   READING_STATE_LABELS,
+  UPSTREAM_UNAVAILABLE_MESSAGE,
   displayBookTitle,
   entryTypeLabel,
+  formatLocalDateTime,
   readingStateLabel,
 } from "../src/shared/format";
+import { YuejianApiError } from "../src/shared/http";
 import { BookCard } from "../src/reading/components/book-card";
 
 function makeBook(id: string, index: number, title = `测试书籍 ${index}`): ShelfItem {
@@ -153,6 +173,7 @@ function mountShelfPage(options: {
   width: number;
   emitInitialResizeEntry?: boolean;
 }) {
+  const ownerState = reactive<{ owner: api.OwnerContext | null }>({ owner: options.owner });
   const widthState = { value: options.width };
   const observers: {
     callback: ResizeObserverCallback;
@@ -281,7 +302,11 @@ function mountShelfPage(options: {
   });
 
   const container = createElementNode("div");
-  const app = renderer.createApp(ShelfPage, { owner: options.owner });
+  const app = renderer.createApp({
+    setup() {
+      return () => h(ShelfPage, { owner: ownerState.owner });
+    },
+  });
   app.mount(container);
 
   const triggerResize = (nextWidth: number) => {
@@ -295,6 +320,10 @@ function mountShelfPage(options: {
     }
   };
 
+  const setOwner = (nextOwner: api.OwnerContext | null) => {
+    ownerState.owner = nextOwner;
+  };
+
   const unmount = () => {
     app.unmount();
     if (prevResizeObserver === undefined) {
@@ -304,7 +333,7 @@ function mountShelfPage(options: {
     }
   };
 
-  return { container, triggerResize, unmount };
+  return { container, triggerResize, setOwner, unmount };
 }
 
 describe("Criterion 1: ReadingShell aside 轨与修饰类测试", () => {
@@ -997,6 +1026,12 @@ describe("BL-04 书架展示层：状态中文化、空值回退与空书名占�
     vi.spyOn(api, "listShelf").mockResolvedValue({
       data: { items, page: 1, size: 18, total: items.length, lastSuccessfulShelfAt: null },
     } as never);
+    vi.spyOn(api, "listNotebooks").mockResolvedValue({
+      data: { items: [], page: 1, size: 100, total: 0 },
+    } as never);
+    vi.spyOn(api, "listOwnerPublications").mockResolvedValue({
+      data: { items: [], page: 1, size: 100, total: 0 },
+    } as never);
 
     const mounted = mountShelfPage({
       owner: { csrfToken: "test-token" },
@@ -1030,5 +1065,742 @@ describe("BL-04 书架展示层：状态中文化、空值回退与空书名占�
     for (const id of ["e-book-1", "e-book-2", "e-book-3", "e-book-4"]) {
       expect(titles).not.toContain(id);
     }
+  });
+});
+
+describe("UI-R2 (t3) 书架页面：样式边界 / 指标卡 / 筛选 / 发布白名单与红线", () => {
+  const OWNER: api.OwnerContext = { csrfToken: "t3-csrf-token" };
+  let cleanups: (() => void)[] = [];
+
+  function makePubRecord(
+    publicationId: string,
+    sourceRef: string,
+    status: PublicationOwnerItem["status"] = "PUBLISHED",
+    revision = "1",
+  ): PublicationOwnerItem {
+    return {
+      publicationId,
+      kind: "BOOK",
+      sourceRef,
+      status,
+      revision,
+      publishedAt: "2026-11-12T08:00:00Z",
+      suspendReason: null,
+    };
+  }
+
+  function makeNotebook(bookId: string, highlightCount: number, thoughtCount: number): NotebookItem {
+    return {
+      bookId,
+      title: `笔记本 ${bookId}`,
+      author: "作者",
+      coverUrl: null,
+      highlightCount,
+      thoughtCount,
+      noteUpdatedAt: "2026-11-12T08:00:00Z",
+      lastSyncedAt: "2026-11-12T08:00:00Z",
+    };
+  }
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    cleanups = [];
+  });
+
+  afterEach(() => {
+    cleanups.forEach((fn) => fn());
+    cleanups = [];
+    delete (globalThis as { window?: unknown }).window;
+  });
+
+  it("样式契约：shelf.css 严格限定 .yuejian-root + .yuejian-shelf__*，消费 --yuejian-*，无 #2563eb", () => {
+    const cssPath = resolve(process.cwd(), "src/reading/features/shelf.css");
+    const css = readFileSync(cssPath, "utf8");
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+    expect(stripped).not.toContain("#2563eb");
+    expect(stripped).not.toContain("#1d4ed8");
+    expect(stripped).toContain("var(--yuejian-");
+    expect(stripped).toContain("@keyframes yuejian-shelf-card-in");
+    expect(stripped).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(stripped).toContain("transform: translateY(-3px)");
+    expect(stripped).toContain("transform: scale(1.03)");
+
+    const withoutAtBlocks = stripped
+      .replace(/@keyframes\s+[^{]+\{(?:[^{}]*\{[^{}]*\})*[^}]*\}/g, "")
+      .replace(/@media[^{]+\{/g, "");
+    const selectorMatches = Array.from(withoutAtBlocks.matchAll(/(?:^|\}+)\s*([^{}]+)\{/g)).map(
+      (m) => m[1].trim(),
+    );
+    expect(selectorMatches.length).toBeGreaterThan(0);
+
+    for (const group of selectorMatches) {
+      for (const sel of group.split(",")) {
+        const trimmed = sel.trim();
+        if (!trimmed) continue;
+        expect(trimmed.startsWith(".yuejian-root ")).toBe(true);
+        const classTokens = trimmed.slice(".yuejian-root ".length).match(/\.[A-Za-z0-9_-]+/g) ?? [];
+        for (const cls of classTokens) {
+          if (cls.startsWith(".is-")) continue;
+          expect(cls.startsWith(".yuejian-shelf__")).toBe(true);
+        }
+      }
+    }
+
+    // 不允许在 .yuejian-root 上重定义全局令牌
+    expect(stripped).not.toMatch(/\.yuejian-root\s*\{[^}]*--yuejian-/);
+  });
+
+  it("静态设计稿 01-shelf.html 样式令牌已同步为 #50e3c2 / #2c5e4f，无旧蓝色", () => {
+    const htmlPath = resolve(process.cwd(), "../docs/design/ui-refresh/01-shelf.html");
+    const html = readFileSync(htmlPath, "utf8");
+    const styleMatch = html.match(/<style>([\s\S]*?)<\/style>/);
+    expect(styleMatch).not.toBeNull();
+    const styleBlock = styleMatch![1].replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(styleBlock).toContain("#50e3c2");
+    expect(styleBlock).toContain("#2c5e4f");
+    expect(styleBlock).not.toContain("#2563eb");
+    expect(styleBlock).not.toContain("#1d4ed8");
+  });
+
+  it("顶部 4 张指标卡位置固定且独立于加载状态，主人模式准确展示 书籍/划线/想法/公开 统计", async () => {
+    const deferredShelf = createDeferred<{ data: ApiShelfPage }>();
+    vi.spyOn(api, "listShelf").mockReturnValue(deferredShelf.promise as never);
+    vi.spyOn(api, "listNotebooks")
+      .mockResolvedValueOnce({
+        data: {
+          items: [makeNotebook("b1", 12, 3), makeNotebook("b2", 8, 2)],
+          page: 1,
+          size: 100,
+          total: 3,
+        },
+      } as never)
+      .mockResolvedValueOnce({
+        data: {
+          items: [makeNotebook("b3", 5, 4)],
+          page: 2,
+          size: 100,
+          total: 3,
+        },
+      } as never);
+    vi.spyOn(api, "listOwnerPublications").mockResolvedValue({
+      data: {
+        items: [
+          makePubRecord("pub-1", "e-1", "PUBLISHED", "1"),
+          makePubRecord("pub-2", "e-2", "WITHDRAWN", "2"),
+          makePubRecord("pub-3", "e-3", "PUBLISHED", "1"),
+        ],
+        page: 1,
+        size: 100,
+        total: 3,
+      },
+    } as never);
+
+    const mounted = mountShelfPage({ owner: OWNER, width: 1200 });
+    cleanups.push(mounted.unmount);
+
+    // 加载中时，4 张指标卡仍固定位于功能区首位
+    const featureNode = findNodes(mounted.container, (n) => hasClass(n, "yuejian-feature"))[0];
+    expect(featureNode).toBeDefined();
+    expect(hasClass(featureNode.children[0], "yuejian-shelf__metrics")).toBe(true);
+    expect(hasClass(featureNode.children[1], "yuejian-shelf__toolbar")).toBe(true);
+
+    const metricCards = findNodes(mounted.container, (n) =>
+      hasClass(n, "yuejian-shelf__metric-card"),
+    );
+    expect(metricCards).toHaveLength(4);
+    expect(metricCards.map(nodeText).join(" | ")).toContain("书籍");
+    expect(metricCards.map(nodeText).join(" | ")).toContain("划线");
+    expect(metricCards.map(nodeText).join(" | ")).toContain("想法");
+    expect(metricCards.map(nodeText).join(" | ")).toContain("公开");
+
+    deferredShelf.resolve({
+      data: {
+        items: [makeBook("e-1", 1, "置顶好书")],
+        page: 1,
+        size: 21,
+        total: 1,
+        lastCompleteShelfCounts: { total: 42 },
+        lastSuccessfulShelfAt: "2026-11-15T09:30:00Z",
+      },
+    });
+    await flushAsync();
+
+    const metricValues = findNodes(mounted.container, (n) =>
+      hasClass(n, "yuejian-shelf__metric-value"),
+    ).map(nodeText);
+    // 书籍 = 42（来自 lastCompleteShelfCounts），划线 = 12+8+5=25，想法 = 3+2+4=9，公开 = 2（WITHDRAWN 不计）
+    expect(metricValues).toEqual(["42", "25", "9", "2"]);
+  });
+
+  it("阅读状态筛选（全部 / 已读完 / 阅读中 / 已公开）在主人与访客下按契约查询并切换", async () => {
+    const listShelfSpy = vi
+      .spyOn(api, "listShelf")
+      // 1. 首屏全部
+      .mockResolvedValueOnce({
+        data: {
+          items: [makeBook("e-1", 1, "未筛选书")],
+          page: 1,
+          size: 18,
+          total: 3,
+          lastSuccessfulShelfAt: null,
+        },
+      } as never)
+      // 2. 点击「已读完」
+      .mockResolvedValueOnce({
+        data: {
+          items: [{ ...makeBook("e-2", 2, "已读完之书"), readingState: "FINISHED" }],
+          page: 1,
+          size: 18,
+          total: 1,
+          lastSuccessfulShelfAt: null,
+        },
+      } as never)
+      // 3. 点击「已公开」批量拉取书架
+      .mockResolvedValueOnce({
+        data: {
+          items: [
+            makeBook("e-1", 1, "未公开书"),
+            makeBook("e-2", 2, "已公开书"),
+          ],
+          page: 1,
+          size: 100,
+          total: 2,
+          lastSuccessfulShelfAt: null,
+        },
+      } as never);
+
+    vi.spyOn(api, "listNotebooks").mockResolvedValue({
+      data: { items: [], page: 1, size: 100, total: 0 },
+    } as never);
+    vi.spyOn(api, "listOwnerPublications").mockResolvedValue({
+      data: {
+        items: [makePubRecord("pub-2", "e-2", "PUBLISHED", "1")],
+        page: 1,
+        size: 100,
+        total: 1,
+      },
+    } as never);
+
+    const mounted = mountShelfPage({ owner: OWNER, width: 1080 });
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    const filterButtons = findNodes(mounted.container, (n) =>
+      hasClass(n, "yuejian-shelf__filter-pill"),
+    );
+    expect(filterButtons.map(nodeText)).toEqual(["全部", "已读完", "阅读中", "已公开"]);
+
+    // 切换到「已读完」
+    const finishedBtn = filterButtons.find((b) => nodeText(b) === "已读完")!;
+    (finishedBtn.props.onClick as () => void)();
+    await flushAsync();
+
+    expect(listShelfSpy.mock.calls[1][0]).toEqual({
+      page: 1,
+      size: 18,
+      status: "FINISHED",
+      sort: "title",
+    });
+    expect(nodeText(mounted.container)).toContain("已读完之书");
+
+    // 切换到「已公开」
+    const publishedBtn = filterButtons.find((b) => nodeText(b) === "已公开")!;
+    (publishedBtn.props.onClick as () => void)();
+    await flushAsync();
+
+    expect(nodeText(mounted.container)).toContain("已公开书");
+    expect(nodeText(mounted.container)).not.toContain("未公开书");
+
+    // 切换为访客：不展示「已公开」筛选，只调 listPublicBooks
+    const listPublicBooksSpy = vi.spyOn(api, "listPublicBooks").mockResolvedValue({
+      data: {
+        items: [makePublicBook("pub-2", 2, "访客可见书")],
+        page: 1,
+        size: 18,
+        total: 1,
+      },
+    } as never);
+    mounted.setOwner(null);
+    await flushAsync();
+
+    const visitorPills = findNodes(mounted.container, (n) =>
+      hasClass(n, "yuejian-shelf__filter-pill"),
+    );
+    expect(visitorPills.map(nodeText)).toEqual(["全部", "已读完", "阅读中"]);
+
+    const visitorFinishedBtn = visitorPills.find((b) => nodeText(b) === "已读完")!;
+    (visitorFinishedBtn.props.onClick as () => void)();
+    await flushAsync();
+
+    expect(listPublicBooksSpy.mock.calls.at(-1)?.[0]).toEqual({
+      page: 1,
+      size: 18,
+      status: "FINISHED",
+    });
+  });
+
+  it("DEC-018 发布白名单与撤回闭环：先预览、可切换进度、取消零写、确认提交、撤回带 If-Match", async () => {
+    vi.spyOn(api, "listShelf").mockResolvedValue({
+      data: {
+        items: [
+          makeBook("e-new", 1, "未发布书籍"),
+          makeBook("e-pub", 2, "已公开书籍"),
+          { ...makeBook("e-album", 3, "有声专辑"), type: "ALBUM" },
+        ],
+        page: 1,
+        size: 18,
+        total: 3,
+        lastSuccessfulShelfAt: null,
+      },
+    } as never);
+    vi.spyOn(api, "listNotebooks").mockResolvedValue({
+      data: { items: [], page: 1, size: 100, total: 0 },
+    } as never);
+    const listPubsSpy = vi
+      .spyOn(api, "listOwnerPublications")
+      .mockResolvedValueOnce({
+        data: {
+          items: [makePubRecord("pub-existing", "e-pub", "PUBLISHED", "5")],
+          page: 1,
+          size: 100,
+          total: 1,
+        },
+      } as never)
+      .mockResolvedValue({
+        data: {
+          items: [
+            makePubRecord("pub-existing", "e-pub", "PUBLISHED", "5"),
+            makePubRecord("pub-new", "e-new", "PUBLISHED", "1"),
+          ],
+          page: 1,
+          size: 100,
+          total: 2,
+        },
+      } as never);
+
+    const previewWithProgress: PublicationPreview = {
+      sourceHash: "sha256:with-progress",
+      warning: "公开副本可能已被访客下载，撤回无法追回。",
+      snapshot: {
+        title: "未发布书籍",
+        author: "作者 1",
+        readingState: "READING",
+        progressPercent: 7,
+      },
+    };
+    const previewWithoutProgress: PublicationPreview = {
+      sourceHash: "sha256:no-progress",
+      warning: "公开副本可能已被访客下载，撤回无法追回。",
+      snapshot: {
+        title: "未发布书籍",
+        author: "作者 1",
+      },
+    };
+
+    const previewSpy = vi
+      .spyOn(api, "previewPublication")
+      .mockResolvedValueOnce({ data: previewWithProgress } as never)
+      .mockResolvedValueOnce({ data: previewWithoutProgress } as never);
+
+    const createPubSpy = vi.spyOn(api, "createPublication").mockResolvedValue({
+      data: {
+        publicationId: "pub-new",
+        kind: "BOOK",
+        sourceRef: "e-new",
+        status: "PUBLISHED",
+        revision: "1",
+        publishedAt: "2026-11-15T10:00:00Z",
+        sourceHash: "sha256:no-progress",
+      },
+    } as never);
+    const updatePubSpy = vi.spyOn(api, "updatePublication");
+    const withdrawSpy = vi.spyOn(api, "withdrawPublication").mockResolvedValue({} as never);
+
+    const mounted = mountShelfPage({ owner: OWNER, width: 1080 });
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    // 电子书卡片展示「私密」/「已公开」与相应按钮；有声书不显示「发布公开…」
+    const publishButtons = findNodes(
+      mounted.container,
+      (n) => n.tag === "button" && nodeText(n) === "发布公开…",
+    );
+    expect(publishButtons).toHaveLength(1);
+
+    // 1) 点「发布公开…」只调 previewPublication，不写库
+    (publishButtons[0].props.onClick as () => void)();
+    await flushAsync();
+
+    expect(previewSpy).toHaveBeenCalledTimes(1);
+    expect(previewSpy.mock.calls[0][0]).toEqual({
+      kind: "BOOK",
+      sourceRef: "e-new",
+      options: { includeProgress: true },
+    });
+    expect(createPubSpy).not.toHaveBeenCalled();
+
+    const dialog = findNodes(mounted.container, (n) => n.props.role === "dialog")[0];
+    expect(dialog).toBeDefined();
+    expect(nodeText(dialog)).toContain("阅读进度（%）");
+    expect(nodeText(dialog)).toContain("公开副本可能已被访客下载");
+
+    // 2) 取消勾选 includeProgress -> 重新预览并隐藏进度字段
+    const checkbox = findNodes(
+      dialog,
+      (n) => n.tag === "input" && n.props.type === "checkbox",
+    )[0];
+    expect(checkbox).toBeDefined();
+    (checkbox.props.onChange as (e: unknown) => void)({ target: { checked: false } });
+    await flushAsync();
+
+    expect(previewSpy).toHaveBeenCalledTimes(2);
+    expect(previewSpy.mock.calls[1][0]).toEqual({
+      kind: "BOOK",
+      sourceRef: "e-new",
+      options: { includeProgress: false },
+    });
+    const updatedDialog = findNodes(mounted.container, (n) => n.props.role === "dialog")[0];
+    expect(nodeText(updatedDialog)).not.toContain("阅读进度（%）");
+
+    // 3) 点「取消」关闭弹窗，零写请求
+    const cancelBtn = findNodes(
+      updatedDialog,
+      (n) => n.tag === "button" && nodeText(n) === "取消",
+    )[0];
+    (cancelBtn.props.onClick as () => void)();
+    await flushAsync();
+    expect(findNodes(mounted.container, (n) => n.props.role === "dialog")).toHaveLength(0);
+    expect(createPubSpy).not.toHaveBeenCalled();
+    expect(updatePubSpy).not.toHaveBeenCalled();
+
+    // 4) 再次打开预览并点「确认发布」
+    previewSpy.mockResolvedValueOnce({ data: previewWithProgress } as never);
+    const publishBtnAgain = findNodes(
+      mounted.container,
+      (n) => n.tag === "button" && nodeText(n) === "发布公开…",
+    )[0];
+    (publishBtnAgain.props.onClick as () => void)();
+    await flushAsync();
+
+    const confirmBtn = findNodes(
+      mounted.container,
+      (n) => n.tag === "button" && nodeText(n) === "确认发布",
+    )[0];
+    (confirmBtn.props.onClick as () => void)();
+    await flushAsync();
+
+    expect(createPubSpy).toHaveBeenCalledTimes(1);
+    expect(createPubSpy.mock.calls[0][0]).toEqual({
+      kind: "BOOK",
+      sourceRef: "e-new",
+      options: { includeProgress: true },
+      expectedSourceHash: "sha256:with-progress",
+      expectedRevision: null,
+    });
+    expect(nodeText(mounted.container)).toContain("已公开《未发布书籍》");
+
+    // 5) 点「撤回公开」传入 publicationId 与 revision（第二张卡 e-pub -> pub-existing / rev 5）
+    const withdrawButtons = findNodes(
+      mounted.container,
+      (n) => n.tag === "button" && nodeText(n) === "撤回公开",
+    );
+    expect(withdrawButtons).toHaveLength(2);
+    (withdrawButtons[1].props.onClick as () => void)();
+    await flushAsync();
+
+    expect(withdrawSpy).toHaveBeenCalledTimes(1);
+    expect(withdrawSpy.mock.calls[0][0]).toBe("pub-existing");
+    expect(withdrawSpy.mock.calls[0][1]).toBe("5");
+    expect(listPubsSpy).toHaveBeenCalled();
+  });
+
+  it("红线检查：访客零 O 组请求、保留 F04 新标签打开、无工程黑话/内部 ID/原始 ISO 时间戳", async () => {
+    const openSpy = vi.fn().mockReturnValue({ opener: {} });
+    (globalThis as { window?: unknown }).window = { open: openSpy };
+
+    const listShelfSpy = vi.spyOn(api, "listShelf");
+    const listNotebooksSpy = vi.spyOn(api, "listNotebooks");
+    const listPubsSpy = vi.spyOn(api, "listOwnerPublications");
+    const previewSpy = vi.spyOn(api, "previewPublication");
+    const listPublicBooksSpy = vi.spyOn(api, "listPublicBooks").mockResolvedValue({
+      data: {
+        items: [makePublicBook("pub-secret-id-999", 1, "访客示例书")],
+        page: 1,
+        size: 18,
+        total: 1,
+      },
+    } as never);
+
+    const mounted = mountShelfPage({ owner: null, width: 1080 });
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    expect(listPublicBooksSpy).toHaveBeenCalledTimes(1);
+    expect(listShelfSpy).not.toHaveBeenCalled();
+    expect(listNotebooksSpy).not.toHaveBeenCalled();
+    expect(listPubsSpy).not.toHaveBeenCalled();
+    expect(previewSpy).not.toHaveBeenCalled();
+
+    // F04：点击卡片用 noopener,noreferrer 新标签页打开
+    const cardBtn = findNodes(mounted.container, (n) =>
+      hasClass(n, "yuejian-book-card__button"),
+    )[0];
+    expect(cardBtn).toBeDefined();
+    (cardBtn.props.onClick as () => void)();
+    expect(openSpy).toHaveBeenCalledWith(
+      "/reading?tab=shelf&publication=pub-secret-id-999",
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    const visitorText = nodeText(mounted.container);
+    expect(findNodes(mounted.container, (n) => hasClass(n, "yuejian-role-pill"))).toHaveLength(0);
+    expect(visitorText).not.toMatch(/P\s*组|O\s*组|O\/C|M\s*组|\bAPI\b/);
+    expect(visitorText).not.toContain("pub-secret-id-999");
+
+    // 切换到主人视图再校验红线与本地化时间格式化
+    const isoStamp = "2026-11-15T09:30:00Z";
+    listShelfSpy.mockResolvedValue({
+      data: {
+        items: [makeBook("entry-secret-id-777", 1, "主人示例书")],
+        page: 1,
+        size: 18,
+        total: 1,
+        lastSuccessfulShelfAt: isoStamp,
+      },
+    } as never);
+    listNotebooksSpy.mockResolvedValue({
+      data: { items: [], page: 1, size: 100, total: 0 },
+    } as never);
+    listPubsSpy.mockResolvedValue({
+      data: { items: [], page: 1, size: 100, total: 0 },
+    } as never);
+
+    mounted.setOwner(OWNER);
+    await flushAsync();
+
+    const ownerText = nodeText(mounted.container);
+    expect(findNodes(mounted.container, (n) => hasClass(n, "yuejian-role-pill"))).toHaveLength(0);
+    expect(ownerText).not.toMatch(/P\s*组|O\s*组|O\/C|M\s*组|\bAPI\b/);
+    expect(ownerText).not.toContain("entry-secret-id-777");
+    expect(ownerText).not.toContain(isoStamp);
+    expect(ownerText).toContain(formatLocalDateTime(isoStamp));
+  });
+
+  it("R2-04：书架同步与预览/发布/撤回报错屏蔽 SKILL_UPGRADE_REQUIRED 与原始错误码", async () => {
+    const g = globalThis as unknown as { window?: Record<string, unknown> };
+    g.window = {
+      setTimeout: (handler: () => void, timeout?: number) =>
+        setTimeout(handler, timeout) as unknown as number,
+      clearTimeout: (id?: number) => clearTimeout(id as unknown as NodeJS.Timeout),
+    };
+
+    const previewWithProgress: PublicationPreview = {
+      sourceHash: "sha256:shelf-err-hash",
+      warning: "公开副本可能已被访客下载，撤回无法追回。",
+      snapshot: { title: "同步失败测试书", readingState: "READING", progressPercent: 50 },
+    };
+
+    vi.spyOn(api, "listShelf").mockResolvedValue({
+      data: {
+        items: [makeBook("e-new", 1, "未发布书籍"), makeBook("e-pub", 2, "已发布书籍")],
+        page: 1,
+        size: 18,
+        total: 2,
+      },
+    } as never);
+    vi.spyOn(api, "listNotebooks").mockResolvedValue({
+      data: { items: [], page: 1, size: 100, total: 0 },
+    } as never);
+    vi.spyOn(api, "listOwnerPublications").mockResolvedValue({
+      data: {
+        items: [
+          {
+            publicationId: "pub-shelf-1",
+            revision: "3",
+            kind: "BOOK",
+            status: "PUBLISHED",
+            sourceRef: "e-pub",
+          },
+        ],
+        page: 1,
+        size: 100,
+        total: 1,
+      },
+    } as never);
+
+    const submitSyncSpy = vi
+      .spyOn(api, "submitSyncRun")
+      .mockRejectedValueOnce(
+        new YuejianApiError({
+          code: "SKILL_UPGRADE_REQUIRED",
+          status: 503,
+          retryable: true,
+          requestId: "r-sync-skill",
+          message: "微信读书 Skill 有新版本，请查看 SKILL.md（upgrade_url: https://example.com）",
+        }),
+      )
+      .mockRejectedValueOnce(
+        new YuejianApiError({
+          code: "UPSTREAM_FAILED",
+          status: 502,
+          retryable: true,
+          requestId: "r-sync-upstream",
+          message: "上游拉取超时（UPSTREAM_FAILED）",
+        }),
+      );
+
+    const previewSpy = vi
+      .spyOn(api, "previewPublication")
+      .mockRejectedValueOnce(
+        new YuejianApiError({
+          code: "SKILL_UPGRADE_REQUIRED",
+          status: 503,
+          retryable: true,
+          requestId: "r-prev-skill",
+          message: "微信读书 Skill 有新版本，请升级 skill（SKILL.md / upgrade_url）",
+        }),
+      )
+      .mockResolvedValueOnce({ data: previewWithProgress } as never)
+      .mockRejectedValueOnce(
+        new YuejianApiError({
+          code: "PUBLICATION_BLOCKED",
+          status: 409,
+          retryable: false,
+          requestId: "r-prev-toggle",
+          message: "隐私规则阻断（PUBLICATION_BLOCKED）",
+        }),
+      )
+      .mockResolvedValueOnce({ data: previewWithProgress } as never)
+      .mockResolvedValueOnce({ data: previewWithProgress } as never);
+
+    vi.spyOn(api, "createPublication")
+      .mockRejectedValueOnce(
+        new YuejianApiError({
+          code: "SOURCE_CHANGED",
+          status: 409,
+          retryable: false,
+          requestId: "r-pub-changed",
+          message: "书架条目已变化（SOURCE_CHANGED）",
+        }),
+      )
+      .mockRejectedValueOnce(
+        new YuejianApiError({
+          code: "SKILL_UPGRADE_REQUIRED",
+          status: 503,
+          retryable: true,
+          requestId: "r-pub-skill",
+          message: "微信读书 Skill 有新版本（upgrade_url: https://example.com）",
+        }),
+      );
+
+    vi.spyOn(api, "withdrawPublication").mockRejectedValueOnce(
+      new YuejianApiError({
+        code: "UPSTREAM_FAILED",
+        status: 502,
+        retryable: true,
+        requestId: "r-wd-upstream",
+        message: "撤回接口不可用（UPSTREAM_FAILED）",
+      }),
+    );
+
+    const mounted = mountShelfPage({ owner: OWNER, width: 1080 });
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    // 1) 书架同步：SKILL_UPGRADE_REQUIRED 与 UPSTREAM_FAILED 脱敏
+    const syncBtn = findNodes(
+      mounted.container,
+      (n) => n.tag === "button" && nodeText(n) === "同步书架",
+    )[0];
+    expect(syncBtn).toBeDefined();
+    await (syncBtn.props.onClick as () => Promise<void>)();
+    await flushAsync();
+    const syncSkillText = nodeText(mounted.container);
+    expect(syncSkillText).toContain(UPSTREAM_UNAVAILABLE_MESSAGE);
+    expect(syncSkillText).not.toContain("SKILL_UPGRADE_REQUIRED");
+    expect(syncSkillText).not.toContain("SKILL.md");
+    expect(syncSkillText).not.toContain("upgrade_url");
+
+    await (syncBtn.props.onClick as () => Promise<void>)();
+    await flushAsync();
+    const syncErrText = nodeText(mounted.container);
+    expect(syncErrText).toContain("上游拉取超时");
+    expect(syncErrText).not.toContain("UPSTREAM_FAILED");
+    expect(submitSyncSpy).toHaveBeenCalledTimes(2);
+
+    // 2) 预览失败（SKILL_UPGRADE_REQUIRED）
+    const publishBtn = findNodes(
+      mounted.container,
+      (n) => n.tag === "button" && nodeText(n) === "发布公开…",
+    )[0];
+    await (publishBtn.props.onClick as () => Promise<void>)();
+    await flushAsync();
+    const previewErrText = nodeText(mounted.container);
+    expect(previewErrText).toContain(`预览失败：${UPSTREAM_UNAVAILABLE_MESSAGE}`);
+    expect(previewErrText).not.toContain("SKILL_UPGRADE_REQUIRED");
+    expect(previewErrText).not.toContain("SKILL.md");
+    expect(previewErrText).not.toContain("upgrade_url");
+
+    // 3) 更新预览失败（保留 publicationErrorHint，剥离错误码后缀）
+    await (publishBtn.props.onClick as () => Promise<void>)();
+    await flushAsync();
+    const dialog = findNodes(mounted.container, (n) => n.props.role === "dialog")[0];
+    const checkbox = findNodes(
+      dialog,
+      (n) => n.tag === "input" && n.props.type === "checkbox",
+    )[0];
+    await (checkbox.props.onChange as (e: unknown) => Promise<void>)({ target: { checked: false } });
+    await flushAsync();
+    const toggleErrText = nodeText(mounted.container);
+    expect(toggleErrText).toContain("更新预览失败：隐私规则阻断");
+    expect(toggleErrText).toContain("具体原因见上方服务端消息");
+    expect(toggleErrText).not.toContain("PUBLICATION_BLOCKED");
+
+    const cancelBtn = findNodes(
+      mounted.container,
+      (n) => n.tag === "button" && nodeText(n) === "取消",
+    )[0];
+    (cancelBtn.props.onClick as () => void)();
+    await flushAsync();
+
+    // 4) 确认发布 SOURCE_CHANGED 与 SKILL_UPGRADE_REQUIRED
+    await (publishBtn.props.onClick as () => Promise<void>)();
+    await flushAsync();
+    const confirmBtn1 = findNodes(
+      mounted.container,
+      (n) => n.tag === "button" && nodeText(n) === "确认发布",
+    )[0];
+    await (confirmBtn1.props.onClick as () => Promise<void>)();
+    await flushAsync();
+    const conflictText = nodeText(mounted.container);
+    expect(conflictText).toContain("发布未完成：书架条目已变化，请重新预览后再确认。");
+    expect(conflictText).not.toContain("SOURCE_CHANGED");
+
+    await (publishBtn.props.onClick as () => Promise<void>)();
+    await flushAsync();
+    const confirmBtn2 = findNodes(
+      mounted.container,
+      (n) => n.tag === "button" && nodeText(n) === "确认发布",
+    )[0];
+    await (confirmBtn2.props.onClick as () => Promise<void>)();
+    await flushAsync();
+    const pubSkillText = nodeText(mounted.container);
+    expect(pubSkillText).toContain(`发布失败：${UPSTREAM_UNAVAILABLE_MESSAGE}`);
+    expect(pubSkillText).not.toContain("SKILL_UPGRADE_REQUIRED");
+    expect(pubSkillText).not.toContain("upgrade_url");
+    expect(previewSpy).toHaveBeenCalledTimes(5);
+
+    // 5) 撤回失败不直出（UPSTREAM_FAILED）
+    const withdrawBtn = findNodes(
+      mounted.container,
+      (n) => n.tag === "button" && nodeText(n) === "撤回公开",
+    )[0];
+    await (withdrawBtn.props.onClick as () => Promise<void>)();
+    await flushAsync();
+    const withdrawErrText = nodeText(mounted.container);
+    expect(withdrawErrText).toContain("撤回失败：撤回接口不可用");
+    expect(withdrawErrText).not.toContain("UPSTREAM_FAILED");
   });
 });

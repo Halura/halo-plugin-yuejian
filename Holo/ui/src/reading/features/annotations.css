@@ -1,0 +1,293 @@
+/* 划线与想法 / 访客摘录页样式（UI-R2 / t6，视觉依据 docs/design/ui-refresh/04-annotations.html）。
+ *
+ * 约束：
+ * - 全部选择器限定在 .yuejian-root 内；主题色只消费 reading.css 的 --yuejian-* 令牌；
+ * - UX-04 的三重视觉区分只在这里定义一次，主人页与访客页共用：
+ *   1) 标签：划线=蓝色实线小圆角标；想法=深绿虚线胶囊标
+ *   2) 外框：划线=1px 实线 + 4px 左强调条；想法=1px 虚线 + 5px 左加粗强调条
+ *   3) 底色：划线=冷调微蓝底；想法=暖色表面底
+ * - 「划线」蓝是设计稿指定的语义色（info），不属于主题主色，所以单独定义在这一页的
+ *   作用域里，并给出深色模式取值；不使用旧的蓝色主色方案。
+ * - 想法强调条用 --yuejian-accent-ink（由 --yuejian-accent 与 --yuejian-text 按深浅色自动
+ *   混合派生，随主题 --link-color 变化并保证两种主题下的对比度）。
+ * - 过渡 ≤240ms，prefers-reduced-motion 下取消进场动画与位移动效。
+ */
+
+.yuejian-root .yuejian-annotations {
+  /* 划线语义色（info 蓝）：设计稿指定，浅色模式取值 */
+  --yuejian-annotations-info: #1d4ed8;
+  --yuejian-annotations-info-strong: #3b82f6;
+  --yuejian-annotations-info-soft: rgba(59, 130, 246, 0.1);
+  --yuejian-annotations-info-border: rgba(29, 78, 216, 0.22);
+
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* 深色模式：蓝色语义色提亮，保证深底上的可读性（与 reading.css 的深浅色策略一致） */
+html[data-theme="dark"] .yuejian-root .yuejian-annotations {
+  --yuejian-annotations-info: #93c5fd;
+  --yuejian-annotations-info-strong: #60a5fa;
+  --yuejian-annotations-info-soft: rgba(96, 165, 250, 0.14);
+  --yuejian-annotations-info-border: rgba(96, 165, 250, 0.32);
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .yuejian-root .yuejian-annotations {
+    --yuejian-annotations-info: #93c5fd;
+    --yuejian-annotations-info-strong: #60a5fa;
+    --yuejian-annotations-info-soft: rgba(96, 165, 250, 0.14);
+    --yuejian-annotations-info-border: rgba(96, 165, 250, 0.32);
+  }
+}
+
+/* ------------------------------------------------------------ 面板（左右两栏的卡片） */
+
+.yuejian-root .yuejian-annotations__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius-lg);
+  background: var(--yuejian-bg);
+  box-shadow: var(--yuejian-shadow-sm);
+  box-sizing: border-box;
+}
+
+.yuejian-root .yuejian-annotations__panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--yuejian-border);
+}
+
+.yuejian-root .yuejian-annotations__panel-title {
+  margin: 0;
+  color: var(--yuejian-text);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.yuejian-root .yuejian-annotations__panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ------------------------------------------------------------ 书目列表 */
+
+.yuejian-root .yuejian-annotations__books {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-annotations__book.is-active {
+  border-left: 3px solid var(--yuejian-accent-ink);
+  background: var(--yuejian-accent-soft);
+}
+
+/* ------------------------------------------------------------ 划线与想法卡片（三重视觉区分） */
+
+.yuejian-root .yuejian-annotations__items {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.yuejian-root .yuejian-annotations__card {
+  min-width: 0;
+  animation: yuejian-annotations-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--item-idx, 0) * 30ms);
+}
+
+.yuejian-root .yuejian-annotations__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+/* 区分度 1：标签形态与色彩 */
+.yuejian-root .yuejian-annotations__kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius-sm);
+  background: var(--yuejian-bg);
+  color: var(--yuejian-text);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+}
+
+.yuejian-root .yuejian-annotations__kind.is-highlight {
+  border-radius: 4px;
+  border-color: var(--yuejian-annotations-info);
+  color: var(--yuejian-annotations-info);
+  background: var(--yuejian-annotations-info-soft);
+}
+
+.yuejian-root .yuejian-annotations__kind.is-thought {
+  border-radius: 999px;
+  border-style: dashed;
+  border-color: var(--yuejian-accent-ink);
+  color: var(--yuejian-accent-ink);
+  background: color-mix(in srgb, var(--yuejian-accent) 12%, var(--yuejian-bg));
+}
+
+/* 区分度 2 + 3：外框（实线/虚线、强调条粗细）与底色（冷调/暖调） */
+.yuejian-root .yuejian-annotations__card.is-highlight {
+  padding: 14px 16px;
+  border: 1px solid var(--yuejian-annotations-info-border);
+  border-left: 4px solid var(--yuejian-annotations-info-strong);
+  border-radius: var(--yuejian-radius);
+  background: var(--yuejian-bg);
+  background: color-mix(in srgb, var(--yuejian-annotations-info-strong) 6%, var(--yuejian-bg));
+  transition:
+    border-color var(--yuejian-transition),
+    background-color var(--yuejian-transition),
+    transform 160ms ease;
+}
+
+.yuejian-root .yuejian-annotations__card.is-highlight:hover {
+  transform: translateX(2px);
+  border-color: var(--yuejian-annotations-info-border);
+  border-left-color: var(--yuejian-annotations-info);
+}
+
+.yuejian-root .yuejian-annotations__card.is-thought {
+  padding: 14px 16px;
+  border: 1px dashed var(--yuejian-accent-ink);
+  border-left: 5px solid var(--yuejian-accent-ink);
+  border-radius: var(--yuejian-radius);
+  background: var(--yuejian-surface);
+  background: color-mix(in srgb, var(--yuejian-warn) 7%, var(--yuejian-bg));
+  transition:
+    border-color var(--yuejian-transition),
+    background-color var(--yuejian-transition),
+    transform 160ms ease;
+}
+
+.yuejian-root .yuejian-annotations__card.is-thought:hover {
+  transform: translateX(2px);
+}
+
+.yuejian-root .yuejian-annotations__text {
+  margin: 0 0 8px;
+  color: var(--yuejian-text);
+  font-size: 0.9375rem;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.yuejian-root .yuejian-annotations__text:last-child {
+  margin-bottom: 0;
+}
+
+/* 想法里的原文引用块：左侧细竖线 + 缩进，和想法正文区分开 */
+.yuejian-root .yuejian-annotations__abstract {
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border-left: 2px solid var(--yuejian-border-strong);
+  border-radius: 0 var(--yuejian-radius-sm) var(--yuejian-radius-sm) 0;
+  background: var(--yuejian-surface);
+  color: var(--yuejian-text-secondary);
+  font-size: 0.84rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.yuejian-root .yuejian-annotations__meta {
+  color: var(--yuejian-text-secondary);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------ 诊断条（只显示读者能理解的字段） */
+
+.yuejian-root .yuejian-annotations__diagnostic {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius-sm);
+  background: var(--yuejian-bg-elevated);
+  color: var(--yuejian-text-secondary);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@keyframes yuejian-annotations-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ------------------------------------------------------------ 响应式与动效降级 */
+
+@media (max-width: 768px) {
+  .yuejian-root .yuejian-annotations__panel {
+    padding: 14px;
+  }
+
+  .yuejian-root .yuejian-annotations__card.is-highlight,
+  .yuejian-root .yuejian-annotations__card.is-thought {
+    padding: 10px 12px;
+  }
+}
+
+@media (max-width: 375px) {
+  .yuejian-root .yuejian-annotations__card.is-highlight,
+  .yuejian-root .yuejian-annotations__card.is-thought {
+    padding: 8px 10px;
+    border-left-width: 3px;
+  }
+
+  .yuejian-root .yuejian-annotations__head {
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+
+  .yuejian-root .yuejian-annotations__kind {
+    padding: 1px 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yuejian-root .yuejian-annotations__card {
+    animation: none;
+    transition: none;
+  }
+
+  .yuejian-root .yuejian-annotations__card.is-highlight:hover,
+  .yuejian-root .yuejian-annotations__card.is-thought:hover {
+    transform: none;
+  }
+}

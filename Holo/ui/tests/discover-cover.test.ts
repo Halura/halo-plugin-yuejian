@@ -28,7 +28,20 @@
  *    - 浮层内四态（加载中 / 无结果 / 失败重试 / 有数据+加载更多+同步按钮）；
  *    - Escape 与外部点击关闭浮层，容器内部点击不误关；
  *    - 卸载时清理防抖计时器、移除 document 监听、取消在途请求。
+ * 5. UI-R2（t8）发现页落地补充：
+ *    - 浮层开合标记（is-open / is-dropdown-open）、「收起」按钮与清空关键词；
+ *    - 关键词高亮（mark 包裹、正则元字符安全、无 innerHTML 注入）；
+ *    - 搜索与推荐的加载更多（nextPageToken 追加、终点禁用）；
+ *    - 单书同步（BOOK+entryId 提交、中文状态、不直出内部 runId）；
+ *    - 读者面向红线（无角色胶囊、无内部 ID / 工程自白 / ISO 直出）；
+ *    - discover.css 分层与 06 设计稿色板守护。
+ *
+ * 注：testNodeText 按真实 DOM textContent 语义拼接（join("")）——关键词高亮把标题拆成
+ * 多个文本节点，旧 join(" ") 会在词中间插入空格，造成与真实渲染不符的断言偏差。
  */
+
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { createRenderer, h, nextTick, reactive, type VNode } from "vue";
@@ -36,6 +49,7 @@ import {
   DiscoverCover,
   isHttpUrl,
   renderItem,
+  highlightText,
   DiscoverPage,
 } from "../src/reading/features/discover-page";
 import type { DiscoveryItem, DiscoveryPageData } from "../src/shared/contract";
@@ -87,6 +101,42 @@ function findAllByClass(root: unknown, className: string): Record<string, unknow
     }
   });
   return results;
+}
+
+function findAllByType(root: unknown, type: unknown): Record<string, unknown>[] {
+  const results: Record<string, unknown>[] = [];
+  walk(root, (n) => {
+    if (n.type === type) {
+      results.push(n);
+    }
+  });
+  return results;
+}
+
+/** vnode 树文本（与 testNodeText 同语义：textContent 拼接，不在词中插空格）。
+ * 注意：vnode 的 children 数组里可能直接混着字符串（高亮拆分后的非命中段），
+ * 必须按序收集，不能只走对象节点。 */
+function vnodeText(root: unknown): string {
+  const parts: string[] = [];
+  const visit = (node: unknown): void => {
+    if (typeof node === "string") {
+      parts.push(node);
+      return;
+    }
+    if (!node || typeof node !== "object") {
+      return;
+    }
+    const children = (node as Record<string, unknown>).children;
+    if (typeof children === "string") {
+      parts.push(children);
+    } else if (Array.isArray(children)) {
+      children.forEach(visit);
+    } else if (children && typeof children === "object") {
+      visit(children);
+    }
+  };
+  visit(root);
+  return parts.join("").replace(/\s+/g, " ").trim();
 }
 
 function makeDiscoveryItem(overrides: Partial<DiscoveryItem> = {}): DiscoveryItem {
@@ -182,7 +232,9 @@ function testNodeText(node: TestNode): string {
   if (node.kind === "text") {
     return node.text ?? "";
   }
-  return node.children.map(testNodeText).join(" ").replace(/\s+/g, " ").trim();
+  // 与真实 DOM textContent 一致：相邻文本节点直接拼接（关键词高亮会把标题拆成多段，
+  // 旧 join(" ") 会在词中间插入空格，造成断言与真实渲染不符）。
+  return node.children.map(testNodeText).join("").replace(/\s+/g, " ").trim();
 }
 
 async function flushAsync(rounds = 6): Promise<void> {
@@ -337,7 +389,7 @@ describe("Criterion 1 & 2: DiscoverCover 封面组件渲染与回退防护", () 
     expect(img!.props?.alt).toBe("《三体》封面");
     expect(img!.props?.loading).toBe("lazy");
     expect(img!.props?.decoding).toBe("async");
-    expect(img!.props?.class).toBe("yuejian-feature__discover-cover-image");
+    expect(img!.props?.class).toBe("yuejian-discover__cover-image");
   });
 
   it("空值或缺图直接回退至稳定占位符 📖，绝不渲染 img 标签", () => {
@@ -350,7 +402,7 @@ describe("Criterion 1 & 2: DiscoverCover 封面组件渲染与回退防护", () 
       const img = findByType(vnode, "img");
       expect(img).toBeUndefined();
 
-      const fallback = findByClass(vnode, "yuejian-feature__discover-cover-fallback");
+      const fallback = findByClass(vnode, "yuejian-discover__cover-fallback");
       expect(fallback).toBeDefined();
       expect(fallback!.children).toBe("📖");
     }
@@ -363,7 +415,7 @@ describe("Criterion 1 & 2: DiscoverCover 封面组件渲染与回退防护", () 
     const vnode = render();
 
     expect(findByType(vnode, "img")).toBeUndefined();
-    const fallback = findByClass(vnode, "yuejian-feature__discover-cover-fallback");
+    const fallback = findByClass(vnode, "yuejian-discover__cover-fallback");
     expect(fallback).toBeDefined();
     expect(fallback!.children).toBe("📖");
   });
@@ -386,7 +438,7 @@ describe("Criterion 1 & 2: DiscoverCover 封面组件渲染与回退防护", () 
     // 重新渲染已转为占位符
     const vnode2 = render();
     expect(findByType(vnode2, "img")).toBeUndefined();
-    const fallback = findByClass(vnode2, "yuejian-feature__discover-cover-fallback");
+    const fallback = findByClass(vnode2, "yuejian-discover__cover-fallback");
     expect(fallback).toBeDefined();
     expect(fallback!.children).toBe("📖");
   });
@@ -410,7 +462,7 @@ describe("Criterion 1 & 2: DiscoverCover 封面组件渲染与回退防护", () 
     // 3. 再次渲染输出占位符，不重新产生 img
     const vnode2 = render();
     expect(findByType(vnode2, "img")).toBeUndefined();
-    expect(findByClass(vnode2, "yuejian-feature__discover-cover-fallback")).toBeDefined();
+    expect(findByClass(vnode2, "yuejian-discover__cover-fallback")).toBeDefined();
 
     // 4. 重复渲染同一 URL，仍保持占位符，不反复创建 img
     const vnode3 = render();
@@ -428,7 +480,7 @@ describe("Criterion 1 & 2: DiscoverCover 封面组件渲染与回退防护", () 
 });
 
 describe("Criterion 1 & 3: renderItem 渲染链路与业务操作无损集成", () => {
-  it("renderItem 包含封面、标题、元数据以及操作按钮", () => {
+  it("renderItem 包含封面、标题、作者、推荐值/在架徽章与操作按钮", () => {
     const item = makeDiscoveryItem();
     const mockSyncButton = h("button", { class: "mock-sync" }, "同步这本书");
     const vnode = renderItem(item, [mockSyncButton]) as VNode;
@@ -441,7 +493,7 @@ describe("Criterion 1 & 3: renderItem 渲染链路与业务操作无损集成", 
     expect(coverNode!.props?.coverUrl).toBe(item.coverUrl);
     expect(coverNode!.props?.title).toBe(item.title);
 
-    // 包含标题与元数据
+    // 标题与作者（UI-R2：推荐值/在架状态改为徽章，不再混排进 meta 行）
     const titleNode = findByClass(vnode, "yuejian-feature__list-title");
     expect(titleNode).toBeDefined();
     expect(titleNode!.children).toBe("三体");
@@ -449,8 +501,12 @@ describe("Criterion 1 & 3: renderItem 渲染链路与业务操作无损集成", 
     const metaNode = findByClass(vnode, "yuejian-feature__list-meta");
     expect(metaNode).toBeDefined();
     expect(metaNode!.children).toContain("刘慈欣");
-    expect(metaNode!.children).toContain("推荐值 92%");
-    expect(metaNode!.children).toContain("已在书架");
+
+    const text = vnodeText(vnode);
+    expect(text).toContain("推荐值 92%");
+    expect(text).toContain("已在书架");
+    // 红线：不直出内部 entryId
+    expect(text).not.toContain("e-santi-001");
 
     // 包含同步按钮
     const actionsNode = findByClass(vnode, "yuejian-feature__actions");
@@ -475,7 +531,7 @@ describe("Criterion 1 & 3: renderItem 渲染链路与业务操作无损集成", 
     expect(actionsNode).toBeDefined();
   });
 
-  it("未在书架的书目不渲染操作栏，但封面与元数据照常展示", () => {
+  it("未在书架的书目不渲染操作栏，但封面与徽章照常展示", () => {
     const item = makeDiscoveryItem({ inShelf: false, entryId: null });
     const vnode = renderItem(item, []) as VNode;
 
@@ -484,6 +540,21 @@ describe("Criterion 1 & 3: renderItem 渲染链路与业务操作无损集成", 
 
     const actionsNode = findByClass(vnode, "yuejian-feature__actions");
     expect(actionsNode).toBeUndefined();
+    expect(vnodeText(vnode)).toContain("未在书架");
+    expect(vnodeText(vnode)).toContain("需先在微信读书加书架后同步");
+  });
+
+  it("传入关键词时标题命中段被 mark 包裹；未命中保持单一文本节点", () => {
+    const item = makeDiscoveryItem({ title: "三体全集" });
+    const highlighted = renderItem(item, [], "三体") as VNode;
+    const marks = findAllByClass(highlighted, "yuejian-discover__hl");
+    expect(marks.length).toBeGreaterThanOrEqual(1);
+    expect(marks[0].children).toBe("三体");
+    expect(vnodeText(highlighted)).toContain("三体全集");
+
+    const plain = renderItem(item, [], "不相关词") as VNode;
+    const titleNode = findByClass(plain, "yuejian-feature__list-title");
+    expect(titleNode!.children).toBe("三体全集");
   });
 });
 
@@ -520,9 +591,10 @@ describe("Criterion 3: DiscoverPage 整体加载与推荐/搜索协同", () => {
     const searchInput = findByType(vnode, "input");
     expect(searchInput).toBeDefined();
 
-    // 发现列表项中包含 DiscoverCover
-    const covers = findAllByClass(vnode, "yuejian-feature__discover-item");
-    expect(covers.length).toBe(2);
+    // UI-R2：推荐区改为卡片网格，每张卡片包含 DiscoverCover
+    const cards = findAllByClass(vnode, "yuejian-discover__card");
+    expect(cards.length).toBe(2);
+    expect(findAllByType(vnode, DiscoverCover as any).length).toBe(2);
   });
 });
 
@@ -1199,5 +1271,533 @@ describe("UX-06: 发现页搜索下拉浮层、防抖、固定 key 竞态与卸�
     vi.advanceTimersByTime(500);
     await flushAsync();
     expect(searchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("UI-R2（t8）：发现页浮层开合、关键词高亮、加载更多与单书同步", () => {
+  const OWNER: api.OwnerContext = { csrfToken: "test-csrf" };
+  let docStub: ReturnType<typeof createDocumentStub>;
+  let cleanups: (() => void)[] = [];
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.useFakeTimers();
+    docStub = createDocumentStub();
+    vi.stubGlobal("document", docStub);
+    cleanups = [];
+  });
+
+  afterEach(() => {
+    cleanups.forEach((fn) => fn());
+    cleanups = [];
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  const emptyRecs = () => {
+    vi.spyOn(api, "listRecommendations").mockResolvedValue({
+      data: { items: [], nextPageToken: null, complete: true },
+    } as any);
+  };
+
+  const findSearchBox = (container: TestNode) =>
+    findTestNodes(container, (n) => hasTestClass(n, "yuejian-feature__search"))[0];
+  const findDropdowns = (container: TestNode) =>
+    findTestNodes(container, (n) => hasTestClass(n, "yuejian-feature__search-dropdown"));
+  const findSearchBtn = (container: TestNode) =>
+    findTestNodes(container, (n) => n.tag === "button" && testNodeText(n) === "搜索")[0];
+
+  /** 输入关键词并点「搜索」立即触发（与 UX-06 既有路径一致）。 */
+  const openDropdown = async (container: TestNode, keyword: string) => {
+    const input = findTestNodes(container, (n) => n.tag === "input")[0];
+    (input.props.onInput as (e: unknown) => void)({ target: { value: keyword } });
+    (findSearchBtn(container).props.onClick as () => void)();
+    await flushAsync();
+    return input;
+  };
+
+  it("浮层开合：is-open/is-dropdown-open 随开合切换，收起按钮关闭且保留关键词，ESC/外部点击可关闭", async () => {
+    emptyRecs();
+    vi.spyOn(api, "searchBooks").mockResolvedValue({
+      data: {
+        items: [makeDiscoveryItem({ bookId: "o-1", title: "开合测试书" })],
+        nextPageToken: null,
+        complete: true,
+      },
+    } as any);
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    // 初始收起：无浮层、容器无展开标记
+    expect(findDropdowns(mounted.container)).toHaveLength(0);
+    expect(hasTestClass(findSearchBox(mounted.container), "is-dropdown-open")).toBe(false);
+
+    const input = await openDropdown(mounted.container, "马斯克");
+    expect(findDropdowns(mounted.container)).toHaveLength(1);
+    expect(hasTestClass(findDropdowns(mounted.container)[0], "is-open")).toBe(true);
+    expect(hasTestClass(findSearchBox(mounted.container), "is-dropdown-open")).toBe(true);
+    expect(input.props["aria-expanded"]).toBe("true");
+
+    // 「收起 ✕」关闭浮层但保留关键词（可再次搜索）
+    const closeBtn = findTestNodes(
+      mounted.container,
+      (n) => n.tag === "button" && testNodeText(n) === "收起 ✕",
+    )[0];
+    expect(closeBtn).toBeDefined();
+    (closeBtn.props.onClick as () => void)();
+    await flushAsync();
+    expect(findDropdowns(mounted.container)).toHaveLength(0);
+    expect(hasTestClass(findSearchBox(mounted.container), "is-dropdown-open")).toBe(false);
+    expect(input.props.value).toBe("马斯克");
+
+    // 再次搜索重新展开；ESC 关闭
+    (findSearchBtn(mounted.container).props.onClick as () => void)();
+    await flushAsync();
+    expect(findDropdowns(mounted.container)).toHaveLength(1);
+    docStub.dispatch("keydown", { key: "Escape" });
+    await flushAsync();
+    expect(findDropdowns(mounted.container)).toHaveLength(0);
+
+    // 重新展开后外部点击关闭
+    (findSearchBtn(mounted.container).props.onClick as () => void)();
+    await flushAsync();
+    expect(findDropdowns(mounted.container)).toHaveLength(1);
+    docStub.dispatch("pointerdown", { target: createTestNode("element", "div") });
+    await flushAsync();
+    expect(findDropdowns(mounted.container)).toHaveLength(0);
+  });
+
+  it("清空关键词按钮：关闭浮层、取消在途请求且不再发请求", async () => {
+    emptyRecs();
+    const inFlight = createDeferred<{ data: DiscoveryPageData }>();
+    const tokens: Array<{ signal: AbortSignal }> = [];
+    const searchSpy = vi.spyOn(api, "searchBooks").mockImplementation((_q, _o, _p, token) => {
+      if (token) tokens.push(token);
+      return inFlight.promise as any;
+    });
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    await openDropdown(mounted.container, "三体");
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(findDropdowns(mounted.container)).toHaveLength(1);
+
+    const clearBtn = findTestNodes(
+      mounted.container,
+      (n) => n.tag === "button" && hasTestClass(n, "yuejian-discover__clear"),
+    )[0];
+    expect(clearBtn).toBeDefined();
+    (clearBtn.props.onClick as () => void)();
+    vi.advanceTimersByTime(500);
+    await flushAsync();
+
+    expect(tokens[0].signal.aborted).toBe(true);
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(findDropdowns(mounted.container)).toHaveLength(0);
+  });
+
+  it("关键词高亮：标题/作者命中段包 mark，正则元字符按字面匹配，无 innerHTML 注入", async () => {
+    emptyRecs();
+    vi.spyOn(api, "searchBooks").mockResolvedValue({
+      data: {
+        items: [makeDiscoveryItem({ bookId: "h-1", title: "三体全集", author: "刘慈欣" })],
+        nextPageToken: null,
+        complete: true,
+      },
+    } as any);
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    await openDropdown(mounted.container, "三体");
+    const dropdown = findDropdowns(mounted.container)[0];
+    const marks = findTestNodes(dropdown, (n) => hasTestClass(n, "yuejian-discover__hl"));
+    expect(marks.length).toBeGreaterThanOrEqual(1);
+    expect(marks.some((m) => testNodeText(m) === "三体")).toBe(true);
+    // 高亮不改写文字内容
+    expect(testNodeText(dropdown)).toContain("三体全集");
+    expect(testNodeText(dropdown)).toContain("刘慈欣");
+
+    // 作者关键词同样高亮
+    await openDropdown(mounted.container, "慈欣");
+    const dropdown2 = findDropdowns(mounted.container)[0];
+    const marks2 = findTestNodes(dropdown2, (n) => hasTestClass(n, "yuejian-discover__hl"));
+    expect(marks2.some((m) => testNodeText(m) === "慈欣")).toBe(true);
+
+    // 正则元字符关键词：不抛错、按字面匹配
+    vi.spyOn(api, "searchBooks").mockResolvedValue({
+      data: {
+        items: [makeDiscoveryItem({ bookId: "h-2", title: "C++ Primer 中文版", author: "斯坦利" })],
+        nextPageToken: null,
+        complete: true,
+      },
+    } as any);
+    await openDropdown(mounted.container, "C++");
+    const dropdown3 = findDropdowns(mounted.container)[0];
+    const marks3 = findTestNodes(dropdown3, (n) => hasTestClass(n, "yuejian-discover__hl"));
+    expect(marks3.some((m) => testNodeText(m) === "C++")).toBe(true);
+
+    // 全树不得出现 innerHTML 之类注入入口
+    const injected = findTestNodes(mounted.container, (n) =>
+      Object.keys(n.props).some((k) => /innerHTML|dangerously/i.test(k)),
+    );
+    expect(injected).toHaveLength(0);
+  });
+
+  it("highlightText 单元契约：空词/未命中返回原文，大小写不敏感，元字符转义", () => {
+    expect(highlightText("三体全集", "")).toBe("三体全集");
+    expect(highlightText("三体全集", "   ")).toBe("三体全集");
+    expect(highlightText("三体全集", "不存在")).toBe("三体全集");
+
+    const nodes = highlightText("ABC 与 abc", "abc") as unknown[];
+    expect(Array.isArray(nodes)).toBe(true);
+    const marks = (nodes as Array<Record<string, unknown>>).filter(
+      (n) =>
+        n &&
+        typeof n === "object" &&
+        (n.props as Record<string, unknown>)?.class === "yuejian-discover__hl",
+    );
+    expect(marks.length).toBe(2);
+
+    // 元字符关键词不抛错且按字面拆分
+    const dotted = highlightText("a.b.c", ".") as unknown[];
+    expect(Array.isArray(dotted)).toBe(true);
+  });
+
+  it("加载更多：搜索浮层按 nextPageToken 追加第二页并终点禁用；推荐网格同样追加", async () => {
+    const recSpy = vi
+      .spyOn(api, "listRecommendations")
+      .mockResolvedValueOnce({
+        data: {
+          items: [makeDiscoveryItem({ bookId: "r-1", title: "推荐第一页" })],
+          nextPageToken: "rec-page-2",
+          complete: false,
+        },
+      } as any)
+      .mockResolvedValueOnce({
+        data: {
+          items: [makeDiscoveryItem({ bookId: "r-2", title: "推荐第二页" })],
+          nextPageToken: null,
+          complete: true,
+        },
+      } as any);
+    const searchSpy = vi
+      .spyOn(api, "searchBooks")
+      .mockResolvedValueOnce({
+        data: {
+          items: [makeDiscoveryItem({ bookId: "s-1", title: "搜索第一页" })],
+          nextPageToken: "search-page-2",
+          complete: false,
+        },
+      } as any)
+      .mockResolvedValueOnce({
+        data: {
+          items: [makeDiscoveryItem({ bookId: "s-2", title: "搜索第二页" })],
+          nextPageToken: null,
+          complete: true,
+        },
+      } as any);
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    // 推荐加载更多：携带上一页 token，追加后终点禁用
+    const recMoreBtn = findTestNodes(
+      mounted.container,
+      (n) => n.tag === "button" && testNodeText(n) === "加载更多推荐",
+    )[0];
+    expect(recMoreBtn.props.disabled).toBe(false);
+    (recMoreBtn.props.onClick as () => void)();
+    await flushAsync();
+    expect(recSpy).toHaveBeenCalledTimes(2);
+    expect(recSpy.mock.calls[1][1]).toBe("rec-page-2");
+    expect(testNodeText(mounted.container)).toContain("推荐第一页");
+    expect(testNodeText(mounted.container)).toContain("推荐第二页");
+    const recMoreAfter = findTestNodes(
+      mounted.container,
+      (n) => n.tag === "button" && testNodeText(n) === "加载更多推荐",
+    )[0];
+    expect(recMoreAfter.props.disabled).toBe(true);
+    expect(testNodeText(mounted.container)).toContain("已加载全部推荐");
+
+    // 搜索加载更多：沿用固定 key 追加，第二页保留关键词高亮
+    await openDropdown(mounted.container, "第一页");
+    const dropdown = () => findDropdowns(mounted.container)[0];
+    const moreBtn = findTestNodes(
+      dropdown(),
+      (n) => n.tag === "button" && testNodeText(n) === "加载更多结果",
+    )[0];
+    (moreBtn.props.onClick as () => void)();
+    await flushAsync();
+    expect(searchSpy).toHaveBeenCalledTimes(2);
+    expect(searchSpy.mock.calls[1][2]).toBe("search-page-2");
+    expect(testNodeText(dropdown())).toContain("搜索第一页");
+    expect(testNodeText(dropdown())).toContain("搜索第二页");
+    const moreAfter = findTestNodes(
+      dropdown(),
+      (n) => n.tag === "button" && testNodeText(n) === "加载更多结果",
+    )[0];
+    expect(moreAfter.props.disabled).toBe(true);
+    expect(testNodeText(dropdown())).toContain("已加载全部结果");
+  });
+
+  it("单书同步：提交 BOOK+entryId，轮询状态用中文短标签，不直出内部 runId", async () => {
+    // sync-run 轮询用 window.setTimeout：最小 window 桩委托给（假）全局定时器
+    const g = globalThis as unknown as { window?: Record<string, unknown> };
+    g.window = {
+      setTimeout: (handler: () => void, timeout?: number) =>
+        setTimeout(handler, timeout) as unknown as number,
+      clearTimeout: (id?: number) => clearTimeout(id as unknown as NodeJS.Timeout),
+    };
+    cleanups.push(() => {
+      delete g.window;
+    });
+
+    vi.spyOn(api, "listRecommendations").mockResolvedValue({
+      data: {
+        items: [
+          makeDiscoveryItem({ bookId: "sync-1", title: "可同步的书", entryId: "e-santi-001", inShelf: true }),
+        ],
+        nextPageToken: null,
+        complete: true,
+      },
+    } as any);
+    const submitSpy = vi.spyOn(api, "submitSyncRun").mockResolvedValue({
+      data: { runId: "run-internal-9527", created: true },
+    } as any);
+    vi.spyOn(api, "getSyncRun").mockResolvedValue({
+      data: { state: "SUCCEEDED", message: "", components: [] },
+    } as any);
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    const syncBtn = findTestNodes(
+      mounted.container,
+      (n) => n.tag === "button" && testNodeText(n) === "同步这本书",
+    )[0];
+    expect(syncBtn).toBeDefined();
+    (syncBtn.props.onClick as () => void)();
+    await flushAsync();
+
+    expect(submitSpy).toHaveBeenCalledTimes(1);
+    expect(submitSpy.mock.calls[0][0]).toEqual({
+      kind: "BOOK",
+      entryId: "e-santi-001",
+      components: ["DETAIL", "PROGRESS", "ANNOTATIONS"],
+    });
+
+    // 轮询等待期：按钮忙碌禁用并显示「同步中…」
+    const busyBtn = findTestNodes(
+      mounted.container,
+      (n) => n.tag === "button" && testNodeText(n) === "同步中…",
+    )[0];
+    expect(busyBtn).toBeDefined();
+    expect(busyBtn.props.disabled).toBe(true);
+
+    // 推进一个轮询间隔到达终态：中文状态、无内部 runId/枚举直出
+    vi.advanceTimersByTime(1500);
+    await flushAsync();
+    const text = testNodeText(mounted.container);
+    expect(text).toContain("成功");
+    expect(text).not.toContain("run-internal-9527");
+    expect(text).not.toContain("SUCCEEDED");
+    expect(text).not.toContain("QUEUED");
+  });
+
+  it("单书同步失败：SYNC_BUSY 给读者面向提示，不直出内部 ID", async () => {
+    vi.spyOn(api, "listRecommendations").mockResolvedValue({
+      data: {
+        items: [
+          makeDiscoveryItem({ bookId: "sync-2", title: "忙碌的书", entryId: "e-busy-1", inShelf: true }),
+        ],
+        nextPageToken: null,
+        complete: true,
+      },
+    } as any);
+    vi.spyOn(api, "submitSyncRun").mockRejectedValue(
+      new YuejianApiError({
+        code: "SYNC_BUSY",
+        status: 409,
+        retryable: true,
+        requestId: "req-busy",
+        message: "同类同步进行中",
+      }),
+    );
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+
+    const syncBtn = findTestNodes(
+      mounted.container,
+      (n) => n.tag === "button" && testNodeText(n) === "同步这本书",
+    )[0];
+    (syncBtn.props.onClick as () => void)();
+    await flushAsync();
+
+    const text = testNodeText(mounted.container);
+    expect(text).toContain("已有同类同步在进行中，请等待完成后再试。");
+    expect(text).not.toContain("e-busy-1");
+    expect(text).not.toContain("req-busy");
+  });
+
+  it("读者面向红线：无角色胶囊、无内部 ID/工程自白/ISO 直出，输入框限长 100", async () => {
+    vi.spyOn(api, "listRecommendations").mockResolvedValue({
+      data: {
+        items: [makeDiscoveryItem({ bookId: "bk-1001", title: "红线检查书", entryId: "e-santi-001" })],
+        nextPageToken: "opaque-token-xyz",
+        complete: false,
+      },
+    } as any);
+    vi.spyOn(api, "searchBooks").mockResolvedValue({
+      data: {
+        items: [makeDiscoveryItem({ bookId: "bk-2002", title: "红线搜索书", entryId: "e-search-002" })],
+        nextPageToken: null,
+        complete: true,
+      },
+    } as any);
+
+    const mounted = mountDiscoverPage(OWNER);
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+    await openDropdown(mounted.container, "红线");
+
+    // 无角色胶囊
+    expect(
+      findTestNodes(mounted.container, (n) => hasTestClass(n, "yuejian-role-pill")),
+    ).toHaveLength(0);
+
+    const text = testNodeText(mounted.container);
+    // 内部 ID / token / 工程自白 / ISO 一律不直出
+    expect(text).not.toContain("e-santi-001");
+    expect(text).not.toContain("e-search-002");
+    expect(text).not.toContain("bk-1001");
+    expect(text).not.toContain("bk-2002");
+    expect(text).not.toContain("opaque-token-xyz");
+    expect(text).not.toContain("nextPageToken");
+    expect(text).not.toContain("token 10 分钟");
+    expect(text).not.toContain("主人视角");
+    expect(text).not.toContain("访客");
+    expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
+
+    // q 上限 100：输入框 maxlength 兜底
+    const input = findTestNodes(mounted.container, (n) => n.tag === "input")[0];
+    expect(input.props.maxlength).toBe(100);
+  });
+
+  it("R2-04：推荐加载与单书同步错误屏蔽 SKILL_UPGRADE_REQUIRED 与原始错误码", async () => {
+    vi.spyOn(api, "listRecommendations").mockRejectedValueOnce(
+      new YuejianApiError({
+        code: "SKILL_UPGRADE_REQUIRED",
+        status: 503,
+        retryable: true,
+        requestId: "req-rec-skill",
+        message: "微信读书 Skill 有新版本，详见 SKILL.md（upgrade_url: https://example.com）",
+      }),
+    );
+
+    const errMounted = mountDiscoverPage(OWNER);
+    cleanups.push(errMounted.unmount);
+    await flushAsync();
+
+    const errText = testNodeText(errMounted.container);
+    expect(errText).toContain("微信读书服务暂时不可用，请稍后重试。");
+    expect(errText).not.toContain("SKILL_UPGRADE_REQUIRED");
+    expect(errText).not.toContain("upgrade_url");
+    expect(errText).not.toContain("SKILL.md");
+
+    vi.restoreAllMocks();
+
+    vi.spyOn(api, "listRecommendations").mockResolvedValue({
+      data: {
+        items: [makeDiscoveryItem({ bookId: "sync-r204", title: "同步脱敏书", entryId: "e-r204", inShelf: true })],
+        nextPageToken: null,
+        complete: true,
+      },
+    } as any);
+    vi.spyOn(api, "submitSyncRun").mockRejectedValue(
+      new YuejianApiError({
+        code: "UPSTREAM_FAILED",
+        status: 502,
+        retryable: true,
+        requestId: "req-sync-r204",
+        message: "上游同步超时",
+      }),
+    );
+
+    const syncMounted = mountDiscoverPage(OWNER);
+    cleanups.push(syncMounted.unmount);
+    await flushAsync();
+
+    const syncBtn = findTestNodes(
+      syncMounted.container,
+      (n) => n.tag === "button" && testNodeText(n) === "同步这本书",
+    )[0];
+    (syncBtn.props.onClick as () => void)();
+    await flushAsync();
+
+    const syncText = testNodeText(syncMounted.container);
+    expect(syncText).toContain("上游同步超时");
+    expect(syncText).not.toContain("UPSTREAM_FAILED");
+  });
+});
+
+describe("UI-R2（t8）：discover.css 分层与 06 设计稿色板守护", () => {
+  const css = readFileSync(
+    resolve(import.meta.dirname, "../src/reading/features/discover.css"),
+    "utf8",
+  );
+
+  it("只使用 .yuejian-discover__* 前缀选择器，且全部限定在 .yuejian-root 内", () => {
+    expect(css).toContain(".yuejian-discover__");
+    // 逐行检查选择器行（跳过 @规则、注释与 keyframes 步骤）
+    const selectorLines = css
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(
+        (line) =>
+          line.endsWith("{") &&
+          !line.startsWith("@") &&
+          !line.startsWith("/*") &&
+          !line.startsWith("*") &&
+          !/^(from|to)\s*\{$/.test(line),
+      );
+    expect(selectorLines.length).toBeGreaterThan(0);
+    for (const line of selectorLines) {
+      expect(line.startsWith(".yuejian-root")).toBe(true);
+    }
+    // 不越界：不样式化 UX-06 锚点旧类、不碰站点导航栏
+    expect(css).not.toContain(".yuejian-feature__search");
+    expect(css).not.toContain(".yuejian-feature__discover");
+    expect(css).not.toContain(".halo-site-navbar");
+    expect(css).not.toContain(".nav-link");
+  });
+
+  it("颜色只消费全局 --yuejian-* 令牌：无任何硬编码色值、不重定义令牌", () => {
+    expect(css.toLowerCase()).not.toContain("#2563eb");
+    expect(css).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    expect(css).toContain("var(--yuejian-");
+    expect(css).not.toMatch(/--yuejian-[a-z-]+\s*:/);
+  });
+
+  it("06 设计稿色板已补齐：Jyf 变量优先 + 薄荷绿后备 + 墨绿深色强调，无旧蓝", () => {
+    const design = readFileSync(
+      resolve(import.meta.dirname, "../../docs/design/ui-refresh/06-discover.html"),
+      "utf8",
+    );
+    expect(design.toLowerCase()).not.toContain("#2563eb");
+    expect(design).toContain("--yuejian-fallback-link: #50e3c2");
+    expect(design).toContain("--yuejian-accent: var(--link-color, var(--yuejian-fallback-link))");
+    expect(design).toContain("--yuejian-bg: var(--bg-color, var(--yuejian-fallback-bg))");
+    expect(design).toContain("--yuejian-accent-strong: #2c5e4f");
+    expect(design).toContain('html[data-theme="dark"] .yuejian-root');
   });
 });

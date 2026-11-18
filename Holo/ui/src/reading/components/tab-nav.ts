@@ -1,7 +1,18 @@
 // 标签导航（通用展示组件）。
 // 只负责展示与键盘交互，不认识任何业务数据；标签集合由调用方传入。
 // 无障碍依据 DEVELOPMENT_PLAN.md §6.3：标签页可用方向键切换。
-import { defineComponent, h, type PropType } from "vue";
+import {
+  defineComponent,
+  getCurrentInstance,
+  h,
+  nextTick,
+  onBeforeUnmount,
+  onBeforeUpdate,
+  onMounted,
+  ref,
+  watch,
+  type PropType,
+} from "vue";
 
 export interface ReadingTab {
   /** 稳定标识，用于 ?tab=<key> 与面板 id；不得放笔记内容或原始搜索词（§6.3）。 */
@@ -24,7 +35,57 @@ export const TabNav = defineComponent({
     "update:active": (key: string) => typeof key === "string" && key.length > 0,
   },
   setup(props, { emit }) {
-    const items: HTMLButtonElement[] = [];
+    const tablistRef = ref<HTMLElement | null>(null);
+    const items: (HTMLButtonElement | null)[] = [];
+    const indicatorLeft = ref(0);
+    const indicatorWidth = ref(0);
+    const indicatorReady = ref(false);
+    let resizeObserver: ResizeObserver | null = null;
+
+    const syncIndicator = () => {
+      const activeIndex = props.tabs.findIndex((tab) => tab.key === props.active);
+      const activeEl = activeIndex >= 0 ? items[activeIndex] : null;
+      if (!activeEl || typeof activeEl.offsetWidth !== "number" || activeEl.offsetWidth <= 0) {
+        indicatorReady.value = false;
+        return;
+      }
+      indicatorLeft.value = activeEl.offsetLeft;
+      indicatorWidth.value = activeEl.offsetWidth;
+      indicatorReady.value = true;
+    };
+
+    const scheduleIndicatorSync = () => {
+      void nextTick(syncIndicator);
+    };
+
+    if (getCurrentInstance()) {
+      onBeforeUpdate(() => {
+        items.length = 0;
+      });
+
+      onMounted(() => {
+        scheduleIndicatorSync();
+        if (typeof ResizeObserver !== "undefined" && tablistRef.value) {
+          resizeObserver = new ResizeObserver(() => {
+            syncIndicator();
+          });
+          resizeObserver.observe(tablistRef.value);
+        }
+      });
+
+      onBeforeUnmount(() => {
+        resizeObserver?.disconnect();
+        resizeObserver = null;
+      });
+    }
+
+    watch(
+      () => [props.active, props.tabs] as const,
+      () => {
+        scheduleIndicatorSync();
+      },
+      { flush: "post" },
+    );
 
     const select = (key: string) => {
       if (key !== props.active) {
@@ -68,46 +129,62 @@ export const TabNav = defineComponent({
     return () =>
       h(
         "div",
-        { class: TAB_NAV_CLASS, role: "tablist", "aria-label": props.label },
-        props.tabs.map((tab, index) =>
-          h(
-            "button",
-            {
-              ref: (element: unknown) => {
-                if (element) {
-                  items[index] = element as HTMLButtonElement;
-                }
+        {
+          ref: tablistRef,
+          class: [TAB_NAV_CLASS, { "has-indicator": indicatorReady.value }],
+          role: "tablist",
+          "aria-label": props.label,
+        },
+        [
+          ...props.tabs.map((tab, index) =>
+            h(
+              "button",
+              {
+                ref: (element: unknown) => {
+                  items[index] = element ? (element as HTMLButtonElement) : null;
+                },
+                key: tab.key,
+                type: "button",
+                class: [
+                  `${TAB_NAV_CLASS}__tab`,
+                  { "is-active": tab.key === props.active },
+                ],
+                id: `yuejian-tab-${tab.key}`,
+                role: "tab",
+                "aria-selected": tab.key === props.active ? "true" : "false",
+                "aria-controls": `yuejian-panel-${tab.key}`,
+                // 走动式 tabindex：Tab 键进入当前选中项，方向键在组内移动。
+                tabindex: tab.key === props.active ? 0 : -1,
+                onClick: () => select(tab.key),
+                onKeydown: (event: KeyboardEvent) => onKeydown(event, index),
               },
-              key: tab.key,
-              type: "button",
-              class: [
-                `${TAB_NAV_CLASS}__tab`,
-                { "is-active": tab.key === props.active },
+              [
+                h("span", { class: `${TAB_NAV_CLASS}__label` }, tab.label),
+                tab.count
+                  ? h(
+                      "span",
+                      {
+                        class: `${TAB_NAV_CLASS}__count`,
+                        "aria-label": `共 ${tab.count} 项`,
+                      },
+                      String(tab.count),
+                    )
+                  : null,
               ],
-              id: `yuejian-tab-${tab.key}`,
-              role: "tab",
-              "aria-selected": tab.key === props.active ? "true" : "false",
-              "aria-controls": `yuejian-panel-${tab.key}`,
-              // 走动式 tabindex：Tab 键进入当前选中项，方向键在组内移动。
-              tabindex: tab.key === props.active ? 0 : -1,
-              onClick: () => select(tab.key),
-              onKeydown: (event: KeyboardEvent) => onKeydown(event, index),
-            },
-            [
-              h("span", { class: `${TAB_NAV_CLASS}__label` }, tab.label),
-              tab.count
-                ? h(
-                    "span",
-                    {
-                      class: `${TAB_NAV_CLASS}__count`,
-                      "aria-label": `共 ${tab.count} 项`,
-                    },
-                    String(tab.count),
-                  )
-                : null,
-            ],
+            ),
           ),
-        ),
+          h("span", {
+            key: "__indicator",
+            class: `${TAB_NAV_CLASS}__indicator`,
+            "aria-hidden": "true",
+            style: indicatorReady.value
+              ? {
+                  width: `${indicatorWidth.value}px`,
+                  transform: `translate3d(${indicatorLeft.value}px, 0, 0)`,
+                }
+              : undefined,
+          }),
+        ],
       );
   },
 });

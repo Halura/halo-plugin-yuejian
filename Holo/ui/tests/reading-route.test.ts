@@ -19,6 +19,9 @@
  *    - 会话探测完成前处于详情路由时展示中性加载态，不提前发起私密请求
  */
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createRenderer, nextTick, reactive, type VNode } from "vue";
 
@@ -218,7 +221,7 @@ describe("F04 Area 3: 书籍详情组件渲染与安全屏障（BookDetailPage�
 
     expect(text).toContain("参数错误");
     expect(text).toContain("不能同时指定 entry 与 publication");
-    expect(findByClass(vnode, "yuejian-feature__back-button")).toBeDefined();
+    expect(findByClass(vnode, "yuejian-detail__back")).toBeDefined();
     expect(getEntrySpy).not.toHaveBeenCalled();
     expect(getPublicBookSpy).not.toHaveBeenCalled();
   });
@@ -238,7 +241,7 @@ describe("F04 Area 3: 书籍详情组件渲染与安全屏障（BookDetailPage�
 
     expect(text).toContain("无权访问");
     expect(text).toContain("私人书籍详情仅主人可见");
-    expect(findByClass(vnode, "yuejian-feature__back-button")).toBeDefined();
+    expect(findByClass(vnode, "yuejian-detail__back")).toBeDefined();
     expect(getEntrySpy).not.toHaveBeenCalled();
   });
 
@@ -308,6 +311,13 @@ describe("F04 Area 3: 书籍详情组件渲染与安全屏障（BookDetailPage�
     // 验证 NoteEditor 是否被作为子组件挂载
     const editor = findByType(vnode, NoteEditor);
     expect(editor).toBeDefined();
+
+    // UI-R2（t4）：顶部「← 返回书架」链接；前台不提供导出与保存入口
+    const backLink = findByClass(vnode, "yuejian-detail__back");
+    expect(backLink).toBeDefined();
+    expect(textOf(backLink)).toContain("返回书架");
+    expect(text).not.toContain("导出");
+    expect(text).not.toContain("保存");
   });
 
   it("访客视角详情：只调用 getPublicBook（P组），绝不挂载 NoteEditor 或发起 O/C 请求", async () => {
@@ -349,6 +359,13 @@ describe("F04 Area 3: 书籍详情组件渲染与安全屏障（BookDetailPage�
     expect(findByType(vnode, NoteEditor)).toBeUndefined();
     expect(getEntrySpy).not.toHaveBeenCalled();
     expect(getPrivateNoteSpy).not.toHaveBeenCalled();
+
+    // UI-R2（t4）：访客详情是纯只读视图——无笔记编辑组件、无导出/编辑入口、不展示未公开状态
+    expect(findByClass(vnode, "yuejian-feature__editor")).toBeUndefined();
+    expect(findByClass(vnode, "yuejian-detail__back")).toBeDefined();
+    expect(text).not.toContain("导出");
+    expect(text).not.toContain("去 Console 编辑");
+    expect(text).not.toContain("阅读状态");
   });
 
   it("dirty 守卫与返回书架交互", async () => {
@@ -363,7 +380,7 @@ describe("F04 Area 3: 书籍详情组件渲染与安全屏障（BookDetailPage�
     const vnode = render();
 
     // 找到返回按钮并触发 click
-    const backBtn = findByClass(vnode, "yuejian-feature__back-button");
+    const backBtn = findByClass(vnode, "yuejian-detail__back");
     expect(backBtn).toBeDefined();
     const clickHandler = (backBtn?.props as Record<string, unknown>)?.onClick as () => void;
     expect(clickHandler).toBeDefined();
@@ -1025,6 +1042,19 @@ describe("UX-01 书籍详情页自动载入并完整展示章节目录（BookDet
     const fullText = textOf(vnode);
     expect(fullText).not.toContain("…");
     expect(fullText).not.toMatch(/共 \d+ 章/);
+
+    // UI-R2（t4）：单列滚动容器 + 01/02 序号徽标（data-chapter-index 驱动）+ 层级缩进
+    expect(findByClass(vnode, "yuejian-detail__chapters-wrap")).toBeDefined();
+    expect(String((ol?.props as Record<string, unknown>).class)).toContain(
+      "yuejian-detail__chapters-list",
+    );
+    expect(
+      items.map((li) => (li.props as Record<string, unknown>)["data-chapter-index"]),
+    ).toEqual(["01", "02", "03", "04", "05", "06", "07", "08"]);
+    expect(String((items[4].props as Record<string, unknown>).class)).toContain("is-level-2");
+    // 序号不进入 li 的文本：有序列表语义与朗读内容仍是章节标题本身
+    expect(textOf(items[0])).toBe("第1章 引言");
+    expect(textOf(items[4])).toBe("第5章 架构");
   });
 
   it("capabilities.chapters 为 false 或详情请求失败时，listChapters 调用次数为 0", async () => {
@@ -1124,6 +1154,7 @@ describe("UX-01 书籍详情页自动载入并完整展示章节目录（BookDet
     expect(alertNode).toBeDefined();
     expect((alertNode?.props as Record<string, unknown>)?.role).toBe("alert");
     expect(textOf(alertNode)).toContain("上游拉取章节失败");
+    expect(textOf(alertNode)).not.toContain("UPSTREAM_FAILED");
 
     const retryBtn = findRetryButton(errVnode);
     expect(retryBtn).toBeDefined();
@@ -1237,5 +1268,97 @@ describe("UX-01 书籍详情页自动载入并完整展示章节目录（BookDet
     expect(text).not.toContain("章节目录");
     expect(listChaptersSpy).not.toHaveBeenCalled();
     expect(getEntrySpy).not.toHaveBeenCalled();
+  });
+
+  it("详情页样式：章节目录单列（无多列网格）且固定高度内部滚动", () => {
+    const css = readFileSync(
+      resolve(import.meta.dirname, "../src/reading/features/book-detail.css"),
+      "utf8",
+    );
+
+    // 滚动容器：固定 max-height + 内部纵向滚动
+    const wrapIndex = css.indexOf(".yuejian-detail__chapters-wrap");
+    expect(wrapIndex).toBeGreaterThan(-1);
+    const wrapRule = css.slice(wrapIndex, wrapIndex + 400);
+    expect(wrapRule).toContain("max-height");
+    expect(wrapRule).toContain("overflow-y: auto");
+
+    // 单列：<ol> 用 flex column 纵向排布，整份样式里不出现多列网格
+    const listIndex = css.indexOf(".yuejian-detail__chapters-list");
+    expect(listIndex).toBeGreaterThan(-1);
+    expect(css.slice(listIndex, listIndex + 200)).toContain("flex-direction: column");
+    expect(css).not.toContain("grid-template-columns");
+
+    // 封面：固定宽度 + 3:4 + 顶部对齐，不被长简介拉伸（BL-05）
+    expect(css).toContain("aspect-ratio: 3 / 4");
+    expect(css).toContain("align-self: flex-start");
+
+    // 颜色只消费 --yuejian-* 令牌，不使用旧蓝色方案
+    expect(css.toLowerCase()).not.toContain("#2563eb");
+    expect(css).toContain("var(--yuejian-accent-ink)");
+  });
+
+  it("R2-04：章节与公开摘录错误态屏蔽 SKILL_UPGRADE_REQUIRED 且不拼接（ERROR_CODE）", async () => {
+    vi.spyOn(api, "getEntry").mockResolvedValue({
+      data: makeDetail("错误脱敏测试书", true),
+      meta: { requestId: "r2-04-entry", fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+    });
+    vi.spyOn(api, "listChapters").mockRejectedValue(
+      new YuejianApiError({
+        code: "SKILL_UPGRADE_REQUIRED",
+        status: 503,
+        retryable: true,
+        requestId: "r2-04-chap",
+        message: "微信读书 Skill 有新版本，请查看 SKILL.md（upgrade_url: https://example.com）",
+      }),
+    );
+
+    const { render } = setupDetailPage("?tab=shelf&entry=r2-04-entry", OWNER);
+    await flush();
+
+    const chapterAlert = findByClass(render(), "is-error");
+    const chapterText = textOf(chapterAlert);
+    expect(chapterText).toContain("微信读书服务暂时不可用，请稍后重试。");
+    expect(chapterText).not.toContain("SKILL_UPGRADE_REQUIRED");
+    expect(chapterText).not.toContain("SKILL.md");
+    expect(chapterText).not.toContain("upgrade_url");
+    expect(chapterText).not.toContain("微信读书 Skill 有新版本");
+
+    vi.restoreAllMocks();
+
+    vi.spyOn(api, "getPublicBook").mockResolvedValue({
+      data: {
+        publicationId: "pub-r204",
+        sourceType: "BOOK",
+        title: "公开摘录错误书",
+        author: "作者",
+        publishedAt: "2026-10-01T00:00:00Z",
+        sourceFetchedAt: "2026-10-01T00:00:00Z",
+      },
+      meta: { requestId: "r2-04-pub", fetchedAt: "2026-11-13T00:00:00Z", stale: false },
+    });
+    vi.spyOn(api, "listPublicBookAnnotations").mockRejectedValue(
+      new YuejianApiError({
+        code: "UPSTREAM_FAILED",
+        status: 502,
+        retryable: true,
+        requestId: "r2-04-ann",
+        message: "上游服务暂忙",
+      }),
+    );
+
+    const pubDetail = setupDetailPage("?tab=shelf&publication=pub-r204", null);
+    await flush();
+    const loadBtn = findAllByType(pubDetail.render(), "button").find((btn) =>
+      textOf(btn).includes("载入公开摘录"),
+    );
+    expect(loadBtn).toBeDefined();
+    ((loadBtn!.props as Record<string, unknown>).onClick as () => void)();
+    await flush();
+
+    const pubAlert = findByClass(pubDetail.render(), "is-error");
+    const pubAlertText = textOf(pubAlert);
+    expect(pubAlertText).toContain("上游服务暂忙");
+    expect(pubAlertText).not.toContain("UPSTREAM_FAILED");
   });
 });

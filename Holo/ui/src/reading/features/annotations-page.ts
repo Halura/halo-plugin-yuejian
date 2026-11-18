@@ -14,7 +14,15 @@
 //   点「核查书架」才提交 `LIBRARY` 同步。
 // - 切书/切 kind 走同一条「选择通道」key：旧请求被取消，写回前再复核 entryId+kind。
 
-import { defineComponent, h, onUnmounted, ref, shallowRef, type PropType } from "vue";
+import {
+  defineComponent,
+  h,
+  onUnmounted,
+  ref,
+  shallowRef,
+  type PropType,
+  type VNodeChild,
+} from "vue";
 
 import { StatePanel } from "../components/state-panel";
 import {
@@ -31,10 +39,12 @@ import {
   RequestAbortedError,
   RequestSequencer,
 } from "../../shared/http";
-import { formatChineseDateTime } from "../../shared/format";
+import { formatChineseDateTime, formatUserErrorMessage } from "../../shared/format";
 import { createLoader, pageSummary, renderLoadState } from "./loadable";
 import { renderOwnerOnly } from "./note-editor";
-import { createSyncRunner, describeSync } from "./sync-run";
+import { createSyncRunner, syncStateLabel } from "./sync-run";
+
+import "./annotations.css";
 
 /** 笔记本列表每页条数（服务端 size 上限 100；50 足够，翻页可见后续）。 */
 const NOTEBOOKS_PAGE_SIZE = 50;
@@ -280,78 +290,73 @@ export const AnnotationsPage = defineComponent({
       sequencer.cancelAll();
     });
 
-    return () => {
-      const owner = props.owner;
-      if (!owner) {
-        return renderOwnerOnly();
-      }
-      const book = selected.value;
-
-      const renderAnnotation = (item: AnnotationItem) => {
-        const kindClass = item.kind === "THOUGHT" ? "is-thought" : "is-highlight";
-        const kindLabel = KIND_LABELS[item.kind];
-        return h(
-          "li",
-          {
-            key: item.annotationId,
-            class: `yuejian-feature__annotation ${kindClass}`,
-          },
-          [
-            h("div", { class: "yuejian-feature__annotation-head" }, [
-              h("span", { class: `yuejian-feature__annotation-kind ${kindClass}` }, kindLabel),
-            ]),
-            h("p", { class: "yuejian-feature__annotation-text" }, item.text ?? "（无正文）"),
-            item.abstractText
-              ? h("p", { class: "yuejian-feature__annotation-abstract" }, item.abstractText)
-              : null,
+    const renderAnnotation = (item: AnnotationItem, index: number): VNodeChild => {
+      const isThought = item.kind === "THOUGHT";
+      const kindClass = isThought ? "is-thought" : "is-highlight";
+      const kindLabel = KIND_LABELS[item.kind];
+      // UX-04：三重视觉区分只由 CSS 决定（标签/外框/底色），DOM 语义保持一致，
+      // 旧的 yuejian-feature__annotation + is-highlight/is-thought 钩子继续保留供既有断言与样式复用。
+      return h(
+        "li",
+        {
+          key: item.annotationId,
+          class: `yuejian-annotations__card yuejian-feature__annotation ${kindClass}`,
+          style: `--item-idx:${index}`,
+        },
+        [
+          h("div", { class: "yuejian-annotations__head" }, [
+            h("span", { class: `yuejian-annotations__kind ${kindClass}` }, kindLabel),
             h(
-              "p",
-              { class: "yuejian-feature__list-meta" },
-              [
-                item.chapterTitle ?? "",
-                formatChineseDateTime(item.createdAt),
-              ]
+              "span",
+              { class: "yuejian-annotations__meta" },
+              [item.chapterTitle ?? "", formatChineseDateTime(item.createdAt)]
                 .filter(Boolean)
                 .join(" · "),
             ),
-          ],
-        );
-      };
+          ]),
+          h("p", { class: "yuejian-annotations__text" }, item.text ?? "（无正文）"),
+          item.abstractText
+            ? h("p", { class: "yuejian-annotations__abstract" }, item.abstractText)
+            : null,
+        ],
+      );
+    };
 
-      const renderPager = (params: {
-        page: number;
-        size: number;
-        total: number;
-        onGo: (page: number) => void;
-        label: string;
-      }) => {
-        const totalPages = Math.max(1, Math.ceil(params.total / Math.max(1, params.size)));
-        return h("div", { class: "yuejian-feature__pager" }, [
-          h("span", {}, `${params.label} ${pageSummary(params.page, params.size, params.total)}`),
-          h(
-            "button",
-            {
-              type: "button",
-              class: "yuejian-feature__button",
-              disabled: params.page <= 1,
-              onClick: () => params.onGo(Math.max(1, params.page - 1)),
-            },
-            "上一页",
-          ),
-          h(
-            "button",
-            {
-              type: "button",
-              class: "yuejian-feature__button",
-              disabled: params.page >= totalPages,
-              onClick: () => params.onGo(Math.min(totalPages, params.page + 1)),
-            },
-            "下一页",
-          ),
-        ]);
-      };
+    const renderPager = (params: {
+      page: number;
+      size: number;
+      total: number;
+      onGo: (page: number) => void;
+      label: string;
+    }) => {
+      const totalPages = Math.max(1, Math.ceil(params.total / Math.max(1, params.size)));
+      return h("div", { class: "yuejian-feature__pager" }, [
+        h("span", {}, `${params.label} ${pageSummary(params.page, params.size, params.total)}`),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "yuejian-feature__button",
+            disabled: params.page <= 1,
+            onClick: () => params.onGo(Math.max(1, params.page - 1)),
+          },
+          "上一页",
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "yuejian-feature__button",
+            disabled: params.page >= totalPages,
+            onClick: () => params.onGo(Math.min(totalPages, params.page + 1)),
+          },
+          "下一页",
+        ),
+      ]);
+    };
 
-      const renderBooks = renderLoadState(notebooks.state.value, {
+    const renderBooks = (): VNodeChild =>
+      renderLoadState(notebooks.state.value, {
         empty: appliedQuery.value ? "没有匹配的书" : "还没有任何划线与想法",
         emptyDescription: appliedQuery.value
           ? "换个关键词试试。"
@@ -359,27 +364,32 @@ export const AnnotationsPage = defineComponent({
         rows: 4,
         onRetry: () => void loadNotebooks(),
         render: (data) =>
-          h("div", { class: "yuejian-feature__list" }, [
-            ...data.items.map((item) =>
-              h(
-                "button",
-                {
-                  key: item.entryId,
-                  type: "button",
-                  class: [
-                    "yuejian-feature__list-item",
-                    { "is-active": selected.value?.entryId === item.entryId },
+          h("div", { class: "yuejian-annotations__books" }, [
+            h(
+              "div",
+              { class: "yuejian-feature__list" },
+              data.items.map((item) =>
+                h(
+                  "button",
+                  {
+                    key: item.entryId,
+                    type: "button",
+                    class: [
+                      "yuejian-feature__list-item",
+                      "yuejian-annotations__book",
+                      { "is-active": selected.value?.entryId === item.entryId },
+                    ],
+                    onClick: () => selectBook({ entryId: item.entryId, title: item.title }),
+                  },
+                  [
+                    h("span", { class: "yuejian-feature__list-title" }, item.title),
+                    h(
+                      "span",
+                      { class: "yuejian-feature__list-meta" },
+                      `划线 ${item.highlightCount ?? "未知"} · 想法 ${item.thoughtCount ?? "未知"}`,
+                    ),
                   ],
-                  onClick: () => selectBook({ entryId: item.entryId, title: item.title }),
-                },
-                [
-                  h("span", { class: "yuejian-feature__list-title" }, item.title),
-                  h(
-                    "span",
-                    { class: "yuejian-feature__list-meta" },
-                    `划线 ${item.highlightCount ?? "未知"} · 想法 ${item.thoughtCount ?? "未知"}`,
-                  ),
-                ],
+                ),
               ),
             ),
             renderPager({
@@ -392,115 +402,113 @@ export const AnnotationsPage = defineComponent({
           ]),
       });
 
-      const renderAnnotationsPanel = () => {
-        const current = annotations.state.value;
-        return renderLoadState(current, {
-          empty: `这本书没有${KIND_LABELS[kind.value]}`,
-          onRetry: () => void loadAnnotations(),
-          render: (data) => {
-            const diagnostic = h(
-              "p",
-              { class: "yuejian-feature__hint" },
-              `本地 ${data.total} 条 · 远端计数 ${data.remoteTotal ?? "未知"} · 完整性 ${data.completeness ?? "未知"} · 状态 ${data.state}`,
-            );
-            if (data.items.length === 0) {
-              const unfetched = data.state === "UNFETCHED";
-              const knownRemote = typeof data.remoteTotal === "number" ? data.remoteTotal : null;
-              const title = unfetched
-                ? knownRemote !== null && knownRemote > 0
-                  ? `尚未缓存${KIND_LABELS[kind.value]}（远端已知 ${knownRemote} 条）`
-                  : `尚未缓存${KIND_LABELS[kind.value]}`
-                : `这本书没有${KIND_LABELS[kind.value]}`;
-              const description = unfetched
-                ? "本地只有缓存；点上方「抓取本书笔记」显式同步一次（只请求 ANNOTATIONS，不会自动出站）。"
-                : "远端计数为 0，本地也没有缓存——这本书确实没有该类内容。";
-              return h("div", {}, [
-                h(StatePanel, { variant: "empty", title, description }),
-                diagnostic,
-                knownRemote !== null && data.total < knownRemote
-                  ? h(
-                      "p",
-                      { class: "yuejian-feature__hint" },
-                      `不完整：本地 ${data.total} 条 / 远端 ${knownRemote} 条。`,
-                    )
-                  : null,
-              ]);
-            }
-            return h("div", {}, [
+    /** 把契约状态码翻成读者能看懂的中文（不直出 FRESH/UNFETCHED/COMPLETE 等内部取值）。 */
+    const stateText = (value: "FRESH" | "UNFETCHED"): string =>
+      value === "UNFETCHED" ? "尚未缓存" : "已同步";
+    const completenessText = (value: string | null): string =>
+      value === "COMPLETE" ? "完整" : value === "PARTIAL" ? "部分" : "未知";
+
+    const renderAnnotationsPanel = (): VNodeChild => {
+      const current = annotations.state.value;
+      return renderLoadState(current, {
+        empty: `这本书没有${KIND_LABELS[kind.value]}`,
+        onRetry: () => void loadAnnotations(),
+        render: (data) => {
+          const knownRemote = typeof data.remoteTotal === "number" ? data.remoteTotal : null;
+          const diagnostic = h(
+            "p",
+            { class: "yuejian-annotations__diagnostic" },
+            `本地 ${data.total} 条 · 远端已知 ${knownRemote === null ? "未知" : `${knownRemote} 条`} · 同步状态：${stateText(data.state)} · 完整性：${completenessText(data.completeness)}`,
+          );
+          if (data.items.length === 0) {
+            const unfetched = data.state === "UNFETCHED";
+            const title = unfetched
+              ? knownRemote !== null && knownRemote > 0
+                ? `尚未缓存${KIND_LABELS[kind.value]}（远端已知 ${knownRemote} 条）`
+                : `尚未缓存${KIND_LABELS[kind.value]}`
+              : `这本书没有${KIND_LABELS[kind.value]}`;
+            const description = unfetched
+              ? "本地只有缓存；点上方「抓取本书笔记」同步一次即可（不会自动同步）。"
+              : "远端计数为 0，本地也没有缓存——这本书确实没有该类内容。";
+            return h("div", { class: "yuejian-annotations__books" }, [
+              h(StatePanel, { variant: "empty", title, description }),
               diagnostic,
-              h("ul", { class: "yuejian-feature__annotations" }, data.items.map(renderAnnotation)),
-              renderPager({
-                page: data.page,
-                size: data.size,
-                total: data.total,
-                label: KIND_LABELS[kind.value],
-                onGo: (target) => void loadAnnotations(target),
-              }),
+              knownRemote !== null && data.total < knownRemote
+                ? h(
+                    "p",
+                    { class: "yuejian-feature__hint" },
+                    `不完整：本地 ${data.total} 条 / 远端 ${knownRemote} 条。`,
+                  )
+                : null,
             ]);
-          },
+          }
+          return h("div", { class: "yuejian-annotations__books" }, [
+            diagnostic,
+            h("ul", { class: "yuejian-annotations__items" }, data.items.map(renderAnnotation)),
+            renderPager({
+              page: data.page,
+              size: data.size,
+              total: data.total,
+              label: KIND_LABELS[kind.value],
+              onGo: (target) => void loadAnnotations(target),
+            }),
+          ]);
+        },
+      });
+    };
+
+    const renderDetail = (): VNodeChild => {
+      const book = selected.value;
+      if (!book) {
+        return h(StatePanel, {
+          variant: "info",
+          title: "选择左侧一本书",
+          description: "从左侧选择一本书，查看已同步的划线与想法。",
         });
-      };
+      }
 
-      const renderDetail = () => {
-        if (!book) {
-          return h(StatePanel, {
-            variant: "info",
-            title: "选择左侧一本书",
-            description: "从左侧选择一本书，查看已同步的划线与想法。",
-          });
-        }
+      return h("div", { class: "yuejian-annotations__books" }, [
+        renderLoadState(detail.state.value, {
+          empty: "条目不存在",
+          onRetry: () => void loadAnnotations(),
+          render: () => h("div", {}),
+        }),
+        renderAnnotationsPanel(),
+      ]);
+    };
 
-        return h("div", {}, [
-          renderLoadState(detail.state.value, {
-            empty: "条目不存在",
-            onRetry: () => void loadAnnotations(),
-            render: () => h("div", {}),
-          }),
-          h("div", { class: "yuejian-feature__toolbar" }, [
-            sync
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "yuejian-feature__button",
-                    disabled: sync.busy.value,
-                    onClick: () => void runSyncAnnotations(),
-                  },
-                  sync.busy.value ? "抓取中…" : "抓取本书笔记",
-                )
-              : null,
-            h(
-              "button",
-              { type: "button", class: "yuejian-feature__button", onClick: () => void loadAnnotations() },
-              "刷新笔记",
-            ),
-          ]),
-          renderAnnotationsPanel(),
-        ]);
-      };
-
+    return () => {
+      const owner = props.owner;
+      if (!owner) {
+        return renderOwnerOnly();
+      }
+      const book = selected.value;
       const syncSnapshot = sync?.snapshot.value ?? null;
       const syncFailed =
         syncSnapshot !== null &&
         (syncSnapshot.state === "FAILED" || syncSnapshot.state === "PARTIAL");
 
-      return h("div", { class: "yuejian-feature" }, [
+      return h("div", { class: "yuejian-annotations" }, [
         h("div", { class: "yuejian-feature__toolbar" }, [
           h("label", { class: "yuejian-feature__field is-inline" }, [
             h("span", {}, "筛选"),
-            h("select", {
-              value: kind.value,
-              onChange: (event: Event) => {
-                kind.value = (event.target as HTMLSelectElement).value as AnnotationKind;
-                annotationPage.value = 1;
-                rememberSelection();
-                void loadAnnotations(1);
+            h(
+              "select",
+              {
+                value: kind.value,
+                onChange: (event: Event) => {
+                  kind.value = (event.target as HTMLSelectElement).value as AnnotationKind;
+                  annotationPage.value = 1;
+                  rememberSelection();
+                  void loadAnnotations(1);
+                },
               },
-            }, [
-              h("option", { value: "HIGHLIGHT" }, KIND_LABELS.HIGHLIGHT),
-              h("option", { value: "THOUGHT" }, KIND_LABELS.THOUGHT),
-              h("option", { value: "BOOKMARK" }, KIND_LABELS.BOOKMARK),
-            ]),
+              [
+                h("option", { value: "HIGHLIGHT" }, KIND_LABELS.HIGHLIGHT),
+                h("option", { value: "THOUGHT" }, KIND_LABELS.THOUGHT),
+                h("option", { value: "BOOKMARK" }, KIND_LABELS.BOOKMARK),
+              ],
+            ),
           ]),
           h("label", { class: "yuejian-feature__field is-inline" }, [
             h("span", {}, "找书"),
@@ -544,28 +552,83 @@ export const AnnotationsPage = defineComponent({
             : null,
         ]),
         restoreNotice.value
-          ? h("div", { class: "yuejian-feature__notice", role: "status" }, restoreNotice.value)
+          ? h("div", { class: "yuejian-notice", role: "status" }, restoreNotice.value)
           : null,
         syncSnapshot
           ? h(
               "p",
               { class: syncFailed ? "yuejian-feature__hint is-error" : "yuejian-feature__hint" },
-              `同步作业 ${syncSnapshot.runId.slice(0, 8)}… ${describeSync(syncSnapshot)}${syncSnapshot.timedOut ? "（仍在运行，可稍后刷新）" : ""}`,
+              `最近一次同步：${syncStateLabel(syncSnapshot.state)}${syncSnapshot.timedOut ? "（仍在运行，可稍后刷新）" : ""}`,
             )
           : null,
         sync?.errorMessage.value
-          ? h("div", { class: "yuejian-feature__notice is-error", role: "alert" }, sync.errorMessage.value)
+          ? h(
+              "div",
+              { class: "yuejian-notice is-error", role: "alert" },
+              formatUserErrorMessage(sync.errorMessage.value, undefined, "同步提交失败，请稍后重试。"),
+            )
           : null,
         syncFailed && syncSnapshot?.message
           ? h(
               "div",
-              { class: "yuejian-feature__notice is-error", role: "status" },
-              `上游同步未完全成功：${syncSnapshot.message}。本地缓存已保留，可稍后重试。`,
+              { class: "yuejian-notice is-error", role: "status" },
+              `上游同步未完全成功：${formatUserErrorMessage(syncSnapshot.message, undefined, "请稍后重试").replace(/。+$/, "")}。本地缓存已保留，可稍后重试。`,
             )
           : null,
         h("div", { class: "yuejian-feature__split" }, [
-          h("div", { class: "yuejian-feature__split-main" }, [renderBooks]),
-          h("div", { class: "yuejian-feature__split-side" }, [renderDetail()]),
+          h("div", { class: "yuejian-feature__split-main" }, [
+            h(
+              "section",
+              { class: "yuejian-annotations__panel", "aria-label": "笔记书目" },
+              [
+                h("div", { class: "yuejian-annotations__panel-head" }, [
+                  h("h2", { class: "yuejian-annotations__panel-title" }, "笔记书目"),
+                ]),
+                renderBooks(),
+              ],
+            ),
+          ]),
+          h("div", { class: "yuejian-feature__split-side" }, [
+            h(
+              "section",
+              { class: "yuejian-annotations__panel", "aria-label": "划线与想法" },
+              [
+                h("div", { class: "yuejian-annotations__panel-head" }, [
+                  h(
+                    "h2",
+                    { class: "yuejian-annotations__panel-title" },
+                    book ? book.title : "划线与想法",
+                  ),
+                  book
+                    ? h("div", { class: "yuejian-annotations__panel-actions" }, [
+                        sync
+                          ? h(
+                              "button",
+                              {
+                                type: "button",
+                                class: "yuejian-feature__button",
+                                disabled: sync.busy.value,
+                                onClick: () => void runSyncAnnotations(),
+                              },
+                              sync.busy.value ? "抓取中…" : "抓取本书笔记",
+                            )
+                          : null,
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            class: "yuejian-feature__button",
+                            onClick: () => void loadAnnotations(),
+                          },
+                          "刷新笔记",
+                        ),
+                      ])
+                    : null,
+                ]),
+                renderDetail(),
+              ],
+            ),
+          ]),
         ]),
       ]);
     };

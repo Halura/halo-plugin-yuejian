@@ -26,7 +26,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRenderer, h, nextTick, type Component } from "vue";
 
 import * as api from "../src/shared/api";
+import { YuejianApiError } from "../src/shared/http";
 import { AnnotationsPage } from "../src/reading/features/annotations-page";
+import { ExcerptsPage } from "../src/reading/features/excerpts-page";
 
 /* ------------------------------------------------------------------ 最小 host */
 
@@ -317,6 +319,35 @@ describe("F06：划线与想法页缓存优先", () => {
     );
     expect(textOf(root)).toContain("cached-highlight-e1");
     expect(submit).not.toHaveBeenCalled();
+
+    // UI-R2（t6）：卡片带三重区分钩子（新视觉类 + 旧断言类），页面保持纯查看
+    const cards = findAll(
+      root,
+      (node) =>
+        typeof node.props.class === "string" &&
+        node.props.class.includes("yuejian-annotations__card"),
+    );
+    expect(cards).toHaveLength(1);
+    expect(cards[0].props.class).toContain("is-highlight");
+    expect(cards[0].props.class).toContain("yuejian-feature__annotation");
+    const kindTags = findAll(
+      root,
+      (node) =>
+        typeof node.props.class === "string" &&
+        node.props.class.includes("yuejian-annotations__kind"),
+    );
+    expect(kindTags).toHaveLength(1);
+    expect(kindTags[0].props.class).toContain("is-highlight");
+
+    const pageText = textOf(root);
+    expect(pageText).not.toContain("私人笔记");
+    expect(pageText).not.toContain("去 Console 编辑");
+    const allButtons = findAll(root, (node) => node.type === "button").map((btn) =>
+      textOf(btn).trim(),
+    );
+    for (const forbidden of ["发布", "撤回", "编辑", "删除"]) {
+      expect(allButtons.join(" ")).not.toContain(forbidden);
+    }
   });
 
   it("切 tab 后重建页面：恢复上次选书并直接渲染缓存（仍无同步请求）", async () => {
@@ -419,8 +450,12 @@ describe("F06：划线与想法页缓存优先", () => {
     const text = textOf(root);
     expect(text).toContain("尚未缓存");
     expect(text).toContain("远端已知 3 条");
-    expect(text).toContain("完整性 PARTIAL");
+    // 诊断条只显示中文：不直出 PARTIAL/UNFETCHED 等契约内部取值
+    expect(text).toContain("完整性：部分");
+    expect(text).toContain("同步状态：尚未缓存");
     expect(text).toContain("不完整");
+    expect(text).not.toContain("PARTIAL");
+    expect(text).not.toContain("UNFETCHED");
     expect(buttonsByText(root, "抓取本书笔记")).toHaveLength(1);
     expect(submit).not.toHaveBeenCalled();
   });
@@ -472,6 +507,64 @@ describe("F06：划线与想法页缓存优先", () => {
     expect(textOf(root)).toContain("上游超时");
   }, 10_000);
 
+  it("R2-04：同步状态消息与提交报错屏蔽 SKILL_UPGRADE_REQUIRED 与原始错误码", async () => {
+    vi.spyOn(api, "submitSyncRun")
+      .mockRejectedValueOnce(
+        new YuejianApiError({
+          code: "UPSTREAM_FAILED",
+          status: 502,
+          retryable: true,
+          requestId: "r-ann-fail",
+          message: "上游抓取暂不可用",
+        }),
+      )
+      .mockResolvedValueOnce(
+        envelope({ runId: "run-r204", created: true, kind: "BOOK", state: "QUEUED" }),
+      );
+    vi.spyOn(api, "getSyncRun").mockResolvedValue(
+      envelope({
+        runId: "run-r204",
+        kind: "BOOK",
+        entryId: "e-1",
+        trigger: "MANUAL",
+        state: "FAILED",
+        startedAt: null,
+        finishedAt: null,
+        message: "微信读书 Skill 有新版本，请升级 skill（SKILL.md / upgrade_url）",
+        components: [{ name: "ANNOTATIONS", itemCount: 0, state: "FAILED", message: "SKILL_UPGRADE_REQUIRED" }],
+        retryable: true,
+        retryHint: null,
+      }),
+    );
+
+    mountPage();
+    await flush();
+    const books = findAll(root, (node) =>
+      typeof node.props.class === "string" && node.props.class.includes("yuejian-feature__list-item"),
+    );
+    click(books[0]);
+    await flush();
+
+    // 第一次触发：提交报错剥离（UPSTREAM_FAILED）
+    click(buttonsByText(root, "抓取本书笔记")[0]);
+    await flush(6);
+    const submitErrText = textOf(root);
+    expect(submitErrText).toContain("上游抓取暂不可用");
+    expect(submitErrText).not.toContain("UPSTREAM_FAILED");
+
+    // 第二次触发：轮询终态消息命中 Skill 升级特征时映射为通用服务不可用提示
+    click(buttonsByText(root, "抓取本书笔记")[0]);
+    await new Promise((resolve) => setTimeout(resolve, 1700));
+    await flush(8);
+
+    const runErrText = textOf(root);
+    expect(runErrText).toContain("上游同步未完全成功：微信读书服务暂时不可用，请稍后重试。本地缓存已保留，可稍后重试。");
+    expect(runErrText).not.toContain("SKILL_UPGRADE_REQUIRED");
+    expect(runErrText).not.toContain("SKILL.md");
+    expect(runErrText).not.toContain("upgrade_url");
+    expect(runErrText).not.toContain("。。");
+  }, 10_000);
+
   it("notebooks 与 annotations 分页都能请求下一页", async () => {
     vi.spyOn(api, "listNotebooks").mockResolvedValue(
       notebooksPage([notebook("e-1", "书一")], 1, 120),
@@ -508,5 +601,111 @@ describe("F06：划线与想法页缓存优先", () => {
       OWNER,
       expect.anything(),
     );
+  });
+});
+
+/* --------------------------------------------------------------- UI-R2（t6）：访客摘录 */
+
+describe("UI-R2（t6）：访客摘录只走 P 组，且保持三重区分与纯查看", () => {
+  let app: ReturnType<ReturnType<typeof createHostRenderer>["createApp"]> | null = null;
+  let root: HostNode;
+
+  afterEach(() => {
+    app?.unmount();
+    app = null;
+    vi.restoreAllMocks();
+  });
+
+  it("只调用 P 组 listPublicAnnotations，渲染划线/想法两类卡片，时间不直出 ISO", async () => {
+    const publicSpy = vi.spyOn(api, "listPublicAnnotations").mockResolvedValue(
+      envelope({
+        items: [
+          {
+            publicationId: "pub-h",
+            bookPublicationId: "pub-book",
+            bookTitle: "书甲",
+            kind: "HIGHLIGHT" as const,
+            text: "公开划线内容",
+            abstract: null,
+            chapterTitle: "第一章",
+            publishedAt: "2026-10-01T00:00:00Z",
+          },
+          {
+            publicationId: "pub-t",
+            bookPublicationId: "pub-book",
+            bookTitle: "书甲",
+            kind: "THOUGHT" as const,
+            text: "公开想法内容",
+            abstract: "引用的公开原文",
+            chapterTitle: "第二章",
+            publishedAt: "2026-10-02T00:00:00Z",
+          },
+        ],
+        page: 1,
+        size: 20,
+        total: 2,
+      }) as never,
+    );
+    const ownerOnlySpies = [
+      vi.spyOn(api, "listNotebooks"),
+      vi.spyOn(api, "getEntry"),
+      vi.spyOn(api, "listEntryAnnotations"),
+      vi.spyOn(api, "submitSyncRun"),
+      vi.spyOn(api, "getPrivateNote"),
+      vi.spyOn(api, "listOwnerPublications"),
+    ];
+
+    const renderer = createHostRenderer();
+    root = hostNode("root");
+    const Root = {
+      name: "ExcerptsTestRoot",
+      setup() {
+        return () => h(ExcerptsPage as Component);
+      },
+    };
+    app = renderer.createApp(Root);
+    app.mount(root);
+    await flush();
+
+    expect(publicSpy).toHaveBeenCalledTimes(1);
+    for (const spy of ownerOnlySpies) {
+      expect(spy).not.toHaveBeenCalled();
+    }
+
+    const text = textOf(root);
+    expect(text).toContain("公开划线内容");
+    expect(text).toContain("公开想法内容");
+    expect(text).toContain("引用的公开原文");
+    expect(text).toContain("划线");
+    expect(text).toContain("想法");
+    // 时间本地化：不直出后端 ISO 串
+    expect(text).not.toContain("2026-10-01T00:00:00Z");
+    expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
+
+    const cards = findAll(
+      root,
+      (node) =>
+        typeof node.props.class === "string" &&
+        node.props.class.includes("yuejian-annotations__card"),
+    );
+    expect(cards).toHaveLength(2);
+    expect(cards[0].props.class).toContain("is-highlight");
+    expect(cards[1].props.class).toContain("is-thought");
+
+    const kinds = findAll(
+      root,
+      (node) =>
+        typeof node.props.class === "string" &&
+        node.props.class.includes("yuejian-annotations__kind"),
+    );
+    expect(kinds).toHaveLength(2);
+
+    // 纯查看：没有任何发布/撤回/编辑按钮
+    const buttonTexts = findAll(root, (node) => node.type === "button").map((btn) =>
+      textOf(btn).trim(),
+    );
+    for (const forbidden of ["发布", "撤回", "编辑", "删除"]) {
+      expect(buttonTexts.join(" ")).not.toContain(forbidden);
+    }
   });
 });

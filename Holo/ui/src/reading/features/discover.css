@@ -1,0 +1,583 @@
+/* 发现页专属样式（UI-R2 / t8，仅承载 .yuejian-discover__* 样式）。
+ *
+ * 外观依据 docs/design/ui-refresh/06-discover.html：搜索框 + 正下方绝对定位下拉浮层、
+ * 「为你推荐」卡片网格、关键词高亮、同步状态行。
+ *
+ * 约束边界（沿 shelf.css / features.css 口径）：
+ * - 全部选择器限定在 .yuejian-root 作用域内，且只使用 .yuejian-discover__* 前缀；
+ *   UX-06 锚点类（yuejian-feature__search / __search-dropdown）保留在 DOM 但不在此挂样式；
+ * - 不重定义 .yuejian-root 令牌变量，不硬编码任何色值（含旧蓝色主色与后备色），
+ *   全部颜色消费 reading.css 的全局 --yuejian-* 令牌，派生色用 color-mix；
+ * - 浅色前景强调一律 --yuejian-accent-ink（薄荷绿在浅色底上对比度不足，见 reading.css 注释）；
+ * - 适配 375 / 420 / 768 / 1024 / 1440px，容器 min-width: 0，无横向溢出；
+ * - 动效消费全局过渡令牌，prefers-reduced-motion 由 reading.css 统一降级为 1ms。
+ */
+
+/* ------------------------------------------------------------ 进场动效 */
+
+@keyframes yuejian-discover-dropdown-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes yuejian-discover-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ------------------------------------------------------------ 页面根容器 */
+
+.yuejian-root .yuejian-discover {
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------ 搜索容器（浮层定位基准） */
+
+.yuejian-root .yuejian-discover__search {
+  position: relative;
+  z-index: 40;
+  min-width: 0;
+  padding: 16px 19px;
+  background: var(--yuejian-bg);
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius-lg);
+  box-shadow: var(--yuejian-shadow-sm);
+  transition:
+    border-color var(--yuejian-transition),
+    box-shadow var(--yuejian-transition);
+}
+
+.yuejian-root .yuejian-discover__search.is-dropdown-open {
+  border-color: var(--yuejian-accent-ink);
+  box-shadow:
+    0 0 0 3px var(--yuejian-accent-soft),
+    var(--yuejian-shadow-sm);
+}
+
+.yuejian-root .yuejian-discover__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-discover__input-wrap {
+  position: relative;
+  display: flex;
+  flex: 1 1 320px;
+  align-items: center;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-discover__input-icon {
+  position: absolute;
+  left: 12px;
+  width: 16px;
+  height: 16px;
+  color: var(--yuejian-text-muted);
+  pointer-events: none;
+}
+
+.yuejian-root .yuejian-discover__input {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 36px 9px 38px;
+  border: 1px solid var(--yuejian-border-strong);
+  border-radius: var(--yuejian-radius-sm);
+  background: var(--yuejian-bg-elevated);
+  color: var(--yuejian-text);
+  font: inherit;
+  font-size: 0.9rem;
+  transition:
+    border-color var(--yuejian-transition-fast),
+    background-color var(--yuejian-transition-fast),
+    box-shadow var(--yuejian-transition-fast);
+}
+
+.yuejian-root .yuejian-discover__input:focus {
+  outline: none;
+  border-color: var(--yuejian-accent-ink);
+  background: var(--yuejian-bg);
+  box-shadow: 0 0 0 3px var(--yuejian-accent-soft);
+}
+
+/* 自定义清空按钮在位，隐藏原生 search 取消钮，避免双清空钮 */
+.yuejian-root .yuejian-discover__input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.yuejian-root .yuejian-discover__clear {
+  position: absolute;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--yuejian-surface);
+  color: var(--yuejian-text-secondary);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition:
+    background-color var(--yuejian-transition-fast),
+    color var(--yuejian-transition-fast);
+}
+
+.yuejian-root .yuejian-discover__clear:hover {
+  background: var(--yuejian-border);
+  color: var(--yuejian-text);
+}
+
+/* ------------------------------------------------------------ 正下方下拉浮层 */
+
+.yuejian-root .yuejian-discover__dropdown {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  z-index: 50;
+  max-height: 460px;
+  overflow-y: auto;
+  padding: 15px 18px;
+  background: var(--yuejian-bg);
+  border: 1px solid var(--yuejian-accent-ink);
+  border-radius: var(--yuejian-radius-lg);
+  box-shadow: var(--yuejian-shadow-md);
+  transform-origin: top center;
+  animation: yuejian-discover-dropdown-in 220ms var(--yuejian-ease-out) both;
+}
+
+.yuejian-root .yuejian-discover__dropdown-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--yuejian-border);
+}
+
+.yuejian-root .yuejian-discover__dropdown-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.yuejian-root .yuejian-discover__dropdown-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.76rem;
+  color: var(--yuejian-text-muted);
+}
+
+.yuejian-root .yuejian-discover__kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--yuejian-border);
+  border-radius: 4px;
+  background: var(--yuejian-surface);
+  color: var(--yuejian-text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.7rem;
+}
+
+/* 共享按钮的小尺寸修饰（浮层头部收起 / 加载更多）：提高特异性确保覆盖共享尺寸 */
+.yuejian-root .yuejian-feature__button.yuejian-discover__btn-sm {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 0.78rem;
+}
+
+.yuejian-root .yuejian-discover__dropdown-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-discover__dropdown-item {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+  min-width: 0;
+  padding: 11px 13px;
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius);
+  background: var(--yuejian-bg);
+  transition:
+    border-color var(--yuejian-transition-fast),
+    transform var(--yuejian-transition-fast),
+    box-shadow var(--yuejian-transition-fast);
+}
+
+.yuejian-root .yuejian-discover__dropdown-item:hover {
+  border-color: var(--yuejian-accent-ink);
+  box-shadow: var(--yuejian-shadow-sm);
+  transform: translateX(2px);
+}
+
+.yuejian-root .yuejian-discover__thumb {
+  width: 54px;
+  flex-shrink: 0;
+  align-self: flex-start;
+}
+
+.yuejian-root .yuejian-discover__dropdown-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-discover__dropdown-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-discover__dropdown-title {
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--yuejian-text);
+  overflow-wrap: anywhere;
+}
+
+.yuejian-root .yuejian-discover__dropdown-sub {
+  font-size: 0.8rem;
+  color: var(--yuejian-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* 覆盖共享 __actions 的横排布局：浮层内动作竖排靠右（特异性高于共享规则） */
+.yuejian-root .yuejian-discover__dropdown .yuejian-discover__dropdown-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: flex-start;
+  gap: 6px;
+  margin-top: 0;
+}
+
+.yuejian-root .yuejian-discover__sync-btn {
+  white-space: nowrap;
+}
+
+.yuejian-root .yuejian-discover__sync-status {
+  min-height: 1.1rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--yuejian-accent-ink);
+}
+
+.yuejian-root .yuejian-discover__sync-status.is-error {
+  color: var(--yuejian-danger);
+}
+
+.yuejian-root .yuejian-discover__dropdown-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 13px;
+  padding-top: 11px;
+  border-top: 1px solid var(--yuejian-border);
+}
+
+.yuejian-root .yuejian-discover__cursor-hint {
+  font-size: 0.76rem;
+  color: var(--yuejian-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------------ 徽章与关键词高亮 */
+
+.yuejian-root .yuejian-discover__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--yuejian-surface);
+  color: var(--yuejian-text-secondary);
+  font-size: 0.73rem;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.yuejian-root .yuejian-discover__chip.is-accent {
+  background: var(--yuejian-accent-soft);
+  color: var(--yuejian-accent-ink);
+}
+
+.yuejian-root .yuejian-discover__chip.is-ok {
+  border-color: var(--yuejian-ok-border);
+  background: var(--yuejian-ok-bg);
+  color: var(--yuejian-ok);
+}
+
+/* 高亮底色由语义 warn 令牌派生（浅色琥珀 / 深色亮黄），不硬编码色值 */
+.yuejian-root .yuejian-discover__hl {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--yuejian-warn) 24%, transparent);
+  color: inherit;
+}
+
+/* ------------------------------------------------------------ 为你推荐主区 */
+
+.yuejian-root .yuejian-discover__rec {
+  min-width: 0;
+  padding: 19px 21px;
+  background: var(--yuejian-bg);
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius-lg);
+  box-shadow: var(--yuejian-shadow-sm);
+}
+
+.yuejian-root .yuejian-discover__rec-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--yuejian-border);
+}
+
+.yuejian-root .yuejian-discover__rec-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.yuejian-root .yuejian-discover__rec-body {
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-discover__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-discover__card {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 15px;
+  min-width: 0;
+  padding: 15px;
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius);
+  background: var(--yuejian-bg-elevated);
+  animation: yuejian-discover-card-in 320ms var(--yuejian-ease-out) both;
+  transition:
+    transform var(--yuejian-transition),
+    border-color var(--yuejian-transition),
+    box-shadow var(--yuejian-transition),
+    background-color var(--yuejian-transition);
+}
+
+.yuejian-root .yuejian-discover__card:hover {
+  transform: translateY(-2px);
+  border-color: var(--yuejian-accent-ink);
+  box-shadow: var(--yuejian-shadow-md);
+  background: var(--yuejian-bg);
+}
+
+.yuejian-root .yuejian-discover__rec-cover {
+  width: 76px;
+  align-self: flex-start;
+  transition: transform var(--yuejian-transition);
+}
+
+.yuejian-root .yuejian-discover__card:hover .yuejian-discover__rec-cover {
+  transform: scale(1.03);
+}
+
+.yuejian-root .yuejian-discover__card-body {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-discover__card-info {
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-discover__card-title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--yuejian-text);
+  overflow-wrap: anywhere;
+}
+
+.yuejian-root .yuejian-discover__card-author {
+  margin: 2px 0 0;
+  font-size: 0.8rem;
+  color: var(--yuejian-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.yuejian-root .yuejian-discover__card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 5px;
+}
+
+.yuejian-root .yuejian-discover__card-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--yuejian-border);
+}
+
+.yuejian-root .yuejian-discover__rec-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 18px;
+  padding-top: 15px;
+  border-top: 1px solid var(--yuejian-border);
+}
+
+/* ------------------------------------------------------------ 封面组件（推荐与搜索共用） */
+
+.yuejian-root .yuejian-discover__cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius-sm);
+  background: var(--yuejian-surface);
+  overflow: hidden;
+}
+
+.yuejian-root .yuejian-discover__cover-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.yuejian-root .yuejian-discover__cover-fallback {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  color: var(--yuejian-text-secondary);
+  font-size: 1.25rem;
+}
+
+/* ------------------------------------------------------------ 响应式断点 */
+
+@media (max-width: 768px) {
+  .yuejian-root .yuejian-discover__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .yuejian-root .yuejian-discover__dropdown-item {
+    grid-template-columns: 48px minmax(0, 1fr);
+  }
+
+  .yuejian-root .yuejian-discover__thumb {
+    width: 48px;
+  }
+
+  .yuejian-root .yuejian-discover__dropdown .yuejian-discover__dropdown-actions {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 6px;
+    border-top: 1px dashed var(--yuejian-border);
+  }
+}
+
+@media (max-width: 420px) {
+  .yuejian-root .yuejian-discover__search {
+    padding: 12px 14px;
+  }
+
+  .yuejian-root .yuejian-discover__dropdown {
+    max-height: 380px;
+    padding: 12px;
+  }
+
+  .yuejian-root .yuejian-discover__rec {
+    padding: 14px;
+  }
+
+  .yuejian-root .yuejian-discover__card {
+    grid-template-columns: 64px minmax(0, 1fr);
+    padding: 12px;
+  }
+
+  .yuejian-root .yuejian-discover__rec-cover {
+    width: 64px;
+  }
+}
+
+@media (max-width: 375px) {
+  .yuejian-root .yuejian-discover__bar {
+    gap: 8px;
+  }
+
+  .yuejian-root .yuejian-discover__input-wrap {
+    flex-basis: 100%;
+  }
+
+  .yuejian-root .yuejian-discover__dropdown-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

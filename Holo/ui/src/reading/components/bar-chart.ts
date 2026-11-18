@@ -1,4 +1,4 @@
-// 阅读足迹条形图（通用展示组件）。
+// 阅读足迹垂直柱状图（通用展示组件，UI-R2 / t7）。
 // 无障碍依据 DEVELOPMENT_PLAN.md §6.3：图表附文字摘要；颜色不是唯一状态提示；真实 0 显示 0。
 // 只渲染调用方传入的桶数据，不做单位换算、不补齐缺失桶、不请求接口（§6.2「阅读足迹」）。
 import { defineComponent, h, type PropType } from "vue";
@@ -19,6 +19,7 @@ export const BarChart = defineComponent({
     /** 文字摘要：图表存在的必要条件（§6.3）。 */
     summary: { type: String, default: "" },
     ariaLabel: { type: String, default: "阅读时长分布" },
+    title: { type: String, default: "阅读时长分布" },
   },
   setup(props) {
     return () => {
@@ -26,48 +27,79 @@ export const BarChart = defineComponent({
         (acc, bar) => (Number.isFinite(bar.value) && bar.value > acc ? bar.value : acc),
         0,
       );
+      const bucketCount = Math.max(props.bars.length, 1);
 
-      return h("figure", { class: BAR_CHART_CLASS, role: "group", "aria-label": props.ariaLabel }, [
-        h(
-          "ul",
-          { class: `${BAR_CHART_CLASS}__bars` },
-          props.bars.map((bar) =>
-            h(
-              "li",
-              {
-                key: bar.label,
-                class: `${BAR_CHART_CLASS}__bar`,
-              },
-              [
-                h("span", { class: `${BAR_CHART_CLASS}__bar-label` }, bar.label),
-                h(
-                  "span",
-                  {
-                    class: `${BAR_CHART_CLASS}__bar-track`,
-                    role: "img",
-                    "aria-label": `${bar.label} ${bar.value}${props.unit}`,
-                  },
-                  [
-                    h("span", {
-                      class: `${BAR_CHART_CLASS}__bar-fill`,
-                      // max 为 0 时全部为 0 高度，但数值仍以文字呈现（真实 0 显示 0）。
-                      style: { width: max > 0 ? `${(bar.value / max) * 100}%` : "0%" },
+      return h(
+        "figure",
+        {
+          class: `${BAR_CHART_CLASS} yuejian-stats__chart-card`,
+          role: "group",
+          "aria-label": props.ariaLabel,
+        },
+        [
+          props.title || props.unit
+            ? h("div", { class: "yuejian-stats__chart-head" }, [
+                props.title
+                  ? h("h3", { class: "yuejian-stats__chart-title" }, props.title)
+                  : null,
+                props.unit
+                  ? h("span", { class: "yuejian-stats__chart-unit" }, `单位：${props.unit}`)
+                  : null,
+              ])
+            : null,
+          h(
+            "div",
+            {
+              class: "yuejian-stats__chart-columns",
+              style: { "--stats-bucket-count": String(bucketCount) },
+            },
+            props.bars.map((bar) => {
+              const value = Number.isFinite(bar.value) && bar.value > 0 ? bar.value : 0;
+              // 真实 0 显示 0 高度；非 0 值保底 6% 可视高度，避免极小正数完全不可见。
+              const pct =
+                max > 0 && value > 0 ? Math.max(6, Math.round((value / max) * 100)) : 0;
+              const valueText = `${value}${props.unit}`;
+
+              return h(
+                "div",
+                {
+                  key: bar.label,
+                  class: "yuejian-stats__chart-col",
+                  role: "img",
+                  "aria-label": `${bar.label} ${valueText}`,
+                },
+                [
+                  h(
+                    "span",
+                    { class: "yuejian-stats__chart-val yuejian-tabular-nums" },
+                    valueText,
+                  ),
+                  h("div", { class: "yuejian-stats__chart-track" }, [
+                    h("div", {
+                      class: [
+                        "yuejian-stats__chart-fill",
+                        "is-animated",
+                        value <= 0 ? "is-zero" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" "),
+                      style: { height: `${pct}%` },
                     }),
-                  ],
-                ),
-                h(
-                  "span",
-                  { class: `${BAR_CHART_CLASS}__bar-value` },
-                  `${bar.value}${props.unit}`,
-                ),
-              ],
-            ),
+                  ]),
+                  h("span", { class: "yuejian-stats__chart-label" }, bar.label),
+                ],
+              );
+            }),
           ),
-        ),
-        props.summary
-          ? h("figcaption", { class: `${BAR_CHART_CLASS}__summary` }, props.summary)
-          : null,
-      ]);
+          props.summary
+            ? h(
+                "figcaption",
+                { class: `${BAR_CHART_CLASS}__summary yuejian-stats__chart-summary` },
+                props.summary,
+              )
+            : null,
+        ],
+      );
     };
   },
 });

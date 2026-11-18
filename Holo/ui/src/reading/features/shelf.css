@@ -1,0 +1,420 @@
+/* 书架页面专属样式（UI-R2 / t3，仅承载 .yuejian-shelf__* 样式）。
+ *
+ * 约束边界：
+ * - 全部选择器限定在 .yuejian-root 作用域内，且只使用 .yuejian-shelf__* 前缀；
+ * - 不重定义 .yuejian-root 令牌变量，不硬编码旧蓝色 #2563eb，全部颜色消费全局 --yuejian-*；
+ * - 适配 375 / 768 / 1024 / 1440px，保证 min-width: 0、无横向溢出；
+ * - 动效尊重 prefers-reduced-motion: reduce 降级。
+ */
+
+/* ------------------------------------------------------------ 进场与弹层动效 */
+
+@keyframes yuejian-shelf-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes yuejian-shelf-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ------------------------------------------------------------ 顶部 4 张指标卡（位置固定在 Tab 栏下方） */
+
+.yuejian-root .yuejian-shelf__metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-shelf__metric-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px 18px;
+  background: var(--yuejian-bg);
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius);
+  box-shadow: var(--yuejian-shadow-sm);
+  transition:
+    transform var(--yuejian-transition),
+    box-shadow var(--yuejian-transition);
+}
+
+.yuejian-root .yuejian-shelf__metric-card:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--yuejian-shadow-md);
+}
+
+.yuejian-root .yuejian-shelf__metric-icon {
+  flex: 0 0 46px;
+  width: 46px;
+  height: 46px;
+  border-radius: var(--yuejian-radius);
+  display: grid;
+  place-items: center;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.yuejian-root .yuejian-shelf__metric-icon.is-books {
+  background: var(--yuejian-accent-soft);
+  color: var(--yuejian-accent-ink);
+}
+
+.yuejian-root .yuejian-shelf__metric-icon.is-highlights {
+  background: var(--yuejian-ok-bg);
+  color: var(--yuejian-ok);
+}
+
+.yuejian-root .yuejian-shelf__metric-icon.is-thoughts {
+  background: var(--yuejian-warn-bg);
+  color: var(--yuejian-warn);
+}
+
+.yuejian-root .yuejian-shelf__metric-icon.is-public {
+  background: var(--yuejian-accent-soft);
+  background: color-mix(in srgb, var(--yuejian-accent) 12%, var(--yuejian-bg));
+  color: var(--yuejian-accent-ink);
+}
+
+.yuejian-root .yuejian-shelf__metric-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.yuejian-root .yuejian-shelf__metric-value {
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--yuejian-text);
+}
+
+.yuejian-root .yuejian-shelf__metric-label {
+  font-size: 0.8125rem;
+  color: var(--yuejian-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------ 工具栏与状态筛选 */
+
+.yuejian-root .yuejian-shelf__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  min-width: 0;
+  padding: 12px 16px;
+  background: var(--yuejian-bg);
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius);
+  box-shadow: var(--yuejian-shadow-sm);
+}
+
+.yuejian-root .yuejian-shelf__toolbar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-shelf__filter-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  background: var(--yuejian-bg-elevated);
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius-sm);
+}
+
+.yuejian-root .yuejian-shelf__filter-pill {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--yuejian-text-secondary);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  padding: 5px 11px;
+  border-radius: var(--yuejian-radius-sm);
+  cursor: pointer;
+  transition:
+    background-color var(--yuejian-transition-fast),
+    color var(--yuejian-transition-fast),
+    box-shadow var(--yuejian-transition-fast);
+}
+
+.yuejian-root .yuejian-shelf__filter-pill:hover {
+  color: var(--yuejian-text);
+}
+
+.yuejian-root .yuejian-shelf__filter-pill.is-active {
+  background: var(--yuejian-bg);
+  color: var(--yuejian-accent-ink);
+  font-weight: 600;
+  box-shadow: var(--yuejian-shadow-sm);
+}
+
+/* ------------------------------------------------------------ 分组标题与网格度量条 */
+
+.yuejian-root .yuejian-shelf__section-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-shelf__section-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 700;
+  color: var(--yuejian-text);
+}
+
+.yuejian-root .yuejian-shelf__section-heading::before {
+  content: "";
+  display: inline-block;
+  width: 4px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--yuejian-accent-ink);
+}
+
+/* ------------------------------------------------------------ 3 行 × 2–8 列自适应卡片网格 */
+
+.yuejian-root .yuejian-shelf__grid {
+  display: grid;
+  grid-template-columns: repeat(var(--yuejian-active-cols, 2), minmax(0, 1fr));
+  gap: var(--yuejian-shelf-grid-gap);
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.yuejian-root .yuejian-shelf__card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  background: var(--yuejian-bg);
+  border: 1px solid var(--yuejian-border);
+  border-radius: var(--yuejian-radius);
+  box-shadow: var(--yuejian-shadow-sm);
+  overflow: hidden;
+  animation: yuejian-shelf-card-in 260ms var(--yuejian-ease-out) both;
+  animation-delay: calc(var(--card-index, 0) * 28ms);
+  transition:
+    transform var(--yuejian-transition),
+    border-color var(--yuejian-transition),
+    box-shadow var(--yuejian-transition);
+}
+
+.yuejian-root .yuejian-shelf__card:hover {
+  transform: translateY(-3px);
+  border-color: color-mix(in srgb, var(--yuejian-accent-ink) 45%, var(--yuejian-border));
+  box-shadow: var(--yuejian-shadow-md);
+}
+
+.yuejian-root .yuejian-shelf__card > article {
+  flex: 1 1 auto;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+.yuejian-root .yuejian-shelf__card img {
+  transition: transform 280ms var(--yuejian-ease-out);
+}
+
+.yuejian-root .yuejian-shelf__card:hover img {
+  transform: scale(1.03);
+}
+
+/* 封面右上角隐私/公开徽标（主人视角） */
+
+.yuejian-root .yuejian-shelf__privacy-badge {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  z-index: 2;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.35;
+  pointer-events: none;
+  box-shadow: var(--yuejian-shadow-sm);
+}
+
+.yuejian-root .yuejian-shelf__privacy-badge.is-published {
+  background: var(--yuejian-bg-elevated);
+  background: color-mix(in srgb, var(--yuejian-accent) 12%, var(--yuejian-bg));
+  color: var(--yuejian-accent-ink);
+  border: 1px solid var(--yuejian-border-strong);
+  border-color: color-mix(in srgb, var(--yuejian-accent) 34%, var(--yuejian-border));
+}
+
+.yuejian-root .yuejian-shelf__privacy-badge.is-private {
+  background: var(--yuejian-bg-elevated);
+  color: var(--yuejian-text-secondary);
+  border: 1px solid var(--yuejian-border-strong);
+}
+
+/* 书卡底部主人发布/撤回操作条 */
+
+.yuejian-root .yuejian-shelf__owner-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 12px 10px;
+  border-top: 1px dashed var(--yuejian-border);
+  font-size: 0.75rem;
+}
+
+.yuejian-root .yuejian-shelf__owner-status {
+  color: var(--yuejian-text-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yuejian-root .yuejian-shelf__owner-link {
+  appearance: none;
+  flex-shrink: 0;
+  border: 0;
+  background: none;
+  padding: 2px 7px;
+  border-radius: var(--yuejian-radius-sm);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--yuejian-accent-ink);
+  cursor: pointer;
+  transition:
+    color var(--yuejian-transition-fast),
+    background-color var(--yuejian-transition-fast);
+}
+
+.yuejian-root .yuejian-shelf__owner-link:hover:not(:disabled) {
+  background: var(--yuejian-accent-soft);
+}
+
+.yuejian-root .yuejian-shelf__owner-link.is-withdraw {
+  color: var(--yuejian-danger);
+}
+
+.yuejian-root .yuejian-shelf__owner-link.is-withdraw:hover:not(:disabled) {
+  background: var(--yuejian-danger-bg);
+}
+
+.yuejian-root .yuejian-shelf__owner-link:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* ------------------------------------------------------------ DEC-018 发布预览弹层 */
+
+.yuejian-root .yuejian-shelf__modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.48);
+  backdrop-filter: blur(3px);
+  animation: yuejian-shelf-fade-in 160ms var(--yuejian-ease-out);
+}
+
+.yuejian-root .yuejian-shelf__checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.875rem;
+  color: var(--yuejian-text);
+  cursor: pointer;
+}
+
+.yuejian-root .yuejian-shelf__checkbox input {
+  flex-shrink: 0;
+  accent-color: var(--yuejian-accent);
+}
+
+/* ------------------------------------------------------------ 响应式断点（375 / 768 / 1024） */
+
+@media (max-width: 960px) {
+  .yuejian-root .yuejian-shelf__metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .yuejian-root .yuejian-shelf__metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .yuejian-root .yuejian-shelf__metric-card {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .yuejian-root .yuejian-shelf__metric-icon {
+    flex: 0 0 38px;
+    width: 38px;
+    height: 38px;
+  }
+
+  .yuejian-root .yuejian-shelf__metric-value {
+    font-size: 1.25rem;
+  }
+
+  .yuejian-root .yuejian-shelf__toolbar {
+    padding: 10px 12px;
+  }
+}
+
+/* ------------------------------------------------------------ 减弱动效降级 */
+
+@media (prefers-reduced-motion: reduce) {
+  .yuejian-root .yuejian-shelf__card,
+  .yuejian-root .yuejian-shelf__modal-backdrop {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+  }
+
+  .yuejian-root .yuejian-shelf__metric-card,
+  .yuejian-root .yuejian-shelf__card,
+  .yuejian-root .yuejian-shelf__card img,
+  .yuejian-root .yuejian-shelf__filter-pill,
+  .yuejian-root .yuejian-shelf__owner-link {
+    transition-duration: 1ms !important;
+  }
+}

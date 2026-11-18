@@ -25,7 +25,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PublicationOwnerItem, PublicationPreview } from "../src/shared/contract";
 import { formatIfMatch } from "../src/shared/api";
 import * as api from "../src/shared/api";
-import { isYuejianApiError, YuejianApiError } from "../src/shared/http";
+import { UPSTREAM_UNAVAILABLE_MESSAGE } from "../src/shared/format";
+import { isYuejianApiError, RequestSequencer, YuejianApiError } from "../src/shared/http";
 import {
   BOOK_PROGRESS_PUBLIC_FIELDS,
   buildPublicationIndex,
@@ -39,6 +40,7 @@ import {
   publicationStatusLabel,
 } from "../src/reading/features/publication";
 import {
+  createSyncRunner,
   describeSync,
   isTerminalSyncState,
   syncStateLabel,
@@ -172,6 +174,45 @@ describe("describeSync 与 isTerminalSyncState 同步状态解析", () => {
       ],
     });
     expect(desc).toBe("部分成功 · BOOK_SHELF: 成功（12 项） · NOTE: 失败");
+  });
+
+  it("R2-04：createSyncRunner 提交异常剥离（ERROR_CODE）并映射 SKILL_UPGRADE_REQUIRED", async () => {
+    const spy = vi
+      .spyOn(api, "submitSyncRun")
+      .mockRejectedValueOnce(
+        new YuejianApiError({
+          code: "UPSTREAM_FAILED",
+          status: 502,
+          retryable: true,
+          requestId: "r-sync-1",
+          message: "上游同步超时（UPSTREAM_FAILED）",
+        }),
+      )
+      .mockRejectedValueOnce(
+        new YuejianApiError({
+          code: "SKILL_UPGRADE_REQUIRED",
+          status: 503,
+          retryable: true,
+          requestId: "r-sync-2",
+          message: "微信读书 Skill 有新版本，详见 SKILL.md（upgrade_url: https://example.com）",
+        }),
+      );
+
+    const runner = createSyncRunner(OWNER, new RequestSequencer());
+
+    const ok1 = await runner.start("LIBRARY");
+    expect(ok1).toBe(false);
+    expect(runner.errorMessage.value).toBe("上游同步超时");
+    expect(runner.errorMessage.value).not.toContain("UPSTREAM_FAILED");
+
+    const ok2 = await runner.start("LIBRARY");
+    expect(ok2).toBe(false);
+    expect(runner.errorMessage.value).toBe(UPSTREAM_UNAVAILABLE_MESSAGE);
+    expect(runner.errorMessage.value).not.toContain("SKILL_UPGRADE_REQUIRED");
+    expect(runner.errorMessage.value).not.toContain("SKILL.md");
+    expect(runner.errorMessage.value).not.toContain("upgrade_url");
+    expect(spy).toHaveBeenCalledTimes(2);
+    spy.mockRestore();
   });
 });
 

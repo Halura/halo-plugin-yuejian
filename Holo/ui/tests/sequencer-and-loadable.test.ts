@@ -34,6 +34,10 @@ import {
 } from "../src/reading/features/loadable";
 import { StatePanel } from "../src/reading/components/state-panel";
 import {
+  formatUserErrorMessage,
+  UPSTREAM_UNAVAILABLE_MESSAGE,
+} from "../src/shared/format";
+import {
   RequestAbortedError,
   RequestSequencer,
   YuejianApiError,
@@ -322,5 +326,57 @@ describe("pageSummary 分页文本辅助", () => {
     expect(pageSummary(1, 10, 25)).toBe("第 1—10 条，共 25 条");
     expect(pageSummary(2, 10, 25)).toBe("第 11—20 条，共 25 条");
     expect(pageSummary(3, 10, 25)).toBe("第 21—25 条，共 25 条");
+  });
+});
+
+describe("R2-04: formatUserErrorMessage 与四态错误脱敏", () => {
+  it("遇到 SKILL_UPGRADE_REQUIRED 或 Skill 升级提示时统一隐藏为服务暂不可用", () => {
+    expect(
+      formatUserErrorMessage(
+        "微信读书 Skill 有新版本，请参考 SKILL.md 升级（upgrade_url: https://internal.example）",
+        "SKILL_UPGRADE_REQUIRED",
+      ),
+    ).toBe(UPSTREAM_UNAVAILABLE_MESSAGE);
+    expect(
+      formatUserErrorMessage("服务提示：upgrade_info 需要处理", "UPSTREAM_FAILED"),
+    ).toBe(UPSTREAM_UNAVAILABLE_MESSAGE);
+    expect(
+      formatUserErrorMessage("请升级 skill 后再试"),
+    ).toBe(UPSTREAM_UNAVAILABLE_MESSAGE);
+  });
+
+  it("剥离末尾（ERROR_CODE）原始错误码，同时保留可读中文业务提示", () => {
+    expect(formatUserErrorMessage("上游拉取章节失败（UPSTREAM_FAILED）")).toBe("上游拉取章节失败");
+    expect(formatUserErrorMessage("请求失败 (INTERNAL_ERROR)")).toBe("请求失败");
+    expect(formatUserErrorMessage("所属书籍未发布", "PUBLICATION_BLOCKED")).toBe("所属书籍未发布");
+    expect(formatUserErrorMessage("", "UNKNOWN_ERR", "默认兜底")).toBe("默认兜底");
+  });
+
+  it("errorState 与 renderLoadState 对 SKILL_UPGRADE_REQUIRED 不泄露原始错误细节", () => {
+    const err = new YuejianApiError({
+      code: "SKILL_UPGRADE_REQUIRED",
+      status: 503,
+      retryable: true,
+      requestId: "r-skill-1",
+      message: "微信读书 Skill 有新版本，详见 SKILL.md（upgrade_url: https://example.com）",
+    });
+    const state = errorState(err);
+    expect(state).toEqual({
+      status: "error",
+      message: UPSTREAM_UNAVAILABLE_MESSAGE,
+      code: "SKILL_UPGRADE_REQUIRED",
+      retryable: true,
+    });
+
+    const vnode = renderLoadState(
+      {
+        status: "error",
+        message: "微信读书 Skill 有新版本（SKILL_UPGRADE_REQUIRED）",
+        code: "SKILL_UPGRADE_REQUIRED",
+        retryable: true,
+      },
+      { empty: "空", onRetry: vi.fn(), render: () => null },
+    ) as VNode;
+    expect(vnode.props?.description).toBe(UPSTREAM_UNAVAILABLE_MESSAGE);
   });
 });
