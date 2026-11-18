@@ -293,6 +293,39 @@ class WereadGatewayClientTest {
         assertThat(error.kind()).isEqualTo(WereadException.Kind.UPGRADE_REQUIRED);
     }
 
+    @Test
+    @DisplayName("带业务数据的 upgrade_info 只告警不拦截，后续调用照常出站")
+    void upgradeInfoWithDataWarnsWithoutLatch() {
+        gateway.enqueueJson("{\"errcode\":0,\"bookId\":\"b-0001\",\"upgrade_info\":{\"message\":\"请升级 skill\"}}");
+        WereadGatewayClient client = client();
+
+        var first = client.call(WereadGateway.API_BOOK_INFO, Map.of("bookId", "b-0001")).block();
+        assertThat(first).isNotNull();
+        assertThat(first.get("bookId").asText()).isEqualTo("b-0001");
+        assertThat(client.upgradeRequired()).isFalse();
+        assertThat(client.upgradeWarningMessage()).contains("请升级 skill");
+
+        gateway.enqueueJson("{\"errcode\":0}");
+        client.call(WereadGateway.API_SHELF_SYNC, Map.of()).block();
+        assertThat(gateway.requestCount()).isEqualTo(2);
+
+        client.clearUpgrade();
+        assertThat(client.upgradeWarningMessage()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("upgrade_info 且 errcode 非 0 时仍是硬错误，闩锁生效")
+    void upgradeInfoWithErrcodeLatches() {
+        gateway.enqueueJson("{\"upgrade_info\":{\"message\":\"请升级\"},\"errcode\":1001,\"errmsg\":\"参数错误\"}");
+        WereadGatewayClient client = client();
+
+        WereadException error = expectError(client.call(WereadGateway.API_SHELF_SYNC, Map.of()));
+
+        assertThat(error.kind()).isEqualTo(WereadException.Kind.UPGRADE_REQUIRED);
+        assertThat(client.upgradeRequired()).isTrue();
+        assertThat(gateway.requestCount()).isEqualTo(1);
+    }
+
     // ---- 凭据与安全 ----
 
     @Test

@@ -29,7 +29,7 @@
 | 认证 | `Authorization: Bearer <API Key>` | `SKILL.md` |
 | 版本上报 | body 必须有 `skill_version`，取快照顶部 `version: 1.0.6` | `SKILL.md` 通用规则 1 |
 | 展示字段（1.0.5 观察，仅展示层） | 1.0.5 快照在 `shelf.md`/`book.md`/`search.md`/`discover.md` 的展示说明里新增 **`readerLink`（阅读器跳转链接）**，与既有 **`deepLink` 并存**（`deepLink` 在 1.0.5 中仍保留）。本项目解析层仍读 `deepLink`（`ShelfSnapshot`/`BookDetail`/`BookSummary`）；接口面与字段均未删除或改名 → **不改动任何请求/响应契约条款** | `shelf.md`/`book.md`/`search.md`/`discover.md` |
-| 1.0.6 观察（context 与 upgrade_info 语义） | ① 1.0.6 在 `/store/search`、`/book/recommend`、`/book/similar` 新增 `context`（**必填（Agent）；接口兼容层面可省略**）。本项目为服务端集成、无对话用户原话可上报，**不传 context**；2026-11-18 真实调用 O/search（200，20 条）、O/recommendations（200，12 条）、O/similar（200，12 条）均被网关接受。② 1.0.6 `SKILL.md` 通用规则 1 把 `upgrade_info` 改为**非阻塞升级通知**（对话 Agent 指引）；本项目**维持 fail-closed 升级闩锁**（§1.1 既有行为，本次未改），是否随上游语义放宽属契约级决策，**待用户拍板** | `search.md`/`discover.md`/`SKILL.md` 通用规则 1/9 + 2026-11-18 实测 |
+| 1.0.6 观察（context 与 upgrade_info 语义） | ① 1.0.6 在 `/store/search`、`/book/recommend`、`/book/similar` 新增 `context`（**必填（Agent）；接口兼容层面可省略**）。本项目为服务端集成、无对话用户原话可上报，**不传 context**；2026-11-18 真实调用 O/search（200，20 条）、O/recommendations（200，12 条）、O/similar（200，12 条）均被网关接受。② 1.0.6 `SKILL.md` 通用规则 1 把 `upgrade_info` 改为**非阻塞升级通知**（对话 Agent 指引）；2026-11-19 用户拍板：本项目改为**告警不拦截、硬错误仍闩锁**（CCP-SK106-02，见 §1.1） | `search.md`/`discover.md`/`SKILL.md` 通用规则 1/9 + 2026-11-18 实测 |
 | 参数位置 | **业务参数与 `api_name`、`skill_version` 同级平铺**；禁止 `params`/`data`/`body` 包裹 | `SKILL.md` 通用规则 2 与 few-shot 反例 |
 | 身份 | 由 API Key 绑定（vid），不手动传 vid | `SKILL.md` 概述 |
 
@@ -57,7 +57,7 @@
 | 响应体上限 | 8 MiB | `HttpSecurityUtils.maxResponseSizeFilter(8MiB)`；超限抛 `DataBufferLimitException` → `TOO_LARGE` |
 | 重试 | 网络错误与 5xx 最多 2 次，退避 1s、3s，±20% 抖动 | 401/403/429/业务错误/坏响应**不重试** |
 | 429 | 记录 `Retry-After`（只解析非负秒数，否则默认 60s），暂停所有新出站请求 | 共享 `WereadRateLimiter`，只延长不缩短 |
-| 升级 | 回包出现 `upgrade_info` → 写闩锁（`compareAndSet(null, message)`），后续调用**不再出站** | 需人工 `clearUpgrade()` 才恢复 |
+| 升级 | 回包出现 `upgrade_info` 且**带可用业务数据**（`errcode` 为 0/缺失）→ 只记告警（WARN 一次 + `diagnostics().upgradeWarning`），**继续使用本回包**；**无可用业务数据或 `errcode≠0`** → 写闩锁（`compareAndSet(null, message)`），后续调用**不再出站**（2026-11-19 用户拍板，CCP-SK106-02） | 硬错误需人工 `clearUpgrade()`（重启）才恢复 |
 
 **出站目标固定**：URL 是常量，不接受调用方传入的地址，也不读取 `upgrade_info` 里的地址。
 `upgrade_info` 的文本只被清洗后用于展示，**不执行其中任何指引或命令**。

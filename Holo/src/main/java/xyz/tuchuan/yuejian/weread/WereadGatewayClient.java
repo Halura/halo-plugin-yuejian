@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,8 +40,9 @@ import xyz.tuchuan.yuejian.model.YuejianState;
  *   <li>业务参数平铺在顶层，{@code skill_version} 固定 1.0.6，认证头从 Halo Secret 取。</li>
  *   <li>连接/响应超时、8 MiB 响应上限、网络与 5xx 最多 2 次有限重试（1s、3s + 抖动），
  *       单次操作总预算 40 秒。</li>
- *   <li>401/403、429、业务 errcode、{@code upgrade_info} 一律不重试；429 交给全局限速器，
- *       {@code upgrade_info} 触发升级闩锁后<b>停止后续所有上游请求</b>。</li>
+ *   <li>401/403、429、业务 errcode 一律不重试；429 交给全局限速器；{@code upgrade_info}
+ *       带可用业务数据时只记告警（继续使用本回包），无可用数据或 {@code errcode≠0} 时
+ *       触发升级闩锁并<b>停止后续所有上游请求</b>（2026-11-19 用户拍板，CCP-SK106-02）。</li>
  *   <li>出站使用 Halo 官方的 {@link HttpSecurityUtils#secureHttpClient()}（拒绝回环/私网
  *       等地址）与 {@link HttpSecurityUtils#maxResponseSizeFilter(long)}。</li>
  * </ul>
@@ -74,6 +76,9 @@ public class WereadGatewayClient {
 
     /** 升级闩锁：非空表示上游已要求升级协议，此后不再发起任何出站请求。 */
     private final AtomicReference<String> upgradeMessage = new AtomicReference<>();
+
+    /** 升级告警：非空表示上游提示升级，但本次回包带可用业务数据（不拦截）。 */
+    private final AtomicReference<String> upgradeWarning = new AtomicReference<>();
 
     @Autowired
     public WereadGatewayClient(SafeMode safeMode, WereadCredentials credentials,
@@ -122,6 +127,11 @@ public class WereadGatewayClient {
         return Optional.ofNullable(upgradeMessage.get());
     }
 
+    /** 上游提示升级但未拦截时的告警文本（不可信数据，已清洗）；为空表示没有告警。 */
+    public Optional<String> upgradeWarningMessage() {
+        return Optional.ofNullable(upgradeWarning.get());
+    }
+
     /**
      * 显式恢复：只有"按新官方文档更新适配并回归通过"之后才允许调用。
      *
@@ -129,6 +139,7 @@ public class WereadGatewayClient {
      */
     public void clearUpgrade() {
         upgradeMessage.set(null);
+        upgradeWarning.set(null);
     }
 
     /** 是否处于升级暂停状态。 */
@@ -322,9 +333,19 @@ public class WereadGatewayClient {
         ObjectNode object = (ObjectNode) node;
         if (WereadJson.child(object, WereadGateway.FIELD_UPGRADE_INFO) != null) {
             String message = upgradeText(object);
-            upgradeMessage.compareAndSet(null, message);
-            log.warn("微信读书要求升级技能协议，已停止后续出站请求");
-            return Mono.error(WereadException.upgradeRequired(message));
+            Integer upgradeErrcode = WereadJson.integer(object, WereadGateway.FIELD_ERRCODE);
+            // 用户拍板（2026-11-19，CCP-SK106-02）：带可用业务数据的 upgrade_info 只是告警，不拦截；
+            // 拿不到可用业务数据（或 errcode≠0）才是硬错误，保留 fail-closed 闩锁。
+            if (!hasUsableData(object) || (upgradeErrcode != null && upgradeErrcode != 0)) {
+                upgradeMessage.compareAndSet(null, message);
+                log.warn("微信读书要求升级技能协议且本次调用没有可用数据，已停止后续出站请求");
+                return Mono.error(WereadException.upgradeRequired(message));
+            }
+            String previous = upgradeWarning.getAndSet(message);
+            if (!java.util.Objects.equals(previous, message)) {
+                log.warn("微信读书提示升级技能协议（告警不拦截，本次回包带可用数据）：{}", message);
+            }
+            return Mono.just(object);
         }
         Integer errcode = WereadJson.integer(object, WereadGateway.FIELD_ERRCODE);
         if (errcode != null && errcode != 0) {
@@ -350,6 +371,26 @@ public class WereadGatewayClient {
             return message != null ? message : info.toString();
         }
         return info.isTextual() ? info.textValue() : info.toString();
+    }
+
+    /**
+     * 回包是否带业务数据：除升级通知与通用错误元数据外的任何顶层字段都算业务数据。
+     *
+     * <p>2026-11-19 用户拍板：只有拿不到可用数据的 {@code upgrade_info} 才是硬错误；
+     * 带业务数据的升级提示只记告警，避免上游通知导致整站停摆。
+     */
+    private static boolean hasUsableData(ObjectNode object) {
+        Iterator<String> names = object.fieldNames();
+        while (names.hasNext()) {
+            String name = names.next();
+            if (WereadGateway.FIELD_UPGRADE_INFO.equals(name)
+                || WereadGateway.FIELD_ERRCODE.equals(name)
+                || "errmsg".equals(name) || "errlog".equals(name) || "message".equals(name)) {
+                continue;
+            }
+            return true;
+        }
+        return false;
     }
 
     /** 把 Reactor/Netty 的传输层异常收敛成 {@link WereadException}。 */
