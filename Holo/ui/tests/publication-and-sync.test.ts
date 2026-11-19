@@ -22,6 +22,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createRenderer, h, nextTick, type Component } from "vue";
 import type { PublicationOwnerItem, PublicationPreview } from "../src/shared/contract";
 import { formatIfMatch } from "../src/shared/api";
 import * as api from "../src/shared/api";
@@ -366,62 +367,157 @@ describe("F01：预览 → 确认提交（sourceHash 与 409 保护不变）", (
 });
 
 describe("UX-04：划线与想法页改为纯查看（无发布交互、无 NoteEditor、区分划线与想法）", () => {
-  /* Node 无 DOM：直接调用 setup() 拿 render 闭包，用 vnode 遍历断言结构与样式类。 */
+  /* Node 无 DOM：使用 createRenderer 真实挂载组件（注册并在 afterEach 触发 onUnmounted），避免直接裸调 setup() 脱离组件实例。 */
 
-  type AnyVNode = { type: unknown; props?: Record<string, unknown>; children?: unknown };
+  interface HostNode {
+    type: string | Component;
+    props: Record<string, unknown>;
+    children: HostNode[];
+    parent: HostNode | null;
+    text?: string;
+  }
 
-  function textOf(node: unknown): string {
+  function createHostNode(type: string | Component, text?: string): HostNode {
+    return { type, props: {}, children: [], parent: null, text };
+  }
+
+  function createHostRenderer() {
+    return createRenderer<HostNode, HostNode>({
+      patchProp(el, key, _prev, next) {
+        if (next == null) {
+          delete el.props[key];
+        } else {
+          el.props[key] = next;
+        }
+      },
+      insert(child, parent, anchor) {
+        const prevParent = child.parent;
+        if (prevParent) {
+          const prevIndex = prevParent.children.indexOf(child);
+          if (prevIndex >= 0) {
+            prevParent.children.splice(prevIndex, 1);
+          }
+        }
+        child.parent = parent;
+        const index = anchor ? parent.children.indexOf(anchor) : -1;
+        if (index >= 0) {
+          parent.children.splice(index, 0, child);
+        } else {
+          parent.children.push(child);
+        }
+      },
+      remove(child) {
+        const parent = child.parent;
+        if (!parent) {
+          return;
+        }
+        const index = parent.children.indexOf(child);
+        if (index >= 0) {
+          parent.children.splice(index, 1);
+        }
+        child.parent = null;
+      },
+      createElement(type) {
+        return createHostNode(type as string | Component);
+      },
+      createText(text) {
+        return createHostNode("#text", String(text));
+      },
+      createComment(text) {
+        return createHostNode("#comment", String(text));
+      },
+      setText(node, text) {
+        node.text = String(text);
+      },
+      setElementText(node, text) {
+        node.children.forEach((child) => {
+          child.parent = null;
+        });
+        node.children = [];
+        node.text = String(text);
+      },
+      parentNode(node) {
+        return node.parent;
+      },
+      nextSibling(node) {
+        const parent = node.parent;
+        if (!parent) {
+          return null;
+        }
+        const index = parent.children.indexOf(node);
+        return index >= 0 ? (parent.children[index + 1] ?? null) : null;
+      },
+    });
+  }
+
+  let mountedApp: ReturnType<ReturnType<typeof createHostRenderer>["createApp"]> | null = null;
+
+  function mountAnnotationsPage(pageComponent: Component): HostNode {
+    mountedApp?.unmount();
+    const renderer = createHostRenderer();
+    const root = createHostNode("root");
+    const Root = {
+      name: "TestAnnotationsRoot",
+      setup() {
+        return () => h(pageComponent, { owner: OWNER });
+      },
+    };
+    mountedApp = renderer.createApp(Root);
+    mountedApp.mount(root);
+    return root;
+  }
+
+  function textOf(node: HostNode): string {
     const parts: string[] = [];
-    const walk = (current: unknown): void => {
-      if (!current || typeof current !== "object") {
+    const walk = (current: HostNode): void => {
+      if (current.type === "#comment") {
         return;
       }
-      const vnode = current as AnyVNode;
-      const children = vnode.children;
-      if (Array.isArray(children)) {
-        children.forEach(walk);
-      } else if (children && typeof children === "object") {
-        walk(children);
-      } else if (typeof children === "string") {
-        parts.push(children);
+      if (current.type === "#text") {
+        if (current.text) {
+          parts.push(current.text);
+        }
+        return;
       }
+      if (current.children.length === 0 && typeof current.text === "string" && current.text) {
+        parts.push(current.text);
+        return;
+      }
+      current.children.forEach(walk);
     };
     walk(node);
     return parts.join(" ");
   }
 
-  function findAll(root: unknown, predicate: (node: AnyVNode) => boolean): AnyVNode[] {
-    const found: AnyVNode[] = [];
-    const walk = (current: unknown): void => {
-      if (!current || typeof current !== "object") {
-        return;
+  function findAll(root: HostNode, predicate: (node: HostNode) => boolean): HostNode[] {
+    const found: HostNode[] = [];
+    const walk = (current: HostNode): void => {
+      if (predicate(current)) {
+        found.push(current);
       }
-      const vnode = current as AnyVNode;
-      if (predicate(vnode)) {
-        found.push(vnode);
-      }
-      const children = vnode.children;
-      if (Array.isArray(children)) {
-        children.forEach(walk);
-      } else if (children && typeof children === "object") {
-        walk(children);
-      }
+      current.children.forEach(walk);
     };
     walk(root);
     return found;
   }
 
-  function classListOf(node: AnyVNode): string[] {
-    const raw = node.props?.class;
-    if (typeof raw === "string") {
-      return raw.split(/\s+/).filter(Boolean);
-    }
-    if (Array.isArray(raw)) {
-      return raw.flatMap((item) =>
-        typeof item === "string" ? item.split(/\s+/).filter(Boolean) : [],
-      );
-    }
-    return [];
+  function classListOf(node: HostNode): string[] {
+    const raw = node.props.class;
+    const collect = (val: unknown): string[] => {
+      if (typeof val === "string") {
+        return val.split(/\s+/).filter(Boolean);
+      }
+      if (Array.isArray(val)) {
+        return val.flatMap(collect);
+      }
+      if (val && typeof val === "object") {
+        return Object.entries(val as Record<string, unknown>)
+          .filter(([, active]) => Boolean(active))
+          .map(([key]) => key);
+      }
+      return [];
+    };
+    return collect(raw);
   }
 
   function mockPageApis() {
@@ -529,12 +625,15 @@ describe("UX-04：划线与想法页改为纯查看（无发布交互、无 Note
 
   async function flush(rounds = 10): Promise<void> {
     for (let i = 0; i < rounds; i += 1) {
+      await nextTick();
       await Promise.resolve();
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }
 
   afterEach(() => {
+    mountedApp?.unmount();
+    mountedApp = null;
     vi.restoreAllMocks();
   });
 
@@ -542,30 +641,24 @@ describe("UX-04：划线与想法页改为纯查看（无发布交互、无 Note
     const spies = mockPageApis();
     const { AnnotationsPage } = await import("../src/reading/features/annotations-page");
     const { NoteEditor } = await import("../src/reading/features/note-editor");
-    const setupFn = AnnotationsPage.setup as unknown as (
-      props: unknown,
-      ctx: unknown,
-    ) => () => unknown;
-    const render = setupFn(
-      { owner: OWNER },
-      { emit: vi.fn(), attrs: {}, slots: {}, expose: () => {} },
-    );
+    const noteEditorSetup = NoteEditor.setup ? vi.spyOn(NoteEditor, "setup") : null;
+    const root = mountAnnotationsPage(AnnotationsPage as Component);
     await flush();
 
     // 选书加载详情与划线
     const bookButtons = findAll(
-      render(),
+      root,
       (node) => classListOf(node).includes("yuejian-feature__list-item"),
     );
     expect(bookButtons.length).toBeGreaterThan(0);
-    (bookButtons[0].props?.onClick as () => void)();
+    (bookButtons[0].props.onClick as () => void)();
     await flush();
 
-    const tree = render();
-    const fullText = textOf(tree);
+    const fullText = textOf(root);
 
     // 1) 不挂载 NoteEditor，也不读取私人笔记
-    expect(findAll(tree, (node) => node.type === NoteEditor)).toHaveLength(0);
+    expect(noteEditorSetup).not.toBeNull();
+    expect(noteEditorSetup).not.toHaveBeenCalled();
     expect(spies.getNote).not.toHaveBeenCalled();
 
     // 2) 不调用任何发布预览/创建/更新/撤回/发布状态查询接口
@@ -577,7 +670,7 @@ describe("UX-04：划线与想法页改为纯查看（无发布交互、无 Note
     expect(spies.listPublicAnns).not.toHaveBeenCalled();
 
     // 3) 页面无任何发布/撤回/确认/访客可见性/刷新发布状态按钮与文案
-    const allButtonTexts = findAll(tree, (node) => node.type === "button").map((btn) =>
+    const allButtonTexts = findAll(root, (node) => node.type === "button").map((btn) =>
       textOf(btn).replace(/\s+/g, " ").trim(),
     );
     for (const forbidden of [
@@ -613,25 +706,18 @@ describe("UX-04：划线与想法页改为纯查看（无发布交互、无 Note
   it("每条 annotation 的 li 同时含 yuejian-feature__annotation 与 is-highlight / is-thought 类并显示文字标签", async () => {
     const spies = mockPageApis();
     const { AnnotationsPage } = await import("../src/reading/features/annotations-page");
-    const setupFn = AnnotationsPage.setup as unknown as (
-      props: unknown,
-      ctx: unknown,
-    ) => () => unknown;
-    const render = setupFn(
-      { owner: OWNER },
-      { emit: vi.fn(), attrs: {}, slots: {}, expose: () => {} },
-    );
+    const root = mountAnnotationsPage(AnnotationsPage as Component);
     await flush();
 
     const bookButtons = findAll(
-      render(),
+      root,
       (node) => classListOf(node).includes("yuejian-feature__list-item"),
     );
-    (bookButtons[0].props?.onClick as () => void)();
+    (bookButtons[0].props.onClick as () => void)();
     await flush();
 
     // HIGHLIGHT 渲染校验
-    const highlightLis = findAll(render(), (node) => node.type === "li");
+    const highlightLis = findAll(root, (node) => node.type === "li");
     expect(highlightLis).toHaveLength(1);
     expect(classListOf(highlightLis[0])).toContain("yuejian-feature__annotation");
     expect(classListOf(highlightLis[0])).toContain("is-highlight");
@@ -642,9 +728,9 @@ describe("UX-04：划线与想法页改为纯查看（无发布交互、无 Note
     expect(highlightText).toContain("第一章");
 
     // 切换 kind 为 THOUGHT 后校验
-    const kindSelect = findAll(render(), (node) => node.type === "select")[0];
+    const kindSelect = findAll(root, (node) => node.type === "select")[0];
     expect(kindSelect).toBeDefined();
-    (kindSelect.props?.onChange as (event: unknown) => void)({ target: { value: "THOUGHT" } });
+    (kindSelect.props.onChange as (event: unknown) => void)({ target: { value: "THOUGHT" } });
     await flush();
 
     expect(spies.listAnnotations).toHaveBeenLastCalledWith(
@@ -653,7 +739,7 @@ describe("UX-04：划线与想法页改为纯查看（无发布交互、无 Note
       OWNER,
       expect.anything(),
     );
-    const thoughtLis = findAll(render(), (node) => node.type === "li");
+    const thoughtLis = findAll(root, (node) => node.type === "li");
     expect(thoughtLis).toHaveLength(1);
     expect(classListOf(thoughtLis[0])).toContain("yuejian-feature__annotation");
     expect(classListOf(thoughtLis[0])).toContain("is-thought");
