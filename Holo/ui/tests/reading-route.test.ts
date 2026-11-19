@@ -23,11 +23,12 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createRenderer, nextTick, reactive, type VNode } from "vue";
+import { createRenderer, h, nextTick, reactive, type VNode } from "vue";
 
 import * as api from "../src/shared/api";
 import { BOOK_TITLE_PLACEHOLDER, formatLocalDateTime } from "../src/shared/format";
 import { YuejianApiError } from "../src/shared/http";
+import type { ReadingSession } from "../src/shared/session";
 import { NotesPage } from "../src/reading/features/notes-page";
 import type { ChapterCatalog, EntryDetailData, PublicBook } from "../src/shared/contract";
 import {
@@ -526,6 +527,300 @@ describe("F04 Area 5: 面板调度与中性加载态（ReadingPanel）", () => {
     expect(text).toContain("正在验证身份与载入页面…");
     expect(getEntrySpy).not.toHaveBeenCalled();
     expect(getPublicBookSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("P2-6: 身份探测期书架首帧不先发公开 books 请求（ReadingPanel）", () => {
+  let cleanups: Array<() => void> = [];
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    cleanups = [];
+  });
+
+  const flushPanelAsync = async (rounds = 8) => {
+    for (let i = 0; i < rounds; i += 1) {
+      await Promise.resolve();
+    }
+    await nextTick();
+  };
+
+  const mountReadingPanel = (initialSession: ReadingSession | null, width = 1080) => {
+    interface PanelTestNode {
+      kind: "element" | "text" | "comment";
+      tag?: string;
+      text?: string;
+      props: Record<string, unknown>;
+      children: PanelTestNode[];
+      parentNode: PanelTestNode | null;
+    }
+
+    const sessionState = reactive<{ session: ReadingSession | null }>({ session: initialSession });
+
+    const createElementNode = (tag: string): PanelTestNode => {
+      const el: PanelTestNode = {
+        kind: "element",
+        tag,
+        props: {},
+        children: [],
+        parentNode: null,
+      };
+      Object.defineProperty(el, "clientWidth", {
+        get: () => width,
+        configurable: true,
+      });
+      return el;
+    };
+
+    const removeNode = (child: PanelTestNode) => {
+      const parent = child.parentNode;
+      if (!parent) return;
+      const idx = parent.children.indexOf(child);
+      if (idx >= 0) parent.children.splice(idx, 1);
+      child.parentNode = null;
+    };
+
+    const renderer = createRenderer<PanelTestNode, PanelTestNode>({
+      patchProp(el, k, _prev, next) {
+        if (next == null) delete el.props[k];
+        else el.props[k] = next;
+      },
+      insert(child, parent, anchor) {
+        removeNode(child);
+        child.parentNode = parent;
+        const idx = anchor ? parent.children.indexOf(anchor) : -1;
+        if (idx >= 0) parent.children.splice(idx, 0, child);
+        else parent.children.push(child);
+      },
+      remove: removeNode,
+      createElement: (tag) => createElementNode(tag),
+      createText: (text) => ({
+        kind: "text",
+        text,
+        props: {},
+        children: [],
+        parentNode: null,
+      }),
+      createComment: (text) => ({
+        kind: "comment",
+        text,
+        props: {},
+        children: [],
+        parentNode: null,
+      }),
+      setText(node, text) {
+        node.text = text;
+      },
+      setElementText(el, text) {
+        el.children.forEach((c) => {
+          c.parentNode = null;
+        });
+        el.children = text
+          ? [{ kind: "text", text, props: {}, children: [], parentNode: el }]
+          : [];
+      },
+      parentNode: (node) => node.parentNode,
+      nextSibling(node) {
+        const parent = node.parentNode;
+        if (!parent) return null;
+        const idx = parent.children.indexOf(node);
+        return idx >= 0 && idx + 1 < parent.children.length ? parent.children[idx + 1] : null;
+      },
+    });
+
+    const container = createElementNode("div");
+    const route = parseReadingRoute("?tab=shelf");
+    const app = renderer.createApp({
+      setup() {
+        return () =>
+          h(ReadingPanel, {
+            active: "shelf",
+            session: sessionState.session,
+            route,
+          });
+      },
+    });
+    app.mount(container);
+
+    const readText = (node: PanelTestNode): string => {
+      if (node.kind === "text") return node.text ?? "";
+      return node.children.map(readText).join(" ").replace(/\s+/g, " ").trim();
+    };
+
+    const cleanup = () => {
+      app.unmount();
+    };
+    cleanups.push(cleanup);
+
+    return {
+      container,
+      getText: () => readText(container),
+      setSession: (next: ReadingSession | null) => {
+        sessionState.session = next;
+      },
+      unmount: cleanup,
+    };
+  };
+
+  it("登录身份首帧：session=null 探测期不发 P/books，确认 owner 后首个书架请求是 O/shelf", async () => {
+    const requests: string[] = [];
+    const listPublicBooksSpy = vi.spyOn(api, "listPublicBooks").mockImplementation(async () => {
+      requests.push("P/books");
+      return {
+        data: { items: [], page: 1, size: 18, total: 0 },
+        meta: { requestId: "req-pub", fetchedAt: "", stale: false },
+      };
+    });
+    const listShelfSpy = vi.spyOn(api, "listShelf").mockImplementation(async () => {
+      requests.push("O/shelf");
+      return {
+        data: {
+          items: [
+            {
+              entryId: "e-owner-1",
+              sourceId: "src-1",
+              type: "BOOK",
+              title: "主人书架书目",
+              author: "作者",
+              readingState: "READING",
+            },
+          ],
+          page: 1,
+          size: 18,
+          total: 1,
+          lastSuccessfulShelfAt: null,
+        },
+        meta: { requestId: "req-shelf", fetchedAt: "", stale: false },
+      };
+    });
+    vi.spyOn(api, "listNotebooks").mockResolvedValue({
+      data: { items: [], page: 1, size: 100, total: 0 },
+      meta: { requestId: "req-nb", fetchedAt: "", stale: false },
+    });
+    vi.spyOn(api, "listOwnerPublications").mockResolvedValue({
+      data: { items: [], page: 1, size: 100, total: 0 },
+      meta: { requestId: "req-pubs", fetchedAt: "", stale: false },
+    });
+
+    const mounted = mountReadingPanel(null, 1080);
+    await flushPanelAsync();
+
+    // 探测完成前不得发出公开 books 请求
+    expect(requests).toEqual([]);
+    expect(listPublicBooksSpy).not.toHaveBeenCalled();
+    expect(listShelfSpy).not.toHaveBeenCalled();
+
+    // 身份探测落定为登录主人
+    mounted.setSession({
+      identity: "owner",
+      reason: "owner",
+      session: {
+        boundOwner: true,
+        username: "owner_admin",
+        csrfToken: OWNER.csrfToken,
+        configured: true,
+        syncBusy: false,
+        statsPublic: true,
+        notesPublic: false,
+      },
+    });
+    await flushPanelAsync();
+
+    expect(requests).toEqual(["O/shelf"]);
+    expect(listPublicBooksSpy).not.toHaveBeenCalled();
+    expect(listShelfSpy).toHaveBeenCalledTimes(1);
+    expect(listShelfSpy.mock.calls[0][0]).toEqual({ page: 1, size: 18, sort: "title" });
+    expect(listShelfSpy.mock.calls[0][1]).toEqual(OWNER);
+    expect(mounted.getText()).toContain("主人书架书目");
+
+    cleanups.forEach((fn) => fn());
+  });
+
+  it("访客身份：已确认访客立即请求公开 P/books，且探测由 null 落定为 visitor 后按测量值请求 P/books", async () => {
+    const requests: string[] = [];
+    const listShelfSpy = vi.spyOn(api, "listShelf").mockImplementation(async () => {
+      requests.push("O/shelf");
+      return {
+        data: { items: [], page: 1, size: 18, total: 0, lastSuccessfulShelfAt: null },
+        meta: { requestId: "req-shelf", fetchedAt: "", stale: false },
+      };
+    });
+    const listPublicBooksSpy = vi
+      .spyOn(api, "listPublicBooks")
+      .mockImplementationOnce(async () => {
+        requests.push("P/books:direct");
+        return {
+          data: {
+            items: [
+              {
+                publicationId: "pub-v1",
+                sourceType: "BOOK",
+                title: "访客直接公开书目",
+                author: "作者",
+                publishedAt: "2026-10-01T00:00:00Z",
+              },
+            ],
+            page: 1,
+            size: 18,
+            total: 1,
+          },
+          meta: { requestId: "req-v1", fetchedAt: "", stale: false },
+        };
+      })
+      .mockImplementationOnce(async () => {
+        requests.push("P/books:probed");
+        return {
+          data: {
+            items: [
+              {
+                publicationId: "pub-v2",
+                sourceType: "BOOK",
+                title: "访客探测后公开书目",
+                author: "作者",
+                publishedAt: "2026-10-01T00:00:00Z",
+              },
+            ],
+            page: 1,
+            size: 18,
+            total: 1,
+          },
+          meta: { requestId: "req-v2", fetchedAt: "", stale: false },
+        };
+      });
+
+    const visitorSession: ReadingSession = {
+      identity: "visitor",
+      reason: "anonymous",
+      session: null,
+    };
+
+    // 1) 已知访客：立即请求公开 books
+    const direct = mountReadingPanel(visitorSession, 1080);
+    await flushPanelAsync();
+
+    expect(requests).toEqual(["P/books:direct"]);
+    expect(listPublicBooksSpy).toHaveBeenCalledTimes(1);
+    expect(listPublicBooksSpy.mock.calls[0][0]).toEqual({ page: 1, size: 18 });
+    expect(listShelfSpy).not.toHaveBeenCalled();
+    expect(direct.getText()).toContain("访客直接公开书目");
+    direct.unmount();
+
+    // 2) 探测从 null 落定为 visitor：等待期间不发，落定后立即以测量值 size=18 请求公开 books
+    requests.length = 0;
+    const probed = mountReadingPanel(null, 1080);
+    await flushPanelAsync();
+    expect(requests).toEqual([]);
+
+    probed.setSession(visitorSession);
+    await flushPanelAsync();
+
+    expect(requests).toEqual(["P/books:probed"]);
+    expect(listPublicBooksSpy).toHaveBeenCalledTimes(2);
+    expect(listPublicBooksSpy.mock.calls[1][0]).toEqual({ page: 1, size: 18 });
+    expect(listShelfSpy).not.toHaveBeenCalled();
+    expect(probed.getText()).toContain("访客探测后公开书目");
+
+    cleanups.forEach((fn) => fn());
   });
 });
 

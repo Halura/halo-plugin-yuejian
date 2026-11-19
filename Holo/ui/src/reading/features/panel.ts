@@ -133,6 +133,7 @@ export const ReadingPanel = defineComponent({
       }
 
       // 2. 普通标签列表分支
+      const isSessionPending = props.session === null;
       const isOwner = owner.value !== null;
       const pages = isOwner ? OWNER_PAGES : VISITOR_PAGES;
       const page = pages[props.active] ?? pages.shelf;
@@ -152,6 +153,9 @@ export const ReadingPanel = defineComponent({
         h(page, {
           key: `${isOwner ? "owner" : "visitor"}:${props.active}`,
           owner: owner.value,
+          // P2-6：会话探测尚未落定时先让书架只测量容器尺寸、暂不发公开 books 请求；
+          // 落定为访客时原地按测量值请求 P/books，落定为主人时随 key 切换加载 O/shelf。
+          ...(page === ShelfPage ? { sessionPending: isSessionPending } : {}),
         }),
       );
 

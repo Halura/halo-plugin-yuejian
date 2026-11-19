@@ -172,8 +172,10 @@ function mountShelfPage(options: {
   owner: api.OwnerContext | null;
   width: number;
   emitInitialResizeEntry?: boolean;
+  sessionPending?: boolean;
 }) {
   const ownerState = reactive<{ owner: api.OwnerContext | null }>({ owner: options.owner });
+  const pendingState = reactive({ value: options.sessionPending ?? false });
   const widthState = { value: options.width };
   const observers: {
     callback: ResizeObserverCallback;
@@ -304,7 +306,11 @@ function mountShelfPage(options: {
   const container = createElementNode("div");
   const app = renderer.createApp({
     setup() {
-      return () => h(ShelfPage, { owner: ownerState.owner });
+      return () =>
+        h(ShelfPage, {
+          owner: ownerState.owner,
+          sessionPending: pendingState.value,
+        });
     },
   });
   app.mount(container);
@@ -324,6 +330,10 @@ function mountShelfPage(options: {
     ownerState.owner = nextOwner;
   };
 
+  const setSessionPending = (nextPending: boolean) => {
+    pendingState.value = nextPending;
+  };
+
   const unmount = () => {
     app.unmount();
     if (prevResizeObserver === undefined) {
@@ -333,7 +343,7 @@ function mountShelfPage(options: {
     }
   };
 
-  return { container, triggerResize, setOwner, unmount };
+  return { container, triggerResize, setOwner, setSessionPending, unmount };
 }
 
 describe("Criterion 1: ReadingShell aside 轨与修饰类测试", () => {
@@ -914,6 +924,113 @@ describe("UX-03 & Criterion 2/5: ShelfPage 首屏测量、固定加载 key 与�
     expect(findNodes(racing.container, (n) => hasClass(n, "yuejian-book-card"))).toHaveLength(18);
     expect(nodeText(racing.container)).toContain("访客新十八本 18");
     expect(nodeText(racing.container)).not.toContain("访客旧六本");
+  });
+
+  it("P2-6 协同 UX-03：sessionPending=true 探测期只测量不请求，落定后按测量值发首请求且 width=0 不退回先请求", async () => {
+    const listShelfSpy = vi.spyOn(api, "listShelf");
+    const listPublicBooksSpy = vi.spyOn(api, "listPublicBooks").mockResolvedValue({
+      data: {
+        items: Array.from({ length: 18 }, (_, i) => makePublicBook(`pub-p26-${i + 1}`, i + 1)),
+        page: 1,
+        size: 18,
+        total: 18,
+      },
+    } as never);
+
+    // 1) 宽度已就绪（1080px）但仍在探测期：只测量、不发 P/books
+    const mounted = mountShelfPage({ owner: null, width: 1080, sessionPending: true });
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+    vi.advanceTimersByTime(200);
+    await flushAsync();
+
+    expect(listPublicBooksSpy).not.toHaveBeenCalled();
+    expect(listShelfSpy).not.toHaveBeenCalled();
+
+    // 探测落定为访客：直接按已测量的 6 列（size=18）发首请求
+    mounted.setSessionPending(false);
+    await flushAsync();
+
+    expect(listPublicBooksSpy).toHaveBeenCalledTimes(1);
+    expect(listPublicBooksSpy.mock.calls[0][0]).toEqual({ page: 1, size: 18 });
+    expect(findNodes(mounted.container, (n) => hasClass(n, "yuejian-book-card"))).toHaveLength(18);
+    mounted.unmount();
+
+    // 2) width=0 时即便探测已落定，也绝不退回「未测量先请求（size=6）」，等 ResizeObserver 拿到宽度才请求
+    listPublicBooksSpy.mockClear();
+    const zeroWidth = mountShelfPage({ owner: null, width: 0, sessionPending: true });
+    cleanups.push(zeroWidth.unmount);
+    await flushAsync();
+
+    zeroWidth.setSessionPending(false);
+    await flushAsync();
+    vi.advanceTimersByTime(200);
+    await flushAsync();
+    expect(listPublicBooksSpy).not.toHaveBeenCalled();
+
+    zeroWidth.triggerResize(1080);
+    vi.advanceTimersByTime(150);
+    await flushAsync();
+
+    expect(listPublicBooksSpy).toHaveBeenCalledTimes(1);
+    expect(listPublicBooksSpy.mock.calls[0][0]).toEqual({ page: 1, size: 18 });
+    expect(listShelfSpy).not.toHaveBeenCalled();
+  });
+
+  it("P2-6 协同 UX-03：探测期结束后的窄屏慢 6 本响应晚于宽屏快 18 本返回时仍防覆盖", async () => {
+    const slow6 = createDeferred<{ data: { items: PublicBook[]; page: number; size: number; total: number } }>();
+    const fast18 = createDeferred<{ data: { items: PublicBook[]; page: number; size: number; total: number } }>();
+    const tokens: Array<{ signal: AbortSignal }> = [];
+
+    const listPublicBooksSpy = vi.spyOn(api, "listPublicBooks").mockImplementation((query, token) => {
+      if (token) tokens.push(token);
+      if (query.size === 6) return slow6.promise as never;
+      return fast18.promise as never;
+    });
+
+    const mounted = mountShelfPage({ owner: null, width: 375, sessionPending: true });
+    cleanups.push(mounted.unmount);
+    await flushAsync();
+    expect(listPublicBooksSpy).not.toHaveBeenCalled();
+
+    mounted.setSessionPending(false);
+    await flushAsync();
+    expect(listPublicBooksSpy).toHaveBeenCalledTimes(1);
+    expect(listPublicBooksSpy.mock.calls[0][0]).toEqual({ page: 1, size: 6 });
+
+    mounted.triggerResize(1080);
+    vi.advanceTimersByTime(150);
+    expect(listPublicBooksSpy).toHaveBeenCalledTimes(2);
+    expect(listPublicBooksSpy.mock.calls[1][0]).toEqual({ page: 1, size: 18 });
+    expect(tokens[0].signal.aborted).toBe(true);
+
+    fast18.resolve({
+      data: {
+        items: Array.from({ length: 18 }, (_, i) =>
+          makePublicBook(`p26-18-${i + 1}`, i + 1, `探测后新十八本 ${i + 1}`),
+        ),
+        page: 1,
+        size: 18,
+        total: 18,
+      },
+    });
+    await flushAsync();
+
+    slow6.resolve({
+      data: {
+        items: Array.from({ length: 6 }, (_, i) =>
+          makePublicBook(`p26-6-${i + 1}`, i + 1, `探测后旧六本 ${i + 1}`),
+        ),
+        page: 1,
+        size: 6,
+        total: 6,
+      },
+    });
+    await flushAsync();
+
+    expect(findNodes(mounted.container, (n) => hasClass(n, "yuejian-book-card"))).toHaveLength(18);
+    expect(nodeText(mounted.container)).toContain("探测后新十八本 18");
+    expect(nodeText(mounted.container)).not.toContain("探测后旧六本");
   });
 });
 

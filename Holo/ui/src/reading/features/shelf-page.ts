@@ -181,6 +181,11 @@ export const ShelfPage = defineComponent({
       type: Object as PropType<OwnerContext | null>,
       default: null,
     },
+    /** 会话探测尚未落定（P2-6）：只测量容器宽度，暂缓发起首屏书架/公开书目请求。 */
+    sessionPending: {
+      type: Boolean,
+      default: false,
+    },
   },
   setup(props) {
     const sequencer = new RequestSequencer();
@@ -292,6 +297,9 @@ export const ShelfPage = defineComponent({
     };
 
     const load = async () => {
+      if (props.sessionPending) {
+        return;
+      }
       const owner = props.owner;
       const currentSize = pageSize.value;
       const currentPage = page.value;
@@ -425,10 +433,12 @@ export const ShelfPage = defineComponent({
         pageSize.value = newPageSize;
         page.value = 1;
         paginationNotice.value = "";
-        if (props.owner) {
-          loadOwnerSideMetrics(props.owner);
+        if (!props.sessionPending) {
+          if (props.owner) {
+            loadOwnerSideMetrics(props.owner);
+          }
+          void load();
         }
-        void load();
         return;
       }
 
@@ -438,13 +448,18 @@ export const ShelfPage = defineComponent({
         pageSize.value = newPageSize;
         page.value = 1;
         paginationNotice.value = `网格宽度已变更（由 ${oldCols} 列调整为 ${newCols} 列），每页显示 ${newPageSize} 本，已返回第 1 页。`;
-        void load();
+        if (!props.sessionPending) {
+          void load();
+        }
       }
     };
 
     const refresh = () => {
       if (!hasMeasuredInitial) {
         measureAndApply();
+        return;
+      }
+      if (props.sessionPending) {
         return;
       }
       if (props.owner) {
@@ -500,7 +515,7 @@ export const ShelfPage = defineComponent({
 
     const runSync = async () => {
       const runner = sync.value;
-      if (!runner || !props.owner) {
+      if (!runner || !props.owner || props.sessionPending) {
         return;
       }
       const ok = await runner.start("LIBRARY");
@@ -520,7 +535,7 @@ export const ShelfPage = defineComponent({
       filter.value = nextFilter;
       page.value = 1;
       paginationNotice.value = "";
-      if (hasMeasuredInitial) {
+      if (hasMeasuredInitial && !props.sessionPending) {
         void load();
       }
     };
@@ -635,7 +650,7 @@ export const ShelfPage = defineComponent({
         pendingPublish.value = null;
         actionMessage.value = `已公开《${pending.title}》（第 ${outcome.receipt.revision} 版）。${outcome.warning}`;
         await refreshPublications(owner);
-        if (filter.value === "PUBLISHED" && hasMeasuredInitial) {
+        if (filter.value === "PUBLISHED" && hasMeasuredInitial && !props.sessionPending) {
           await load();
         }
       } catch (error) {
@@ -685,7 +700,7 @@ export const ShelfPage = defineComponent({
         sequencer.finish(key, token);
         actionMessage.value = `已撤回《${row.title}》的公开内容，访客端将不再展示。`;
         await refreshPublications(owner);
-        if (filter.value === "PUBLISHED" && hasMeasuredInitial) {
+        if (filter.value === "PUBLISHED" && hasMeasuredInitial && !props.sessionPending) {
           await load();
         }
       } catch (error) {
@@ -702,37 +717,50 @@ export const ShelfPage = defineComponent({
     };
 
     watch(
-      () => props.owner,
-      (nextOwner) => {
-        sync.value?.stop();
-        sync.value = nextOwner ? createSyncRunner(nextOwner, sequencer) : null;
-        page.value = 1;
-        paginationNotice.value = "";
-        pendingPublish.value = null;
-        actionMessage.value = "";
-        actionError.value = "";
-        publications.value = new Map();
-        publicationsLoaded.value = false;
-        ownerBooksTotal.value = null;
-        visitorBooksTotal.value = null;
-        highlightsTotal.value = null;
-        thoughtsTotal.value = null;
-        if (!nextOwner && filter.value === "PUBLISHED") {
-          filter.value = "ALL";
-        }
-        sequencer.cancel("shelf");
-        sequencer.cancel("public-books");
-        sequencer.cancel("shelf-publications");
-        sequencer.cancel("shelf-notebooks");
-        sequencer.cancel("shelf-preview-book");
-        sequencer.cancel("shelf-publish-book");
-        sequencer.cancel("shelf-withdraw-book");
-        if (hasMeasuredInitial) {
-          if (nextOwner) {
-            loadOwnerSideMetrics(nextOwner);
+      [() => props.owner, () => props.sessionPending],
+      ([nextOwner, nextPending], [prevOwner, prevPending]) => {
+        if (nextOwner !== prevOwner) {
+          sync.value?.stop();
+          sync.value = nextOwner ? createSyncRunner(nextOwner, sequencer) : null;
+          page.value = 1;
+          paginationNotice.value = "";
+          pendingPublish.value = null;
+          actionMessage.value = "";
+          actionError.value = "";
+          publications.value = new Map();
+          publicationsLoaded.value = false;
+          ownerBooksTotal.value = null;
+          visitorBooksTotal.value = null;
+          highlightsTotal.value = null;
+          thoughtsTotal.value = null;
+          if (!nextOwner && filter.value === "PUBLISHED") {
+            filter.value = "ALL";
           }
-          void load();
+          sequencer.cancel("shelf");
+          sequencer.cancel("public-books");
+          sequencer.cancel("shelf-publications");
+          sequencer.cancel("shelf-notebooks");
+          sequencer.cancel("shelf-preview-book");
+          sequencer.cancel("shelf-publish-book");
+          sequencer.cancel("shelf-withdraw-book");
+        } else if (nextPending && !prevPending) {
+          sequencer.cancel("shelf");
+          sequencer.cancel("public-books");
+          sequencer.cancel("shelf-publications");
+          sequencer.cancel("shelf-notebooks");
         }
+
+        if (nextPending) {
+          return;
+        }
+        if (!hasMeasuredInitial) {
+          measureAndApply();
+          return;
+        }
+        if (nextOwner) {
+          loadOwnerSideMetrics(nextOwner);
+        }
+        void load();
       },
     );
 
