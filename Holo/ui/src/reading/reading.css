@@ -294,6 +294,7 @@ html[data-theme="dark"] .yuejian-root {
 
 .yuejian-root .yuejian-page__app {
   min-width: 0;
+  max-width: 100%;
 }
 
 @media (max-width: 640px) {
@@ -314,6 +315,7 @@ html[data-theme="dark"] .yuejian-root {
 
 .yuejian-root .yuejian-shell {
   min-width: 0;
+  max-width: 100%;
 }
 
 .yuejian-root .yuejian-shell__body {
@@ -355,9 +357,13 @@ html[data-theme="dark"] .yuejian-root {
 /* ------------------------------------------------------------ 标签导航（胶囊底色 + transform 指示条） */
 
 .yuejian-root .yuejian-tabs {
+  --yuejian-tabs-gap: 4px;
   position: relative;
   display: flex;
-  gap: 4px;
+  align-items: stretch;
+  gap: var(--yuejian-tabs-gap);
+  max-width: 100%;
+  min-width: 0;
   margin: 0 0 18px;
   padding: 0 4px;
   border-bottom: 1px solid var(--yuejian-border);
@@ -367,8 +373,50 @@ html[data-theme="dark"] .yuejian-root {
   scrollbar-width: none;
 }
 
+.yuejian-root .yuejian-tabs.can-scroll-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
+}
+
 .yuejian-root .yuejian-tabs::-webkit-scrollbar {
   display: none;
+}
+
+.yuejian-root .yuejian-tabs__scroll-hint {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  display: inline-flex;
+  flex: 0 0 28px;
+  align-items: center;
+  justify-content: flex-end;
+  width: 28px;
+  margin-left: calc(-28px - var(--yuejian-tabs-gap));
+  padding-right: 4px;
+  color: var(--yuejian-accent-ink);
+  background: linear-gradient(to right, transparent, var(--yuejian-bg) 52%);
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--yuejian-bg) 0%, transparent),
+    var(--yuejian-bg) 52%
+  );
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--yuejian-transition-fast);
+}
+
+.yuejian-root .yuejian-tabs__scroll-hint::before {
+  content: "";
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-top: 1.75px solid currentColor;
+  border-right: 1.75px solid currentColor;
+  transform: rotate(45deg);
+}
+
+.yuejian-root .yuejian-tabs.can-scroll-right .yuejian-tabs__scroll-hint {
+  opacity: 1;
 }
 
 .yuejian-root .yuejian-tabs__indicator {
@@ -405,6 +453,7 @@ html[data-theme="dark"] .yuejian-root {
   font-size: 0.9375rem;
   font-weight: 500;
   line-height: 1.4;
+  white-space: nowrap;
   text-decoration: none;
   cursor: pointer;
   transition:
@@ -469,12 +518,13 @@ html[data-theme="dark"] .yuejian-root {
 
 @media (max-width: 640px) {
   .yuejian-root .yuejian-tabs {
+    --yuejian-tabs-gap: 2px;
     margin-bottom: 14px;
     padding: 0;
   }
 
   .yuejian-root .yuejian-tabs__tab {
-    padding: 9px 12px;
+    padding: 9px 10px;
     font-size: 0.875rem;
   }
 }

@@ -40,22 +40,84 @@ export const TabNav = defineComponent({
     const indicatorLeft = ref(0);
     const indicatorWidth = ref(0);
     const indicatorReady = ref(false);
+    const canScrollLeft = ref(false);
+    const canScrollRight = ref(false);
     let resizeObserver: ResizeObserver | null = null;
+    let resizeListenerAttached = false;
 
-    const syncIndicator = () => {
+    const syncScrollState = () => {
+      const el = tablistRef.value;
+      if (
+        !el ||
+        typeof el.scrollWidth !== "number" ||
+        typeof el.clientWidth !== "number" ||
+        typeof el.scrollLeft !== "number"
+      ) {
+        canScrollLeft.value = false;
+        canScrollRight.value = false;
+        return;
+      }
+      const maxScroll = el.scrollWidth - el.clientWidth;
+      if (maxScroll <= 1) {
+        canScrollLeft.value = false;
+        canScrollRight.value = false;
+        return;
+      }
+      canScrollLeft.value = el.scrollLeft > 1;
+      canScrollRight.value = el.scrollLeft < maxScroll - 1;
+    };
+
+    const ensureActiveVisible = (activeEl: HTMLButtonElement) => {
+      const el = tablistRef.value;
+      if (
+        !el ||
+        typeof el.scrollWidth !== "number" ||
+        typeof el.clientWidth !== "number" ||
+        typeof el.scrollLeft !== "number" ||
+        el.scrollWidth <= el.clientWidth + 1 ||
+        typeof activeEl.offsetLeft !== "number" ||
+        typeof activeEl.offsetWidth !== "number"
+      ) {
+        return;
+      }
+      const itemLeft = activeEl.offsetLeft;
+      const itemRight = itemLeft + activeEl.offsetWidth;
+      const viewLeft = el.scrollLeft;
+      const viewRight = viewLeft + el.clientWidth;
+      const edgePad = 16;
+      if (itemLeft < viewLeft + edgePad) {
+        el.scrollLeft = Math.max(0, itemLeft - edgePad);
+      } else if (itemRight > viewRight - edgePad) {
+        el.scrollLeft = Math.min(
+          el.scrollWidth - el.clientWidth,
+          itemRight - el.clientWidth + edgePad,
+        );
+      }
+    };
+
+    const syncIndicator = (scrollActiveIntoView = false) => {
       const activeIndex = props.tabs.findIndex((tab) => tab.key === props.active);
       const activeEl = activeIndex >= 0 ? items[activeIndex] : null;
       if (!activeEl || typeof activeEl.offsetWidth !== "number" || activeEl.offsetWidth <= 0) {
         indicatorReady.value = false;
+        syncScrollState();
         return;
+      }
+      if (scrollActiveIntoView) {
+        ensureActiveVisible(activeEl);
       }
       indicatorLeft.value = activeEl.offsetLeft;
       indicatorWidth.value = activeEl.offsetWidth;
       indicatorReady.value = true;
+      syncScrollState();
     };
 
-    const scheduleIndicatorSync = () => {
-      void nextTick(syncIndicator);
+    const scheduleIndicatorSync = (scrollActiveIntoView = false) => {
+      void nextTick(() => syncIndicator(scrollActiveIntoView));
+    };
+
+    const onWindowResize = () => {
+      syncIndicator(false);
     };
 
     if (getCurrentInstance()) {
@@ -64,25 +126,37 @@ export const TabNav = defineComponent({
       });
 
       onMounted(() => {
-        scheduleIndicatorSync();
+        scheduleIndicatorSync(true);
         if (typeof ResizeObserver !== "undefined" && tablistRef.value) {
           resizeObserver = new ResizeObserver(() => {
-            syncIndicator();
+            syncIndicator(false);
           });
           resizeObserver.observe(tablistRef.value);
+        }
+        if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+          window.addEventListener("resize", onWindowResize);
+          resizeListenerAttached = true;
         }
       });
 
       onBeforeUnmount(() => {
         resizeObserver?.disconnect();
         resizeObserver = null;
+        if (
+          resizeListenerAttached &&
+          typeof window !== "undefined" &&
+          typeof window.removeEventListener === "function"
+        ) {
+          window.removeEventListener("resize", onWindowResize);
+          resizeListenerAttached = false;
+        }
       });
     }
 
     watch(
       () => [props.active, props.tabs] as const,
       () => {
-        scheduleIndicatorSync();
+        scheduleIndicatorSync(true);
       },
       { flush: "post" },
     );
@@ -131,9 +205,18 @@ export const TabNav = defineComponent({
         "div",
         {
           ref: tablistRef,
-          class: [TAB_NAV_CLASS, { "has-indicator": indicatorReady.value }],
+          class: [
+            TAB_NAV_CLASS,
+            {
+              "has-indicator": indicatorReady.value,
+              "is-scrollable": canScrollLeft.value || canScrollRight.value,
+              "can-scroll-left": canScrollLeft.value,
+              "can-scroll-right": canScrollRight.value,
+            },
+          ],
           role: "tablist",
           "aria-label": props.label,
+          onScroll: syncScrollState,
         },
         [
           ...props.tabs.map((tab, index) =>
@@ -184,6 +267,13 @@ export const TabNav = defineComponent({
                 }
               : undefined,
           }),
+          props.tabs.length > 0
+            ? h("span", {
+                key: "__scroll-hint",
+                class: `${TAB_NAV_CLASS}__scroll-hint`,
+                "aria-hidden": "true",
+              })
+            : null,
         ],
       );
   },

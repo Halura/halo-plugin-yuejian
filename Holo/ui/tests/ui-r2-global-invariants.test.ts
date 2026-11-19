@@ -12,6 +12,7 @@
  *    文本不出现内部 ID（e- 前缀 / pub- 前缀）、ISO 串、角色胶囊、工程自白（runId/nextPageToken/...），
  *    笔记与详情页无导出/保存控件，划线与想法页无单条发布/撤回/编辑且不渲染私人笔记区。
  * 3. 六页（书架/书籍详情/私人笔记/划线与想法/阅读足迹/发现）加载 / 空 / 失败三态各有至少一条断言（⑦）。
+ * 4. 窄视口（375px / 320px）下 Tab 栏横向滚动可发现性、无整页横向溢出与末端标签可点击（P2-9）。
  *
  * 【实现方式】与 auto-sync-resume 相同：createRenderer 自建最小 host 真实挂载（onMounted/
  * onUnmounted/响应式重渲染都是真的），网络层用 vi.spyOn 替换 shared/api 具名导出。
@@ -27,6 +28,7 @@ import { createRenderer, h, nextTick, type Component } from "vue";
 
 import * as api from "../src/shared/api";
 import { YuejianApiError } from "../src/shared/http";
+import { TAB_NAV_CLASS, TabNav } from "../src/reading/components/tab-nav";
 import { AnnotationsPage } from "../src/reading/features/annotations-page";
 import { BookDetailPage, parseReadingRoute } from "../src/reading/features/book-detail-page";
 import { DiscoverPage } from "../src/reading/features/discover-page";
@@ -34,6 +36,7 @@ import { ExcerptsPage } from "../src/reading/features/excerpts-page";
 import { NotesPage } from "../src/reading/features/notes-page";
 import { ShelfPage } from "../src/reading/features/shelf-page";
 import { StatsPage } from "../src/reading/features/stats-page";
+import { OWNER_TABS } from "../src/reading/tabs";
 
 /* ------------------------------------------------------------------ 最小 host */
 
@@ -773,5 +776,173 @@ describe("UI-R2 全局不变量：六页加载/空/失败三态", () => {
     await flush();
     expect(findByClass(root, "yuejian-state--error")).toBeDefined();
     expect(buttonsWithText(root, "重试")).toHaveLength(1);
+  });
+});
+
+/* --------------------------------------------- Area 4：窄视口 Tab 栏滚动可发现性（P2-9） */
+
+describe("UI-R2 全局不变量：窄视口 Tab 栏横向滚动可发现性与无溢出（P2-9）", () => {
+  function configureTabMetrics(
+    tablist: HostNode,
+    containerWidth: number,
+    scrollLeft = 0,
+  ): { totalWidth: number } {
+    const buttons = findAll(tablist, (node) => node.type === "button");
+    const widths = [48, 76, 90, 76, 48];
+    const gap = 2;
+    let offset = 0;
+    buttons.forEach((btn, idx) => {
+      const width = widths[idx] ?? 64;
+      Object.defineProperty(btn, "offsetLeft", { value: offset, configurable: true });
+      Object.defineProperty(btn, "offsetWidth", { value: width, configurable: true });
+      offset += width + gap;
+    });
+    const totalWidth = Math.max(0, offset - gap);
+    Object.defineProperty(tablist, "clientWidth", {
+      value: containerWidth,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(tablist, "scrollWidth", {
+      value: totalWidth,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(tablist, "scrollLeft", {
+      value: scrollLeft,
+      writable: true,
+      configurable: true,
+    });
+    return { totalWidth };
+  }
+
+  function classesOf(node: HostNode): string[] {
+    const cls = node.props.class;
+    return typeof cls === "string" ? cls.split(/\s+/).filter(Boolean) : [];
+  }
+
+  it("reading.css 定义窄视口防溢出容器规则与主题令牌滚动提示", () => {
+    const readingCss = readFileSafe(resolve(READING_DIR, "reading.css"));
+    expect(readingCss).toContain("overflow-x: auto");
+    expect(readingCss).toContain("overscroll-behavior-x: contain");
+    expect(readingCss).toContain("white-space: nowrap");
+    expect(readingCss).toContain(".yuejian-root .yuejian-tabs__scroll-hint");
+    expect(readingCss).toContain("position: sticky");
+    expect(readingCss).toContain("pointer-events: none");
+    expect(readingCss).toContain("var(--yuejian-bg)");
+    expect(readingCss).toContain("var(--yuejian-accent-ink)");
+    expect(readingCss).toContain(".yuejian-tabs.can-scroll-right .yuejian-tabs__scroll-hint");
+    expect(readingCss).toContain(".yuejian-tabs.can-scroll-left");
+    expect(readingCss).toContain("mask-image:");
+    expect(readingCss).toContain("@media (max-width: 640px)");
+    expect(readingCss).toContain("padding: 9px 10px");
+  });
+
+  it.each([
+    { viewportWidth: 375, containerWidth: 343 },
+    { viewportWidth: 320, containerWidth: 288 },
+  ])(
+    "$viewportWidth px 窄视口：容器不撑破视口、初始展示右滑提示、滑到底消隐且「发现」可点击",
+    async ({ viewportWidth, containerWidth }) => {
+      const resizeListeners = new Set<() => void>();
+      const g = globalThis as unknown as { window: Record<string, unknown> };
+      g.window.addEventListener = (event: string, fn: () => void) => {
+        if (event === "resize") {
+          resizeListeners.add(fn);
+        }
+      };
+      g.window.removeEventListener = (event: string, fn: () => void) => {
+        if (event === "resize") {
+          resizeListeners.delete(fn);
+        }
+      };
+
+      const onUpdateActive = vi.fn();
+      const root = mountPage(TabNav, {
+        tabs: OWNER_TABS,
+        active: "shelf",
+        "onUpdate:active": onUpdateActive,
+      });
+
+      const tablist = findByClass(root, TAB_NAV_CLASS);
+      expect(tablist).toBeDefined();
+      const { totalWidth } = configureTabMetrics(tablist!, containerWidth, 0);
+
+      // 容器自身不突破视口宽度（等同页面 scrollWidth === innerWidth），内部可滚动。
+      expect((tablist! as unknown as { clientWidth: number }).clientWidth).toBeLessThanOrEqual(
+        viewportWidth,
+      );
+      expect(totalWidth).toBeGreaterThan(containerWidth);
+
+      await flush();
+
+      const hint = findByClass(root, `${TAB_NAV_CLASS}__scroll-hint`);
+      expect(hint).toBeDefined();
+      expect(hint!.props["aria-hidden"]).toBe("true");
+
+      let classes = classesOf(tablist!);
+      expect(classes).toContain("is-scrollable");
+      expect(classes).toContain("can-scroll-right");
+      expect(classes).not.toContain("can-scroll-left");
+
+      // 模拟用户横向滑到最右侧：左侧渐隐出现，右侧提示自动消隐
+      (tablist! as unknown as { scrollLeft: number }).scrollLeft = totalWidth - containerWidth;
+      const onScroll = tablist!.props.onScroll as (() => void) | undefined;
+      expect(onScroll).toBeTypeOf("function");
+      onScroll!();
+      await flush();
+
+      classes = classesOf(tablist!);
+      expect(classes).toContain("is-scrollable");
+      expect(classes).toContain("can-scroll-left");
+      expect(classes).not.toContain("can-scroll-right");
+
+      // 所有标签（包括最右侧「发现」）仍可点击切换
+      const discoverButton = firstButtonContaining(root, "发现");
+      expect(discoverButton).toBeDefined();
+      click(discoverButton!);
+      expect(onUpdateActive).toHaveBeenCalledWith("discover");
+
+      // 视口放宽到 768px 后（不再溢出），两侧提示全部关闭
+      Object.defineProperty(tablist!, "clientWidth", {
+        value: 720,
+        writable: true,
+        configurable: true,
+      });
+      Object.defineProperty(tablist!, "scrollLeft", {
+        value: 0,
+        writable: true,
+        configurable: true,
+      });
+      resizeListeners.forEach((fn) => fn());
+      await flush();
+
+      classes = classesOf(tablist!);
+      expect(classes).not.toContain("is-scrollable");
+      expect(classes).not.toContain("can-scroll-left");
+      expect(classes).not.toContain("can-scroll-right");
+
+      mounted?.unmount();
+      mounted = null;
+      expect(resizeListeners.size).toBe(0);
+    },
+  );
+
+  it("320px 窄视口初始选中最右侧「发现」时自动将其滚入可视区", async () => {
+    const root = mountPage(TabNav, {
+      tabs: OWNER_TABS,
+      active: "discover",
+    });
+    const tablist = findByClass(root, TAB_NAV_CLASS);
+    expect(tablist).toBeDefined();
+    const { totalWidth } = configureTabMetrics(tablist!, 288, 0);
+
+    await flush();
+
+    const scrollLeft = (tablist! as unknown as { scrollLeft: number }).scrollLeft;
+    expect(scrollLeft).toBe(totalWidth - 288);
+    const classes = classesOf(tablist!);
+    expect(classes).toContain("can-scroll-left");
+    expect(classes).not.toContain("can-scroll-right");
   });
 });
