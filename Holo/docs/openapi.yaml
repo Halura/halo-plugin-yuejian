@@ -1772,6 +1772,13 @@ components:
             syncEnabled: {type: [boolean, 'null']}
             publicEnabled: {type: [boolean, 'null']}
             sourceVisibilityReady: {type: [boolean, 'null']}
+            upgradeWarning:
+              type: [string, 'null']
+              description: |
+                瞬时值：仅本次进程内最近一次上游升级提示（`upgrade_info` 带可用业务数据但未拦截时），
+                重启后消失。没有告警时为 null——运行时 Jackson 默认省略 null 字段，本字段以
+                `@JsonInclude(ALWAYS)` 强制输出该键（不在 data.required 内）。
+                不落库、不参与 `gatewayState`；上游文本按不可信数据清洗后原样展示。
             settingsRevision: {type: string}
             lastSyncRun:
               type: [object, 'null']

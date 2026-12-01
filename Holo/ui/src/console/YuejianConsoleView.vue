@@ -11,9 +11,15 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import PrivateNoteEditor from "./PrivateNoteEditor.vue";
+import {
+  resolveUpgradeWarning,
+  type ConsoleStatusEnvelope,
+  type ConsoleStatusOutcome,
+} from "./console-status";
 
 const SESSION_URL = "/apis/console.api.yuejian.tuchuan.xyz/v1alpha1/session";
 const CREDENTIAL_URL = "/apis/console.api.yuejian.tuchuan.xyz/v1alpha1/credential-secret";
+const STATUS_URL = "/apis/console.api.yuejian.tuchuan.xyz/v1alpha1/status";
 /** 本端点代建/轮换的固定 Secret 名（与后端 CredentialEndpoint.CREDENTIAL_SECRET_NAME 一致）。 */
 const MANAGED_SECRET_NAME = "yuejian-weread";
 
@@ -21,17 +27,39 @@ const currentTab = ref<"credential" | "notes">("credential");
 const loading = ref(true);
 const configured = ref(false);
 const secretName = ref<string>(MANAGED_SECRET_NAME);
+const upgradeWarning = ref<string | null>(null);
 const apiKey = ref("");
 const busy = ref(false);
 const message = ref("");
 const error = ref("");
 let csrfToken = "";
+let statusRequestSeq = 0;
 
 function describe(error: unknown): string {
   if (error instanceof Error && error.message) {
     return error.message;
   }
   return "请求失败，请稍后重试";
+}
+
+async function loadStatus(): Promise<void> {
+  const seq = ++statusRequestSeq;
+  let outcome: ConsoleStatusOutcome;
+  try {
+    const response = await fetch(STATUS_URL, { credentials: "same-origin" });
+    if (!response.ok) {
+      outcome = { ok: false, reason: "http", status: response.status };
+    } else {
+      const payload = (await response.json().catch(() => null)) as ConsoleStatusEnvelope | null;
+      outcome = { ok: true, payload };
+    }
+  } catch {
+    outcome = { ok: false, reason: "network" };
+  }
+  if (seq !== statusRequestSeq) {
+    return;
+  }
+  upgradeWarning.value = resolveUpgradeWarning(outcome);
 }
 
 async function loadSession(): Promise<void> {
@@ -52,6 +80,11 @@ async function loadSession(): Promise<void> {
   } finally {
     loading.value = false;
   }
+}
+
+function refreshState(): void {
+  void loadSession();
+  void loadStatus();
 }
 
 async function save(): Promise<void> {
@@ -97,7 +130,7 @@ async function save(): Promise<void> {
 }
 
 onMounted(() => {
-  void loadSession();
+  refreshState();
 });
 </script>
 
@@ -136,6 +169,10 @@ onMounted(() => {
     <section v-if="currentTab === 'credential'" class="yuejian-console__card">
       <h2>微信读书凭据</h2>
 
+      <p v-if="upgradeWarning" class="yuejian-console__warning" role="alert">
+        微信读书提示升级技能协议（不影响当前使用）：{{ upgradeWarning }}（重启插件后该提示会消失）
+      </p>
+
       <p v-if="loading">正在读取当前状态…</p>
       <p v-else>
         当前状态：
@@ -158,7 +195,7 @@ onMounted(() => {
         <button type="button" :disabled="busy" @click="save">
           {{ busy ? "保存中…" : "保存凭据" }}
         </button>
-        <button type="button" :disabled="busy || loading" @click="loadSession">刷新状态</button>
+        <button type="button" :disabled="busy || loading" @click="refreshState">刷新状态</button>
       </div>
 
       <p v-if="message" class="yuejian-console__ok" role="status">{{ message }}</p>
@@ -249,5 +286,15 @@ onMounted(() => {
 }
 .yuejian-console__error {
   color: #b91c1c;
+}
+.yuejian-console__warning {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid #f59e0b;
+  border-radius: 6px;
+  background-color: #fffbeb;
+  color: #92400e;
+  font-size: 13px;
+  line-height: 1.5;
 }
 </style>

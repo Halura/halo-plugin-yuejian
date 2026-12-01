@@ -38,7 +38,8 @@ class ConsoleEndpointSafeModeTest {
             mock(xyz.tuchuan.yuejian.repository.SyncRunRepository.class),
             origin, mock(run.halo.app.plugin.PluginContext.class),
             mock(xyz.tuchuan.yuejian.weread.WereadCredentials.class),
-            mock(xyz.tuchuan.yuejian.backup.BackupService.class), safeMode);
+            mock(xyz.tuchuan.yuejian.backup.BackupService.class), safeMode,
+            mock(xyz.tuchuan.yuejian.weread.WereadGatewayClient.class));
     }
 
     @Test

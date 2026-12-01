@@ -1,7 +1,9 @@
 package xyz.tuchuan.yuejian.endpoint;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.core.ParameterizedTypeReference;
@@ -30,6 +32,7 @@ import xyz.tuchuan.yuejian.security.OriginPolicy;
 import xyz.tuchuan.yuejian.support.ApiResponses;
 import xyz.tuchuan.yuejian.support.YuejianApiException;
 import xyz.tuchuan.yuejian.weread.WereadCredentials;
+import xyz.tuchuan.yuejian.weread.WereadGatewayClient;
 
 /**
  * 控制台侧端点（分组 {@code console.api.yuejian.tuchuan.xyz}）。
@@ -65,11 +68,13 @@ public class ConsoleEndpoint implements CustomEndpoint {
     private final BackupService backupService;
     private final SafeMode safeMode;
 
+    private final WereadGatewayClient gatewayClient;
+
     public ConsoleEndpoint(OwnerGuard ownerGuard, CsrfGuard csrfGuard,
         YuejianConfigService configService, StateRepository stateRepository,
         SyncRunRepository syncRunRepository, OriginPolicy originPolicy,
         PluginContext pluginContext, WereadCredentials credentials, BackupService backupService,
-        SafeMode safeMode) {
+        SafeMode safeMode, WereadGatewayClient gatewayClient) {
         this.ownerGuard = ownerGuard;
         this.csrfGuard = csrfGuard;
         this.configService = configService;
@@ -80,6 +85,7 @@ public class ConsoleEndpoint implements CustomEndpoint {
         this.credentials = credentials;
         this.backupService = backupService;
         this.safeMode = safeMode;
+        this.gatewayClient = gatewayClient;
     }
 
     @Override
@@ -168,22 +174,37 @@ public class ConsoleEndpoint implements CustomEndpoint {
                     PublicSettings settings = values.getT1();
                     YuejianState.YuejianStateSpec state = values.getT2().getSpec();
                     var runs = values.getT3();
-                    return ApiResponses.ok(exchange, new StatusView(
-                        pluginContext.getVersion(),
-                        state == null ? null : state.getSchemaVersion(),
-                        state == null ? null : state.getGatewayState(),
-                        state == null ? null : state.getMigrationState(),
-                        state == null ? null : state.getBoundOwnerUsername(),
-                        settings.getPublicOrigin(),
-                        values.getT6(),
-                        settings.getSyncEnabled(),
-                        settings.getPublicEnabled(),
-                        state == null ? null : state.getSourceVisibilityReady(),
-                        values.getT5(),
-                        runs.isEmpty() ? null : RunView.of(runs.get(0)),
-                        values.getT4(),
-                        safeMode.enabled()));
+                    return ApiResponses.ok(exchange,
+                        statusView(settings, state, runs, values.getT4(), values.getT5(),
+                            values.getT6()));
                 })));
+    }
+
+    /**
+     * 组装 C/status 响应体（包级可见：测试走同一条生产组装路径，而不是自己构造 record）。
+     *
+     * <p>告警在本方法内部读取（{@link #upgradeWarning()}），签名里没有告警参数，
+     * 调用方无法把它替换成 null；{@code status()} 只负责取数据并调用本方法。
+     */
+    StatusView statusView(PublicSettings settings, YuejianState.YuejianStateSpec state,
+        List<YuejianSyncRun> runs, Boolean safeModeEffective, String settingsRevision,
+        Boolean secretConfigured) {
+        return new StatusView(
+            pluginContext.getVersion(),
+            state == null ? null : state.getSchemaVersion(),
+            state == null ? null : state.getGatewayState(),
+            state == null ? null : state.getMigrationState(),
+            state == null ? null : state.getBoundOwnerUsername(),
+            settings.getPublicOrigin(),
+            secretConfigured,
+            settings.getSyncEnabled(),
+            settings.getPublicEnabled(),
+            state == null ? null : state.getSourceVisibilityReady(),
+            settingsRevision,
+            runs.isEmpty() ? null : RunView.of(runs.get(0)),
+            safeModeEffective,
+            safeMode.enabled(),
+            upgradeWarning());
     }
 
     private Mono<ServerResponse> updateSettings(ServerRequest request) {
@@ -246,6 +267,19 @@ public class ConsoleEndpoint implements CustomEndpoint {
             .map(origin -> false)
             .defaultIfEmpty(true)
             .onErrorReturn(true);
+    }
+
+    /**
+     * 上游升级告警（瞬时值，CCP-SK106-03）：本次进程内最近一次「提示升级但回包可用」的文本。
+     *
+     * <p>不落库、不迁移：源头是 {@code WereadGatewayClient} 的内存 {@code AtomicReference}，
+     * 重启即失，{@code clearUpgrade()} 同时清空。没有告警时返回 {@code null}（键仍然出现在响应体里）。
+     *
+     * <p>包内可见而非 private：与 {@link #effectiveSafeMode()} 同理，可独立钉住而不必拉起整条
+     * WebFlux 请求链。
+     */
+    String upgradeWarning() {
+        return gatewayClient.upgradeWarningMessage().orElse(null);
     }
 
     /** 本次请求显式提交的白名单键（不含 expectedRevision）；值为 null 表示清空该项。 */
@@ -343,7 +377,8 @@ public class ConsoleEndpoint implements CustomEndpoint {
                              String publicOrigin, boolean secretConfigured, Boolean syncEnabled,
                              Boolean publicEnabled, Boolean sourceVisibilityReady,
                              String settingsRevision, RunView lastSyncRun, boolean safeMode,
-                             boolean safeModeForced) {
+                             boolean safeModeForced,
+                             @JsonInclude(JsonInclude.Include.ALWAYS) String upgradeWarning) {
     }
 
     /** C/settings 响应体。 */

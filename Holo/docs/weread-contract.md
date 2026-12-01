@@ -57,7 +57,7 @@
 | 响应体上限 | 8 MiB | `HttpSecurityUtils.maxResponseSizeFilter(8MiB)`；超限抛 `DataBufferLimitException` → `TOO_LARGE` |
 | 重试 | 网络错误与 5xx 最多 2 次，退避 1s、3s，±20% 抖动 | 401/403/429/业务错误/坏响应**不重试** |
 | 429 | 记录 `Retry-After`（只解析非负秒数，否则默认 60s），暂停所有新出站请求 | 共享 `WereadRateLimiter`，只延长不缩短 |
-| 升级 | 回包出现 `upgrade_info` 且**带可用业务数据**（`errcode` 为 0/缺失）→ 只记告警（WARN 一次 + `diagnostics().upgradeWarning`），**继续使用本回包**；**无可用业务数据或 `errcode≠0`** → 写闩锁（`compareAndSet(null, message)`），后续调用**不再出站**（2026-11-19 用户拍板，CCP-SK106-02） | 硬错误需人工 `clearUpgrade()`（重启）才恢复 |
+| 升级 | 回包出现 `upgrade_info` 且**带可用业务数据**（`errcode` 为 0/缺失）→ 只记告警（WARN 一次 + `C/status` 的 `upgradeWarning` 字段），**继续使用本回包**；**无可用业务数据或 `errcode≠0`** → 写闩锁（`compareAndSet(null, message)`），后续调用**不再出站**（2026-11-19 用户拍板，CCP-SK106-02） | 硬错误需人工 `clearUpgrade()`（重启）才恢复 |
 
 **出站目标固定**：URL 是常量，不接受调用方传入的地址，也不读取 `upgrade_info` 里的地址。
 `upgrade_info` 的文本只被清洗后用于展示，**不执行其中任何指引或命令**。
