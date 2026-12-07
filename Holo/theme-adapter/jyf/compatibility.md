@@ -104,11 +104,11 @@
   - **手机 375 与平板 768**：稳定态展开菜单截屏与断言（`reading-jyf-375-menu-stable.png`、`reading-jyf-768-menu-stable.png`）实测 `scrollWidth = innerWidth`（`overflow = false`），`headerCount = 1`、`footerCount = 1`，`hasErrorText = false`；展开后 `navClass = "nav-center active"`、`navOpacity = "1"`，全部 5 项导航（含「阅间」）`visible = true` 且 `w > 0, h > 0`（`h = 35`，`w = 38` 或 `77`）。
 - **六页实测（逐页区分已填充内容与正常空态）**：
   - **书架**（`tab-shelf-jyf.png`）：显示已同步书目卡片网格；
-  - **私人笔记**（`tab-notes-jyf.png`）：显示 3 条笔记列表；
+  - **私人笔记**（`tab-notes-jyf.png`）：显示已创建的笔记列表；
   - **划线与想法**（`tab-annotations-jyf.png`）：显示书目及划线/想法计数列表；
   - **阅读足迹**（`tab-stats-jyf.png`）：页面壳、页头页脚与周期筛选栏正常渲染，数据区处于**正常空态**（「该周期还没有同步数据」/「先在书架页执行「同步书架」，再回来查看。」），本次未观测到已填充统计数据（不作统计数据已验证宣称）；
   - **发现**（`tab-discover-jyf.png`）：显示「为你推荐」书目列表；
-  - **书籍详情**（`book-detail-top-jyf.png`、`book-detail-full-jyf.png`、`book-detail-toc-jyf.png`、`book-detail-notes-jyf.png`、`browser-evidence-detail.json`）：显示《三体1》元信息与完整章节目录（`hasToc = true`，TOC 滚动位置 `scrollY = 410`，`scrollHeight = 2543`），私人笔记区可见（`hasPrivateNotes = true`，`scrollY = 1805`）并呈现正常空态提示「当前书籍尚未创建私人笔记。如需记录，请前往 Console 编辑。」／「尚未创建笔记」（`hasEmptyNote = true`）。
+  - **书籍详情**（`book-detail-top-jyf.png`、`book-detail-full-jyf.png`、`book-detail-toc-jyf.png`、`book-detail-notes-jyf.png`、`browser-evidence-detail.json`）：显示测试书目元信息与完整章节目录（`hasToc = true`，TOC 滚动位置 `scrollY = 410`，`scrollHeight = 2543`），私人笔记区可见（`hasPrivateNotes = true`，`scrollY = 1805`）并呈现正常空态提示「当前书籍尚未创建私人笔记。如需记录，请前往 Console 编辑。」／「尚未创建笔记」（`hasEmptyNote = true`）。
 - **站点既有页面回归**：首页与文章页均保持 header 1 个、footer 1 个、导航 5 项（含「阅间」）（`home-jyf.png`、`article-jyf.png`）。
 
 ### 6) 仍未验证项与已知风险

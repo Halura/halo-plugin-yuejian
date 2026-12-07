@@ -55,3 +55,7 @@ worktree/
 # --- 浏览器配置与本地评审包（含登录态，仅本地）---
 .local/chrome-data/
 *.cookies
+
+# --- 本地评审产物与技能目录（仅本地，不入库）---
+.edithere/
+skills/

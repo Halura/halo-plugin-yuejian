@@ -50,7 +50,7 @@ servers:
   - url: http://127.0.0.1:18090
     description: 本地隔离验收实例（loopback，仅 T02 真实验收使用）
   - url: https://blog.example.com
-    description: 生产站点（尚未部署本插件，未验证）
+    description: 生产站点示例（请替换为实际站点 Origin）
 tags:
   - name: 公开接口（P）
   - name: 主人接口（O）

@@ -112,7 +112,7 @@
 | `logs/22-bubble-menu-probe.log` ~ `24-toolbar-label-dump.log` | 真实页面气泡菜单 DOM 探查日志（证实存在高亮与字体颜色按钮） |
 | `logs/25-dead-button-click.log` | 真实点击两死按钮后 ProseMirror innerHTML 保持不变的逐次比对日志 |
 | `logs/26-sanitize-roundtrip.log` | 合成脏数据保存往返取证日志（证实 mark/style/on*/javascript:/img 彻底被净化） |
-| `logs/27-cleanup-and-verify.log` | 合成数据即时删除、7 个实体模型条数归位（73/116/3/6/1/16/1）及笔记指纹一致核对 |
+| `logs/27-cleanup-and-verify.log` | 合成数据即时删除、7 个实体模型条数归位（与操作前基线一致）及笔记指纹一致核对 |
 | `logs/28-backend-sanitize-tests.log` | 后端 `HtmlSafetyTest` 与 `MarkdownSafetyTest` 共 20 用例全绿测试日志 |
 | `logs/31-log-check.log` | 服务端运行日志审查（0 ERROR / 0 Exception） |
 | `screenshots/20-bubble-menu-final.png` | 气泡菜单高亮与字体颜色死按钮实测高分辨率截图 |

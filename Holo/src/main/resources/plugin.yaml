@@ -9,7 +9,7 @@ spec:
   enabled: true
   requires: ">=2.26.1"
   author:
-    name: tuchuan
+    name: Halura
   displayName: "阅间"
   description: "微信读书个人阅读档案：默认私密、逐项主动公开。"
   license:
