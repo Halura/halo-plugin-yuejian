@@ -40,6 +40,27 @@ public class CsrfGuard {
             .then(verifyToken(exchange));
     }
 
+    /**
+     * 图片上传写请求：只接受 multipart/form-data，但仍执行 Cookie+Origin 与 CSRF token 检查。
+     * 与 {@link #verify} 分开，绝不放宽既有 JSON 写端点的校验。
+     */
+    public Mono<Void> verifyMultipart(ServerWebExchange exchange) {
+        return verifyMultipartContentType(exchange)
+            .then(verifyOrigin(exchange))
+            .then(verifyToken(exchange));
+    }
+
+    Mono<Void> verifyMultipartContentType(ServerWebExchange exchange) {
+        return Mono.fromRunnable(() -> {
+            MediaType contentType = exchange.getRequest().getHeaders().getContentType();
+            if (contentType == null
+                || !MediaType.MULTIPART_FORM_DATA.isCompatibleWith(contentType)) {
+                throw new YuejianApiException(ApiErrorCode.VALIDATION_FAILED,
+                    "上传请求的 Content-Type 必须是 multipart/form-data");
+            }
+        });
+    }
+
     /** 有 body 的写请求必须是 application/json。 */
     Mono<Void> verifyJsonBody(ServerWebExchange exchange) {
         return Mono.fromRunnable(() -> {

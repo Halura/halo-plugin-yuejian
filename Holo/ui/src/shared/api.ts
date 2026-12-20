@@ -25,6 +25,7 @@ import type {
   NotebookItem,
   OwnerSession,
   PageData,
+  PrivateNoteImage,
   PrivateNotePatch,
   PublicAnnotation,
   PublicBook,
@@ -45,6 +46,7 @@ import type {
 } from "./contract";
 import {
   request,
+  requestMultipart,
   requestText,
   requestVoid,
   type ApiEnvelope,
@@ -453,6 +455,29 @@ export function deletePrivateNote(
  * 响应是 `text/html;charset=utf-8` **正文**（不是 JSON 信封），文件名在 `Content-Disposition`；
  * 未保存的笔记 404「笔记尚未保存」。
  */
+/**
+ * 上传一张私人笔记图片（POST O/private-notes/{entryId}/images）。
+ * `FormData` 字段名固定为 `file`，浏览器自动生成 multipart boundary；仅 accept PNG/JPEG，
+ * 最终格式/大小由服务端按真实内容判定。返回值只含本站相对地址，不涉及公开附件。
+ */
+export function uploadPrivateNoteImage(
+  entryId: string,
+  file: File,
+  owner: OwnerContext,
+  token?: RequestToken,
+): Promise<ApiEnvelope<PrivateNoteImage>> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return requestMultipart<PrivateNoteImage>({
+    group: "owner",
+    path: `/private-notes/${encodeURIComponent(entryId)}/images`,
+    method: "POST",
+    form,
+    headers: csrfHeaders(owner),
+    token,
+  });
+}
+
 export function exportPrivateNoteHtml(
   entryId: string,
   owner: OwnerContext,

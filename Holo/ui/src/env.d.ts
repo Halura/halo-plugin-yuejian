@@ -21,4 +21,9 @@ declare module "@halo-dev/richtext-editor" {
   };
   export const VueEditor: unknown;
   export const Editor: unknown;
+  /** 自定义 Tiptap 扩展工厂（用于自建受限图片节点 yuejianImage）。 */
+  export const Node: {
+    create: (options: Record<string, unknown>) => unknown;
+  };
+  export const mergeAttributes: (...attrs: Record<string, unknown>[]) => Record<string, unknown>;
 }

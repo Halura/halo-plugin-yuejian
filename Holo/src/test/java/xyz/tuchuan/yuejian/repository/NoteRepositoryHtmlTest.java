@@ -47,7 +47,7 @@ class NoteRepositoryHtmlTest {
     }
 
     @Test
-    @DisplayName("创建：落库的 bodyHtml 已净化（脚本/事件/图片都不在），bodyFormat 写成 HTML")
+    @DisplayName("创建：落库的 bodyHtml 已净化（脚本/事件/危险协议剥掉，安全图片保留），bodyFormat 写成 HTML")
     void createSanitizesHtml() {
         captureCreate();
         String dirty = "<h1>标题</h1><script>alert(1)</script>"
@@ -62,8 +62,9 @@ class NoteRepositoryHtmlTest {
         YuejianPrivateNote.YuejianPrivateNoteSpec spec = captor.getValue().getSpec();
 
         assertThat(spec.getBodyHtml())
-            .contains("<h1>标题</h1>", "正文", "https://example.com")
-            .doesNotContain("<script", "onclick", "javascript:", "<img");
+            .contains("<h1>标题</h1>", "正文", "https://example.com",
+                "<img src=\"https://evil.example/x.png\">")
+            .doesNotContain("<script", "onclick", "javascript:");
         assertThat(spec.getBodyFormat()).isEqualTo(YuejianPrivateNote.BODY_FORMAT_HTML);
     }
 

@@ -143,6 +143,68 @@ class CsrfGuardTest {
     }
 
     @Test
+    void multipartUploadWithMatchingBoundaryCookieOriginAndTokenPasses() {
+        attributes.put(YuejianConstants.CSRF_SESSION_ATTRIBUTE, TOKEN);
+        headers.setContentType(MediaType.parseMediaType("multipart/form-data; boundary=abc123"));
+        headers.setContentLength(64);
+        headers.add(HttpHeaders.COOKIE, "SESSION=abc");
+        headers.add(HttpHeaders.ORIGIN, ORIGIN);
+        headers.add(YuejianConstants.CSRF_HEADER, TOKEN);
+
+        assertNull(guard.verifyMultipart(exchange).block());
+    }
+
+    @Test
+    void multipartRejectsJsonAndMissingContentType() {
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setContentLength(16);
+        YuejianApiException json = assertThrows(YuejianApiException.class,
+            () -> guard.verifyMultipart(exchange).block());
+        assertEquals(ApiErrorCode.VALIDATION_FAILED, json.code());
+        assertTrue(json.getMessage().contains("multipart/form-data"), json.getMessage());
+
+        headers = new HttpHeaders();
+        when(exchange.getRequest().getHeaders()).thenReturn(headers);
+        YuejianApiException none = assertThrows(YuejianApiException.class,
+            () -> guard.verifyMultipart(exchange).block());
+        assertEquals(ApiErrorCode.VALIDATION_FAILED, none.code());
+    }
+
+    @Test
+    void multipartStillRequiresOriginAndToken() {
+        attributes.put(YuejianConstants.CSRF_SESSION_ATTRIBUTE, TOKEN);
+        headers.setContentType(MediaType.parseMediaType("multipart/form-data; boundary=abc123"));
+        headers.setContentLength(64);
+        headers.add(HttpHeaders.COOKIE, "SESSION=abc");
+        YuejianApiException noOrigin = assertThrows(YuejianApiException.class,
+            () -> guard.verifyMultipart(exchange).block());
+        assertEquals(ApiErrorCode.CSRF_REJECTED, noOrigin.code());
+        assertTrue(noOrigin.getMessage().contains("Origin"), noOrigin.getMessage());
+
+        headers.add(HttpHeaders.ORIGIN, "https://evil.example");
+        headers.add(YuejianConstants.CSRF_HEADER, TOKEN);
+        YuejianApiException wrongOrigin = assertThrows(YuejianApiException.class,
+            () -> guard.verifyMultipart(exchange).block());
+        assertEquals(ApiErrorCode.CSRF_REJECTED, wrongOrigin.code());
+
+        headers.set(HttpHeaders.ORIGIN, ORIGIN);
+        headers.set(YuejianConstants.CSRF_HEADER, OTHER_TOKEN);
+        YuejianApiException wrongToken = assertThrows(YuejianApiException.class,
+            () -> guard.verifyMultipart(exchange).block());
+        assertEquals(ApiErrorCode.CSRF_REJECTED, wrongToken.code());
+    }
+
+    @Test
+    void jsonEndpointStillRejectsMultipart() {
+        headers.setContentType(MediaType.parseMediaType("multipart/form-data; boundary=abc123"));
+        headers.setContentLength(16);
+        YuejianApiException error = assertThrows(YuejianApiException.class,
+            () -> guard.verify(exchange).block());
+        assertEquals(ApiErrorCode.VALIDATION_FAILED, error.code());
+        assertTrue(error.getMessage().contains("application/json"), error.getMessage());
+    }
+
+    @Test
     void originIsNotCheckedWithoutCookie() {
         attributes.put(YuejianConstants.CSRF_SESSION_ATTRIBUTE, TOKEN);
         jsonWrite(null, null, TOKEN);

@@ -6,10 +6,11 @@ import {
   listPrivateNotes,
   listShelf,
   savePrivateNote,
+  uploadPrivateNoteImage,
   type OwnerContext,
 } from "../shared/api";
-import type { NoteDetail, PrivateNotePatch } from "../shared/contract";
-import { RequestSequencer, isYuejianApiError } from "../shared/http";
+import type { NoteDetail, PrivateNoteImage, PrivateNotePatch } from "../shared/contract";
+import { RequestSequencer, isRequestAbortedError, isYuejianApiError } from "../shared/http";
 
 export interface EntryItem {
   entryId: string;
@@ -83,6 +84,228 @@ export function detectImageInHtml(text: string): boolean {
   return /<img[\s>]/i.test(text) || /data:image\//i.test(text);
 }
 
+/* ------------------------------------------------------------ 私人笔记图片（私有媒体 / 安全外链） */
+
+/** 与后端 YuejianConstants.NOTE_IMAGE_MAX_BYTES / DIMENSION 保持一致。 */
+export const PRIVATE_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+export const PRIVATE_IMAGE_MAX_DIMENSION = 4096;
+export const NOTE_IMAGE_ACCEPT = "image/png,image/jpeg";
+
+/** 本站私有媒体相对地址：与后端 HtmlSafety.PRIVATE_MEDIA_SRC 逐字一致的形状。 */
+export const PRIVATE_MEDIA_SRC_PATTERN =
+  /^\/apis\/uc\.api\.yuejian\.tuchuan\.xyz\/v1alpha1\/private-notes\/e-[0-9a-f]{64}\/images\/med_[0-9a-f]{32}$/;
+
+/**
+ * 图片地址白名单（与后端 HtmlSafety.isAllowedImageSrc 同一规则）：
+ * - 只接受本站私有媒体相对路径（需主人登录）或 http/https 外链；
+ * - data:、blob:、file:、javascript:、协议相对地址、带账号密码的外链、反斜杠/引号/尖括号一律拒绝；
+ * - 外链只是引用，编辑与保存都不会抓取第三方内容；浏览器打开笔记时由浏览器向第三方请求。
+ */
+export function isAllowedImageSrc(raw: unknown): boolean {
+  if (typeof raw !== "string") {
+    return false;
+  }
+  const value = raw;
+  if (value.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) {
+      return false;
+    }
+  }
+  if (value !== value.trim()) {
+    return false;
+  }
+  if (PRIVATE_MEDIA_SRC_PATTERN.test(value)) {
+    return true;
+  }
+  if (value.startsWith("/") || value.startsWith("\\")) {
+    return false;
+  }
+  if (/[\\"<>]/.test(value)) {
+    return false;
+  }
+  if (!/^https?:\/\/[^/?#\\]/i.test(value)) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return false;
+    }
+    if (!url.hostname || url.username || url.password) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 可上传的本地图片：仅 PNG/JPEG；浏览器给出的类型缺失或笼统时再看扩展名，最终以服务端实际内容为准。 */
+export function isSupportedImageFile(file: { type?: string; name?: string } | null | undefined): boolean {
+  if (!file) {
+    return false;
+  }
+  const type = (file.type ?? "").toLowerCase();
+  const name = (file.name ?? "").toLowerCase();
+  if (type === "image/png" || type === "image/jpeg" || type === "image/jpg") {
+    return true;
+  }
+  if (!type || type === "application/octet-stream") {
+    return /\.(png|jpe?g)$/.test(name);
+  }
+  return false;
+}
+
+/** 图片宽/高属性：1..4096 的十进制正整数（后端同样校验）。 */
+export function isValidImageDimension(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= PRIVATE_IMAGE_MAX_DIMENSION;
+}
+
+export interface PrivateImageAttrs {
+  src: string;
+  alt?: string | null;
+  title?: string | null;
+  width?: number | null;
+  height?: number | null;
+}
+
+/** 只保留后端 HtmlSafety 允许的图片属性；不安全 src 直接返回 null（不插入）。 */
+export function normalizePrivateImageAttrs(input: PrivateImageAttrs | null | undefined): PrivateImageAttrs | null {
+  if (!input || !isAllowedImageSrc(input.src)) {
+    return null;
+  }
+  const attrs: PrivateImageAttrs = { src: input.src };
+  if (typeof input.alt === "string" && input.alt !== "") {
+    attrs.alt = input.alt;
+  }
+  if (typeof input.title === "string" && input.title !== "") {
+    attrs.title = input.title;
+  }
+  if (isValidImageDimension(input.width)) {
+    attrs.width = input.width;
+  }
+  if (isValidImageDimension(input.height)) {
+    attrs.height = input.height;
+  }
+  return attrs;
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/** 降级编辑器或粘贴/上传直接插入时使用的安全 img 标签（无 style/事件属性）。 */
+export function privateImageMarkup(input: PrivateImageAttrs): string {
+  const attrs = normalizePrivateImageAttrs(input);
+  if (!attrs) {
+    return "";
+  }
+  let html = `<img src="${escapeHtmlAttr(attrs.src)}"`;
+  if (attrs.alt) {
+    html += ` alt="${escapeHtmlAttr(attrs.alt)}"`;
+  }
+  if (attrs.title) {
+    html += ` title="${escapeHtmlAttr(attrs.title)}"`;
+  }
+  if (attrs.width) {
+    html += ` width="${attrs.width}"`;
+  }
+  if (attrs.height) {
+    html += ` height="${attrs.height}"`;
+  }
+  return `${html}>`;
+}
+
+export interface ImageHtmlVerdict {
+  hasImage: boolean;
+  blocked: boolean;
+  message: string;
+}
+
+function decodeBasicEntities(value: string): string {
+  return value
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&#x27;/gi, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">");
+}
+
+/**
+ * 判断粘贴/拖入的 HTML 是否含图片、能否交给自建图片节点解析。
+ * 安全的 http/https 外链与本站私有地址放行；data: 内嵌图、javascript:、公开附件 /upload/** 等一律拦截并提示，
+ * 不自动抓取远程图片，也不把不安全的地址放进正文。
+ */
+export function classifyImageHtml(text: string): ImageHtmlVerdict {
+  if (!text || !detectImageInHtml(text)) {
+    return { hasImage: false, blocked: false, message: "" };
+  }
+  if (/data:image\//i.test(text)) {
+    return {
+      hasImage: true,
+      blocked: true,
+      message: "不支持 data: 内嵌图片。请用「上传本地图片」添加 PNG/JPEG，或插入 http/https 图片外链",
+    };
+  }
+  const tags = text.match(/<img\b[^>]*>/gi) ?? [];
+  if (tags.length === 0) {
+    return {
+      hasImage: true,
+      blocked: true,
+      message: "粘贴的内容包含无法识别的图片，请用上传按钮添加本地 PNG/JPEG，或插入 http/https 图片外链",
+    };
+  }
+  for (const tag of tags) {
+    const match = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+    const raw = match ? (match[1] ?? match[2] ?? match[3] ?? "") : "";
+    if (!isAllowedImageSrc(decodeBasicEntities(raw))) {
+      return {
+        hasImage: true,
+        blocked: true,
+        message: "粘贴的内容包含不安全的图片地址（只支持 http/https 外链或本站私有图片）；请改用图片外链或上传本地 PNG/JPEG",
+      };
+    }
+  }
+  return { hasImage: true, blocked: false, message: "" };
+}
+
+/** 图片上传失败时的用户提示（不暴露内部路径/堆栈）。 */
+export function imageUploadErrorMessage(error: unknown): string {
+  if (isRequestAbortedError(error)) {
+    return "";
+  }
+  if (isYuejianApiError(error)) {
+    if (error.code === "CONTENT_TOO_LARGE") {
+      return error.message || "单张图片不能超过 5 MiB，请压缩后再上传";
+    }
+    if (error.code === "VALIDATION_FAILED") {
+      return error.message || "图片格式不受支持或文件已损坏，仅支持有效的 PNG/JPEG";
+    }
+    if (error.code === "LOGIN_REQUIRED") {
+      return "登录已失效，请重新登录后再上传图片";
+    }
+    if (error.code === "CSRF_REJECTED") {
+      return "安全校验未通过，请刷新页面后重试";
+    }
+    if (error.code === "OWNER_REQUIRED") {
+      return "只有主人可以上传图片";
+    }
+    return error.message || `图片上传失败（${error.code}）`;
+  }
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  return "图片上传失败，请稍后重试";
+}
+
 /**
  * Q7 与 Schema 自洽规则中明确禁止启用的富文本扩展列表。
  * - image / video / audio: Q7 规定不支持媒体内容；
@@ -154,6 +377,7 @@ export const BACKEND_HTML_SAFETY_TAGS = [
   "ul", "ol", "li", "blockquote", "pre", "code",
   "strong", "em", "b", "i", "s", "del", "u", "sup", "sub", "span",
   "a",
+  "img",
   "table", "caption", "colgroup", "col", "thead", "tbody", "tfoot",
   "tr", "th", "td",
 ] as const;
@@ -186,6 +410,7 @@ export const WHITELISTED_RICHTEXT_FORMATS: readonly WhitelistedFormat[] = [
   { name: "下角标", extension: "subscript", tags: ["sub"], description: "下标" },
   { name: "表格", extension: "table", tags: ["table", "thead", "tbody", "tr", "th", "td"], attributes: ["th.colspan", "th.rowspan", "th.align", "td.colspan", "td.rowspan", "td.align"], description: "结构化数据表格" },
   { name: "链接", extension: "link", tags: ["a"], attributes: ["a.href", "a.title"], description: "超链接" },
+  { name: "图片", extension: "yuejianImage", tags: ["img"], attributes: ["img.src", "img.alt", "img.title", "img.width", "img.height"], description: "安全外链图片或本站私有上传图片（不使用公开附件库）" },
   { name: "换行", extension: "hardBreak", tags: ["br"], description: "强制换行" },
   { name: "水平分割线", extension: "horizontalRule", tags: ["hr"], description: "分割线" },
   { name: "清除格式", extension: "clearFormat", tags: [], description: "清除所选文字格式" },
@@ -197,6 +422,8 @@ export const WHITELISTED_RICHTEXT_FORMATS: readonly WhitelistedFormat[] = [
 export interface ExtensionsKitConfigOptions {
   placeholderText?: string;
   customOptions?: Record<string, unknown>;
+  /** 本插件自建的受限扩展（例如安全图片节点），不通过 customOptions 开启任何宿主媒体扩展。 */
+  customExtensions?: readonly unknown[];
 }
 
 /**
@@ -219,12 +446,19 @@ export function buildExtensionsKitOptions(options?: ExtensionsKitConfigOptions):
 
   // placeholder 配置
   config.placeholder = {
-    placeholder: options?.placeholderText ?? "在此输入富文本正文（本批次不支持插入图片）...",
+    placeholder: options?.placeholderText ?? "在此输入富文本正文（支持安全外链与私有上传图片）...",
   };
+  // 自建扩展只能经独立参数传入；customOptions 里的同名字段一律忽略，避免绕过白名单。
+  if (options?.customExtensions && options.customExtensions.length > 0) {
+    config.customExtensions = [...options.customExtensions];
+  }
 
   // 允许合法的自定义选项，但禁止传入/开启已被禁用的扩展
   if (options?.customOptions) {
     for (const [key, value] of Object.entries(options.customOptions)) {
+      if (key === "customExtensions") {
+        continue;
+      }
       if (!BANNED_RICHTEXT_EXTENSIONS.includes(key as BannedRichTextExtension)) {
         if (key === "paragraph" && typeof value === "object" && value !== null) {
           config.paragraph = {
@@ -301,6 +535,9 @@ export const CONFLICT_PANEL_TITLE = "保存未完成";
  */
 export const NOTE_TOMBSTONE_MESSAGE = "笔记正在删除，请稍后重试";
 
+/** 图片仍在上传时阻止保存/覆盖的提示（此时保存会把没插入的图片漏掉）。 */
+export const IMAGE_UPLOAD_BLOCKING_SAVE_MESSAGE = "图片仍在上传，请稍候再保存";
+
 /**
  * 409 冲突面板「保留输入」提示的单一出口（BL-02）。
  *
@@ -342,6 +579,8 @@ export interface PrivateNoteEditorController {
   searchQuery: Ref<string>;
   searchResults: Ref<EntryItem[]>;
   searching: Ref<boolean>;
+  /** 当前仍在进行的图片上传数量（0 或 1；上传期间禁止保存/覆盖并在界面提示等待）。 */
+  uploadingImageCount: Ref<number>;
   initSession: () => Promise<void>;
   searchEntries: (q?: string) => Promise<void>;
   selectEntry: (entryId: string, meta?: { title?: string; author?: string | null }) => Promise<void>;
@@ -355,6 +594,14 @@ export interface PrivateNoteEditorController {
   handlePaste: (event: ClipboardEvent) => boolean;
   handleDrop: (event: DragEvent) => boolean;
   clearImageBlocked: () => void;
+  /** 富文本编辑器注入的插图函数（html 片段 → 是否已插入）；降级 textarea 不设置，直接追加到 bodyHtml。 */
+  setImageInserter: (inserter: ((html: string) => boolean) | null) => void;
+  /** 把一张已验证地址的图片（外链或刚上传返回的私有地址）插入当前笔记，并标记未保存。 */
+  insertImage: (attrs: PrivateImageAttrs) => boolean;
+  /** 上传若干本地图片（顺序处理，仅 PNG/JPEG），成功后插入当前笔记；切换条目前返回也不会插错位置。 */
+  uploadImageFiles: (files: FileList | File[] | null | undefined) => Promise<void>;
+  /** 取消在途图片上传（切换条目/重载/卸载时调用），迟到的结果一律丢弃。 */
+  cancelImageUploads: () => void;
   initFromQuery: (search?: string, hash?: string) => Promise<string | null>;
 }
 
@@ -382,6 +629,11 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
   const searchQuery = ref("");
   const searchResults = ref<EntryItem[]>([]);
   const searching = ref(false);
+  const uploadingImageCount = ref(0);
+  let imageInserter: ((html: string) => boolean) | null = null;
+  /** 图片上传序号器（与笔记加载、书名补取相互独立）。 */
+  const imageUploadSequencer = new RequestSequencer();
+  const IMAGE_UPLOAD_KEY = "console-note-image-upload";
 
   /** 条目栏书名/作者补取用的序号器（既有机制，不新建请求框架）。 */
   const entryMetaSequencer = new RequestSequencer();
@@ -515,6 +767,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     if (!entryId) {
       return;
     }
+    cancelImageUploads();
     selectedEntryId.value = entryId;
     // BL-03：meta 缺失时**不**回填 entryId，而是留空由条目栏显示占位；能补则下面再补。
     const knownBookTitle = (meta?.title ?? "").trim();
@@ -560,6 +813,10 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
 
   const save = async (): Promise<boolean> => {
     if (!selectedEntryId.value || saving.value) {
+      return false;
+    }
+    if (uploadingImageCount.value > 0) {
+      errorMessage.value = IMAGE_UPLOAD_BLOCKING_SAVE_MESSAGE;
       return false;
     }
     saving.value = true;
@@ -629,6 +886,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     if (!selectedEntryId.value) {
       return;
     }
+    cancelImageUploads();
     loading.value = true;
     isSyncing.value = true;
     errorMessage.value = "";
@@ -666,6 +924,10 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
 
   const overwriteServerVersion = async (): Promise<boolean> => {
     if (!selectedEntryId.value || saving.value) {
+      return false;
+    }
+    if (uploadingImageCount.value > 0) {
+      errorMessage.value = IMAGE_UPLOAD_BLOCKING_SAVE_MESSAGE;
       return false;
     }
     // 墓碑冲突安全防御：禁止执行覆盖服务端
@@ -732,19 +994,138 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     }
   };
 
+  function cancelImageUploads(): void {
+    imageUploadSequencer.cancel(IMAGE_UPLOAD_KEY);
+    uploadingImageCount.value = 0;
+  }
+
+  const setImageInserter = (inserter: ((html: string) => boolean) | null): void => {
+    imageInserter = inserter;
+  };
+
+  const insertImage = (attrs: PrivateImageAttrs): boolean => {
+    if (!selectedEntryId.value) {
+      imageBlockedMessage.value = "请先选择书籍条目，再插入图片";
+      return false;
+    }
+    if (!attrs || typeof attrs.src !== "string" || attrs.src.trim() === "") {
+      imageBlockedMessage.value = "请填写图片地址（http:// 或 https:// 开头）";
+      return false;
+    }
+    const normalized = normalizePrivateImageAttrs(attrs);
+    if (!normalized) {
+      imageBlockedMessage.value =
+        "图片地址不安全或不支持：只接受 http/https 外链，或本站已上传的私有图片；不支持 data:、本地文件路径等";
+      return false;
+    }
+    const html = privateImageMarkup(normalized);
+    let inserted = false;
+    if (imageInserter) {
+      try {
+        inserted = imageInserter(html) !== false;
+      } catch {
+        inserted = false;
+      }
+    }
+    if (!inserted) {
+      // 降级/兜底：直接追加到 HTML 正文（同时也会被 watch 同步回富文本编辑器）。
+      bodyHtml.value = `${bodyHtml.value}${html}`;
+    }
+    dirty.value = true;
+    statusMessage.value = "已插入图片，保存笔记后生效";
+    return true;
+  };
+
+  async function uploadOneImage(file: File, entryId: string): Promise<void> {
+    if (file.size > PRIVATE_IMAGE_MAX_BYTES) {
+      imageBlockedMessage.value = "单张图片不能超过 5 MiB，请压缩后再上传";
+      return;
+    }
+    const token = imageUploadSequencer.begin(IMAGE_UPLOAD_KEY);
+    uploadingImageCount.value = 1;
+    let handled = false;
+    try {
+      const o = owner.value ?? { csrfToken: "" };
+      const res = await uploadPrivateNoteImage(entryId, file, o, token);
+      if (!imageUploadSequencer.isCurrent(IMAGE_UPLOAD_KEY, token) || selectedEntryId.value !== entryId) {
+        return; // 已切换条目/重载/卸载：迟到的结果绝不插入别的笔记
+      }
+      handled = true;
+      const data: PrivateNoteImage = res.data;
+      if (!data || !isAllowedImageSrc(data.relativeUrl)) {
+        imageBlockedMessage.value = "图片上传返回的地址无法识别，未插入正文";
+        return;
+      }
+      const basename = (file.name ?? "").replace(/\.[^.]+$/, "").slice(0, 120);
+      if (insertImage({ src: data.relativeUrl, alt: basename || null, width: data.width, height: data.height })) {
+        imageUploadSequencer.finish(IMAGE_UPLOAD_KEY, token);
+      }
+    } catch (err) {
+      if (!imageUploadSequencer.isCurrent(IMAGE_UPLOAD_KEY, token) || selectedEntryId.value !== entryId) {
+        return;
+      }
+      handled = true;
+      const message = imageUploadErrorMessage(err);
+      if (message) {
+        imageBlockedMessage.value = message;
+      }
+    } finally {
+      if (handled || imageUploadSequencer.isCurrent(IMAGE_UPLOAD_KEY, token)) {
+        uploadingImageCount.value = 0;
+        imageUploadSequencer.finish(IMAGE_UPLOAD_KEY, token);
+      }
+    }
+  }
+
+  const uploadImageFiles = async (files: FileList | File[] | null | undefined): Promise<void> => {
+    const list = files ? Array.from(files) : [];
+    const images = list.filter((file) => detectImageInFiles([file]));
+    if (images.length === 0) {
+      return;
+    }
+    const entryId = selectedEntryId.value;
+    if (!entryId) {
+      imageBlockedMessage.value = "请先选择书籍条目，再上传图片";
+      return;
+    }
+    if (uploadingImageCount.value > 0) {
+      imageBlockedMessage.value = "上一张图片仍在上传，请稍候再添加";
+      return;
+    }
+    imageBlockedMessage.value = "";
+    const supported = images.filter((file) => isSupportedImageFile(file));
+    if (supported.length < images.length) {
+      imageBlockedMessage.value = "仅支持 PNG 或 JPEG 图片，其他格式（如 GIF、WebP、SVG、BMP）未上传";
+    }
+    if (supported.length === 0) {
+      return;
+    }
+    for (const file of supported) {
+      if (selectedEntryId.value !== entryId) {
+        return;
+      }
+      await uploadOneImage(file, entryId);
+    }
+  };
+
   const handlePaste = (event: ClipboardEvent): boolean => {
     const files = event.clipboardData?.files;
     if (detectImageInFiles(files)) {
       event.preventDefault();
-      imageBlockedMessage.value = "本批次不支持图片";
+      void uploadImageFiles(files);
       return true;
     }
     const html = event.clipboardData?.getData("text/html") ?? "";
     const plain = event.clipboardData?.getData("text/plain") ?? "";
-    if (detectImageInHtml(html) || detectImageInHtml(plain)) {
-      event.preventDefault();
-      imageBlockedMessage.value = "本批次不支持图片";
-      return true;
+    const verdict = classifyImageHtml(html);
+    const plainVerdict = verdict.hasImage ? verdict : classifyImageHtml(plain);
+    if (plainVerdict.hasImage) {
+      if (plainVerdict.blocked) {
+        event.preventDefault();
+        imageBlockedMessage.value = plainVerdict.message;
+        return true;
+      }
+      // 安全的外链/私有图片地址：交给编辑器按自建图片节点规则解析（只保留白名单属性）。
     }
     return false;
   };
@@ -753,15 +1134,19 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     const files = event.dataTransfer?.files;
     if (detectImageInFiles(files)) {
       event.preventDefault();
-      imageBlockedMessage.value = "本批次不支持图片";
+      void uploadImageFiles(files);
       return true;
     }
     const html = event.dataTransfer?.getData("text/html") ?? "";
     const plain = event.dataTransfer?.getData("text/plain") ?? "";
-    if (detectImageInHtml(html) || detectImageInHtml(plain)) {
-      event.preventDefault();
-      imageBlockedMessage.value = "本批次不支持图片";
-      return true;
+    const verdict = classifyImageHtml(html);
+    const plainVerdict = verdict.hasImage ? verdict : classifyImageHtml(plain);
+    if (plainVerdict.hasImage) {
+      if (plainVerdict.blocked) {
+        event.preventDefault();
+        imageBlockedMessage.value = plainVerdict.message;
+        return true;
+      }
     }
     return false;
   };
@@ -804,6 +1189,7 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     searchQuery,
     searchResults,
     searching,
+    uploadingImageCount,
     initSession,
     searchEntries,
     selectEntry,
@@ -817,6 +1203,10 @@ export function usePrivateNoteEditor(initialOwner?: OwnerContext): PrivateNoteEd
     handlePaste,
     handleDrop,
     clearImageBlocked,
+    setImageInserter,
+    insertImage,
+    uploadImageFiles,
+    cancelImageUploads,
     initFromQuery,
   };
 }

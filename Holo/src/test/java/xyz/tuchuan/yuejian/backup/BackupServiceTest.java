@@ -192,8 +192,9 @@ class BackupServiceTest {
         String stored = note("e-1").getSpec().getBodyHtml();
         assertThat(stored)
             .describedAs("导入路径不得跳过白名单")
-            .contains("正文", "https://example.com")
-            .doesNotContain("<script", "onclick", "javascript:", "<img");
+            .contains("正文", "https://example.com",
+                "<img src=\"https://evil.example/t.png\">")
+            .doesNotContain("<script", "onclick", "javascript:", "data:");
         assertThat(note("e-1").getSpec().getBodyFormat())
             .describedAs("缺失的 bodyFormat 按 HTML 补")
             .isEqualTo(YuejianPrivateNote.BODY_FORMAT_HTML);

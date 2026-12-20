@@ -12,7 +12,8 @@ import xyz.tuchuan.yuejian.model.YuejianPrivateNote;
  * 单篇私人笔记导出（F05-5a：由 Markdown 改为 **HTML**）。
  *
  * <p>为什么导出也要过白名单：落库内容理论上已被 {@link HtmlSafety} 净化，但导出是**对外文件**，
- * 且历史记录可能早于净化器生效。这里再净化一次（幂等），保证导出的 HTML 永远不含脚本/事件/图片。
+ * 且历史记录可能早于净化器生效。这里再净化一次（幂等），保证导出的 HTML 永远不含脚本/事件；
+ * 安全外链图片会保留引用，但导出为离线单文件：私有媒体图片不内嵌、离线打开不会显示。
  *
  * <p>正文来源：优先 {@code bodyHtml}（迁移后的唯一真身）；若尚未迁移（只有 {@code markdown}），
  * 用 {@link HtmlSafety#fromMarkdown} 现场渲染——**不让过渡期导出一片空白**。
@@ -57,12 +58,13 @@ public final class HtmlExport {
             <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src http: https:">
             <title>%s</title>
             </head>
             <body>
             <h1>%s</h1>
             <p>书名：%s<br>作者：%s<br>修改时间：%s</p>
+            <p>说明：这是单文件 HTML 导出。外链图片打开时由浏览器向第三方加载；在本站上传的私有图片不会内嵌到这个文件，离线或未登录时不会显示，需登录本站回到私人笔记查看。</p>
             <hr>
             <article>
             %s

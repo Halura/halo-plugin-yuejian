@@ -637,7 +637,7 @@ describe("Console 笔记编辑器逻辑测试 (F05-6 / F05-8 / F-2 格式白名�
       expect(controller.bodyHtml.value).toBe("<p>超长正文内容...</p>");
     });
 
-    it("粘贴包含图片时应阻断并展示『本批次不支持图片』提示", () => {
+    it("未选择条目时粘贴图片文件会提示先选条目并阻止默认粘贴", () => {
       const controller = usePrivateNoteEditor();
 
       const mockEvent = {
@@ -652,13 +652,13 @@ describe("Console 笔记编辑器逻辑测试 (F05-6 / F05-8 / F-2 格式白名�
 
       expect(blocked).toBe(true);
       expect(mockEvent.preventDefault).toHaveBeenCalled();
-      expect(controller.imageBlockedMessage.value).toBe("本批次不支持图片");
+      expect(controller.imageBlockedMessage.value).toBe("请先选择书籍条目，再上传图片");
 
       controller.clearImageBlocked();
       expect(controller.imageBlockedMessage.value).toBe("");
     });
 
-    it("拖拽图片文件进入时应阻断并展示『本批次不支持图片』提示", () => {
+    it("未选择条目时拖入图片文件同样提示先选条目并阻止默认拖入", () => {
       const controller = usePrivateNoteEditor();
 
       const mockEvent = {
@@ -673,7 +673,7 @@ describe("Console 笔记编辑器逻辑测试 (F05-6 / F05-8 / F-2 格式白名�
 
       expect(blocked).toBe(true);
       expect(mockEvent.preventDefault).toHaveBeenCalled();
-      expect(controller.imageBlockedMessage.value).toBe("本批次不支持图片");
+      expect(controller.imageBlockedMessage.value).toBe("请先选择书籍条目，再上传图片");
     });
   });
 

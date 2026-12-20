@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ExtensionsKit, RichTextEditor, useEditor } from "@halo-dev/richtext-editor";
 import {
   CONFLICT_PANEL_TITLE,
@@ -10,18 +10,20 @@ import {
   usePrivateNoteEditor,
   type EntryItem,
 } from "./private-note-editor-logic";
+import { createPrivateImageNode } from "./private-note-image-node";
 
 const controller = usePrivateNoteEditor();
 
 const editorLoaded = ref(false);
 
-// 配置 Halo 原生富文本编辑器（Q7：禁用图片、相册、视频、音频、上传等；彻底禁用 figure 保证 schema 自洽）
+// 配置 Halo 原生富文本编辑器：宿主图片、相册、视频、音频、上传与 figure 仍全部禁用；
+// 通过 customExtensions 注入自建受限图片节点 yuejianImage（只输出安全 <img>，无附件库入口）。
 let editor: any = null;
 try {
   editor = useEditor({
     content: controller.bodyHtml.value,
     extensions: [
-      ExtensionsKit.configure(buildExtensionsKitOptions()),
+      ExtensionsKit.configure(buildExtensionsKitOptions({ customExtensions: [createPrivateImageNode()] })),
     ],
     editorProps: {
       handleDrop(_view: unknown, event: DragEvent) {
@@ -40,6 +42,24 @@ try {
   // 无富文本编辑器运行环境（降级支持）
   editorLoaded.value = false;
 }
+
+/** 将一段安全 <img> HTML 插入当前光标位置（失败时返回 false，由 controller 兜底追加）。 */
+function insertImageHtml(html: string): boolean {
+  const instance = editor?.value;
+  if (!instance || typeof instance.chain !== "function") {
+    return false;
+  }
+  try {
+    if (typeof instance.isDestroyed === "boolean" && instance.isDestroyed) {
+      return false;
+    }
+    return instance.chain().focus().insertContent(html).run();
+  } catch {
+    return false;
+  }
+}
+
+controller.setImageInserter(insertImageHtml);
 
 // 当外部加载新笔记或重载时，同步更新富文本编辑器内容（D-1 保护：同步过程绝不标记 dirty）
 watch(
@@ -63,6 +83,40 @@ watch(
 );
 
 const hasSelected = computed(() => !!controller.selectedEntryId.value);
+const showImageUrlInput = ref(false);
+const imageUrlInput = ref("");
+const imageAltInput = ref("");
+const imageFileInput = ref<HTMLInputElement | null>(null);
+
+function onInsertImageUrl(): void {
+  const ok = controller.insertImage({ src: imageUrlInput.value.trim(), alt: imageAltInput.value.trim() || null });
+  if (ok) {
+    imageUrlInput.value = "";
+    imageAltInput.value = "";
+    showImageUrlInput.value = false;
+  }
+}
+
+function triggerImageFilePicker(): void {
+  controller.clearImageBlocked();
+  const input = imageFileInput.value;
+  if (input) {
+    input.value = "";
+    input.click();
+  }
+}
+
+function onPickImageFiles(event: Event): void {
+  const input = event.target as HTMLInputElement | null;
+  const files = input?.files;
+  if (!files || files.length === 0) {
+    return;
+  }
+  void controller.uploadImageFiles(files);
+  if (input) {
+    input.value = "";
+  }
+}
 
 onMounted(async () => {
   controller.isSyncing.value = true;
@@ -76,6 +130,12 @@ onMounted(async () => {
     controller.isSyncing.value = false;
   }
 });
+
+// 离开页面：取消在途图片上传并解除注入函数，迟到的上传结果不会写回正文。
+onBeforeUnmount(() => {
+  controller.cancelImageUploads();
+  controller.setImageInserter(null);
+});
 </script>
 
 <template>
@@ -83,7 +143,7 @@ onMounted(async () => {
     <header class="yuejian-note-editor__header">
       <h2>私人笔记编辑</h2>
       <p class="yuejian-note-editor__lead">
-        微信读书条目富文本笔记（唯一正文存储为 HTML；本批次不支持图片上传与粘贴）。
+        微信读书条目富文本笔记（唯一正文存储为 HTML）。支持插入 http/https 图片外链，或上传本地 PNG/JPEG（单张 ≤5 MiB、每边 ≤4096 像素）。本地上传的图片只保存在本站私有空间，只有站长本人登录后可看；外链图片打开时由浏览器直接向原网站加载。
       </p>
     </header>
 
@@ -268,10 +328,59 @@ onMounted(async () => {
         />
       </div>
 
+      <div class="yuejian-note-editor__image-tools">
+        <button
+          type="button"
+          class="yuejian-note-editor__btn"
+          :disabled="controller.loading.value || controller.uploadingImageCount.value > 0"
+          @click="showImageUrlInput = !showImageUrlInput"
+        >
+          {{ showImageUrlInput ? "收起外链输入" : "插入图片外链" }}
+        </button>
+        <button
+          type="button"
+          class="yuejian-note-editor__btn"
+          :disabled="controller.loading.value || controller.uploadingImageCount.value > 0"
+          @click="triggerImageFilePicker"
+        >
+          {{ controller.uploadingImageCount.value > 0 ? "图片上传中…" : "上传本地图片（PNG/JPEG）" }}
+        </button>
+        <input
+          ref="imageFileInput"
+          type="file"
+          class="yuejian-note-editor__file-input"
+          accept="image/png,image/jpeg"
+          multiple
+          @change="onPickImageFiles"
+        />
+        <span v-if="controller.uploadingImageCount.value > 0" class="yuejian-note-editor__upload-hint" role="status">
+          图片上传中，完成前暂不能保存…
+        </span>
+      </div>
+      <div v-if="showImageUrlInput" class="yuejian-note-editor__image-url-panel">
+        <label for="yuejian-note-image-url">图片外链地址（http:// 或 https:// 开头）</label>
+        <div class="yuejian-note-editor__image-url-row">
+          <input
+            id="yuejian-note-image-url"
+            v-model="imageUrlInput"
+            type="text"
+            placeholder="https://example.com/photo.png"
+            @keydown.enter.prevent="onInsertImageUrl"
+          />
+          <button type="button" class="yuejian-note-editor__btn yuejian-note-editor__btn--primary" @click="onInsertImageUrl">
+            插入图片
+          </button>
+        </div>
+        <div class="yuejian-note-editor__image-url-row">
+          <input v-model="imageAltInput" type="text" maxlength="200" placeholder="图片说明（选填，alt 文字）" />
+          <button type="button" class="yuejian-note-editor__btn" @click="showImageUrlInput = false">取消</button>
+        </div>
+        <p class="yuejian-note-editor__image-tip">
+          外链只保存地址，不会抓取或转存原图片；打开笔记时浏览器会直接访问原网站。请勿填写含账号密码的地址。
+        </p>
+      </div>
       <div
         class="yuejian-note-editor__editor-container"
-        @paste="controller.handlePaste"
-        @drop="controller.handleDrop"
       >
         <label>正文内容（HTML 富文本）</label>
         <!-- 原生 Halo 富文本编辑器挂载 -->
@@ -292,7 +401,7 @@ onMounted(async () => {
         <button
           type="button"
           class="yuejian-note-editor__btn yuejian-note-editor__btn--primary"
-          :disabled="controller.saving.value || controller.loading.value"
+          :disabled="controller.saving.value || controller.loading.value || controller.uploadingImageCount.value > 0"
           @click="controller.save"
         >
           {{ controller.saving.value ? "保存中…" : "保存笔记" }}
@@ -505,6 +614,54 @@ onMounted(async () => {
   font-size: 12px;
   font-weight: 500;
   margin-bottom: 6px;
+}
+.yuejian-note-editor__image-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.yuejian-note-editor__file-input {
+  display: none;
+}
+.yuejian-note-editor__upload-hint {
+  color: #b45309;
+  font-size: 12px;
+}
+.yuejian-note-editor__image-url-panel {
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background-color: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+}
+.yuejian-note-editor__image-url-panel label {
+  display: block;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.yuejian-note-editor__image-url-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.yuejian-note-editor__image-url-row input {
+  flex: 1;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  box-sizing: border-box;
+}
+.yuejian-note-editor__image-tip {
+  margin: 4px 0 0 0;
+  font-size: 12px;
+  color: #6b7280;
+}
+.yuejian-note-editor__richtext-wrap img {
+  max-width: 100%;
+  height: auto;
 }
 .yuejian-note-editor__richtext-wrap {
   border: 1px solid #d1d5db;

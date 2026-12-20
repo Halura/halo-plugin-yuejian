@@ -23,7 +23,7 @@ import xyz.tuchuan.yuejian.YuejianConstants;
 import xyz.tuchuan.yuejian.support.BeanFields;
 
 /**
- * 七个模型的形状约束。
+ * 八个模型的形状约束。
  *
  * <p>Halo 通过反射反序列化扩展对象，spec 字段漏写 getter/setter 只会在真实实例里炸；
  * 这里用反射把"每个字段都可读写"变成可重跑的检查，而不是靠人眼。嵌套值对象
@@ -37,6 +37,7 @@ class ModelSpecTest {
     private static final List<Class<? extends Extension>> MODELS = List.of(
         YuejianEntry.class,
         YuejianPrivateNote.class,
+        YuejianMedia.class,
         YuejianAnnotation.class,
         YuejianReadingStats.class,
         YuejianPublication.class,

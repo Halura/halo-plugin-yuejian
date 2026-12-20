@@ -79,8 +79,12 @@ class HtmlSafetyTest {
         "<iframe src=\"https://evil.example\"></iframe>",
         // form 表单钓鱼
         "<form action=\"https://evil.example\"><input name=\"p\"></form>",
-        // 普通图片：本批明确不含图片（Q7）
-        "<p>前</p><img src=\"https://evil.example/track.png\"><p>后</p>",
+        // 危险图片协议/事件/相对地址仍被拒绝
+        "<p>前</p><img src=\"javascript:alert(1)\"><p>后</p>",
+        "<img src=\"data:image/png;base64,iVBORw0KGgo=\">",
+        "<img src=\"//evil.example/track.png\">",
+        "<img src=\"/upload/public.png\">",
+        "<img src=\"https://user:pass@evil.example/x.png\">",
     })
     @DisplayName("恶意/不支持的载荷被剥离，输出里不存在可执行内容")
     void stripsDangerousPayloads(String payload) {
@@ -91,6 +95,38 @@ class HtmlSafetyTest {
             .doesNotContain("<script", "onerror", "onclick", "javascript:", "data:text/html",
                 "<iframe", "<object", "<embed", "<form", "<input", "<svg", "<math", "<marquee",
                 "<img", "style=");
+    }
+
+    @Test
+    @DisplayName("安全外链与本站私有图片保留；危险属性被剥，alt/title/尺寸保留")
+    void keepsSafeImagesAndStripsUnsafeAttributes() {
+        String privateUrl = "/apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/private-notes/e-"
+            + "a".repeat(64) + "/images/med_" + "b".repeat(32);
+        String html = "<p>前</p><img src=\"https://cdn.example/x.png" + "\" alt=\"说明\" title=\"标题\""
+            + " width=\"640\" height=\"480\" onerror=\"alert(1)\" style=\"border:1px solid red\" class=\"x\">"
+            + "<img src=\"http://cdn.example/y.jpg\"><img src=\"" + privateUrl + "\"><p>后</p>";
+
+        String out = HtmlSafety.sanitize(html);
+
+        assertThat(out).contains("<img src=\"https://cdn.example/x.png\" alt=\"说明\" title=\"标题\" width=\"640\" height=\"480\">",
+            "<img src=\"http://cdn.example/y.jpg\">", "<img src=\"" + privateUrl + "\">");
+        assertThat(out.toLowerCase()).doesNotContain("onerror", "style=", "class=", "javascript:");
+        assertThat(HtmlSafety.sanitize(out)).isEqualTo(out);
+    }
+
+    @Test
+    @DisplayName("恶意图片（只有危险 src 或伪造宽度）不会留下空壳 img 标签")
+    void dropsImagesWithUnsafeSrcOrDimensions() {
+        assertThat(HtmlSafety.sanitize("<p>a</p><img src=\"javascript:alert(1)\"><p>b</p>"))
+            .isEqualTo("<p>a</p><p>b</p>");
+        assertThat(HtmlSafety.sanitize("<img src=\"https://cdn.example/x.png\" width=\"99999\">"))
+            .doesNotContain("width");
+        String privateUrl = "/apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/private-notes/e-"
+            + "a".repeat(64) + "/images/med_" + "b".repeat(32);
+        assertThat(HtmlSafety.sanitize("<img src=\"" + privateUrl + "?x=1\">")).doesNotContain("<img");
+        assertThat(HtmlSafety.sanitize("<img src=\"" + privateUrl.replace("e-", "e-x") + "\">"))
+            .doesNotContain("<img");
+        assertThat(HtmlSafety.sanitize("<img alt=\"no src\">")).doesNotContain("<img");
     }
 
     @Test
@@ -154,7 +190,7 @@ class HtmlSafetyTest {
         assertThat(out).contains("<h1>标题</h1>", "<li>一</li>", "<table>", "<th>a</th>",
             "<pre><code class=\"language-java\">", "href=\"https://example.com\"");
         assertThat(out.toLowerCase())
-            .describedAs("渲染后的图片与脚本都必须在同一入口被剥掉")
+            .describedAs("旧 Markdown 迁移/备用渲染仍不保留图片，脚本也被剥掉")
             .doesNotContain("<img", "<script", "javascript:", "onerror");
         assertThat(out).describedAs("Markdown 里的原始 HTML 被转义成文本")
             .contains("&lt;script&gt;");

@@ -21,12 +21,12 @@ import xyz.tuchuan.yuejian.sync.SyncRuntime;
  * {@link #stop()} 只做"清理运行期 + 注销注册"两件事，顺序有意为之：
  * <ol>
  *   <li>{@link SyncRuntime#stop()}：停定时循环 → 取消在途同步作业并释放互斥 → 清内存缓存；</li>
- *   <li>{@link YuejianInitializer#unregister()}：注销七个 Scheme 与其索引声明。</li>
+ *   <li>{@link YuejianInitializer#unregister()}：注销八个 Scheme 与其索引声明。</li>
  * </ol>
  * 先停运行期再注销 Scheme，是为了不让在途作业撞上已注销的 Scheme。
  *
- * <p><strong>本方法不包含任何删除或更新业务记录的调用</strong>——七类动态模型的数据
- * （Entry / PrivateNote / Annotation / ReadingStats / Publication / SyncRun / State）全部留在 Halo 里，
+ * <p><strong>本方法不包含任何删除或更新业务记录的调用</strong>——八类动态模型的数据
+ * （Entry / PrivateNote / Annotation / ReadingStats / Publication / SyncRun / State / Media）全部留在 Halo 里，
  * 重新启用后原样读回。停用期间也不会改写 SyncRun 终态：遗留的 QUEUED/RUNNING 记录由下次启动的
  * {@code markUnfinishedInterrupted()} 收敛。
  *

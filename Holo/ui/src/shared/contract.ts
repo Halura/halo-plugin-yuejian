@@ -370,6 +370,20 @@ export interface NoteDetail {
   updatedAt?: string | null;
 }
 
+/** 本地上传到私有媒体的图片（POST O/private-notes/{entryId}/images 的 data）。 */
+export interface PrivateNoteImage {
+  /** 私有媒体 ID（`med_` + 32 位十六进制），不能用于公开附件 URL。 */
+  mediaId: string;
+  entryId: string;
+  /** 仅本站主人登录后可读取的相对地址。 */
+  relativeUrl: string;
+  width: number;
+  height: number;
+  mimeType: "image/png" | "image/jpeg";
+  byteSize: number;
+  createdAt: string;
+}
+
 /** schema `PrivateNotePatch`（openapi.yaml:2352）。 */
 export interface PrivateNotePatch {
   /** 可空/可空白；非空时 ≤120 码点。 */

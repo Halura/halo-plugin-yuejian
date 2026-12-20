@@ -94,6 +94,19 @@ public final class YuejianConstants {
      */
     public static final int NOTE_HTML_MAX_BYTES = 4 * NOTE_MARKDOWN_MAX_BYTES;
 
+    /** 私人笔记本地上传图片的单张大小上限（5 MiB，按实际读取字节数限制，不信任 Content-Length）。 */
+    public static final int NOTE_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+
+    /** 本地上传图片每边最大像素数。 */
+    public static final int NOTE_IMAGE_MAX_DIMENSION = 4096;
+
+    /** 本地上传图片总像素上限（宽 × 高）。 */
+    public static final long NOTE_IMAGE_MAX_PIXELS = 16_000_000L;
+
+    /** 本地上传图片允许的真实格式（服务端按文件内容判定，不信任客户端声明）。 */
+    public static final String NOTE_IMAGE_TYPE_PNG = "image/png";
+    public static final String NOTE_IMAGE_TYPE_JPEG = "image/jpeg";
+
     /** 划线与想法正文上限（字节）。 */
     public static final int ANNOTATION_TEXT_MAX_BYTES = 64 * 1024;
 

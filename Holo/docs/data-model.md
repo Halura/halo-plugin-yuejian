@@ -23,7 +23,7 @@
 `StableIds.isValidName` 与 `Validations.requireName` 使用 Halo 的 name 规则
 `[a-z0-9]([-a-z0-9]*[a-z0-9])?` 且长度 ≤ 253；66 字符的 ID 满足该规则（**已在隔离实例真实创建并重启后读取**）。
 
-## 2. 七个模型总览
+## 2. 八个模型总览
 
 | 模型 | kind | plural | 索引（`ModelSchemes` 注册） |
 | --- | --- | --- | --- |
@@ -34,6 +34,7 @@
 | 发布记录 | `YuejianPublication` | `yuejianpublications` | `spec.kind`、`spec.status`、`spec.entryId`(nullable)、`spec.publishedAt`(nullable) |
 | 同步记录 | `YuejianSyncRun` | `yuejiansyncruns` | `spec.startedAt`(nullable)、`spec.state` |
 | 插件状态 | `YuejianState` | `yuejianstates` | 无（单例，不做查询） |
+| 私有媒体 | `YuejianMedia` | `yuejianmedias` | `spec.entryId` |
 
 索引只建在参与查询的字段上；`nullable(true)` 用于允许缺省的可选字段（Halo 索引默认要求非空）。
 
@@ -148,6 +149,23 @@ Scheme 的注册/注销由插件生命周期负责：`YuejianPlugin.start()` 调
 - 该对象**绝不允许存 Key**：凭据只放 Halo `Secret`（T04）。
 - 幂等初始化与迁移（`YuejianInitializer` / `YuejianMigrator`）：不存在才创建、未完成才标记、`schemaVersion` 已是当前值时不写库。
   隔离实例实测：首次安装经 `REQUIRED → COMPLETED` 迁移后稳态 `metadata.version` 为 4，重启后保持不变（4），主人绑定与条目数据保持。
+
+### 3.8 `YuejianMedia`（私人笔记私有图片，G-MEDIA）
+
+`metadata.name = med_<32位小写十六进制>`（`PrivateMediaService.newMediaId()`，随机 16 字节）。
+字段：`entryId`、`ownerUsername`、`storageKey`、`contentHash`、`byteSize`(Long)、`width`(Integer)、
+`height`(Integer)、`mimeType`(`image/png`|`image/jpeg`)、`relativeUrl`、`createdAt`(Instant)、`updatedAt`(Instant)。
+
+- **只建 `spec.entryId` 索引**；读取时按 `mediaId` 取记录，再校验 `entryId`、`ownerUsername` 与记录完整性。
+- **私有二进制存储**：`<pluginsRoot>/data/plugin-yuejian/media/<contentHash 前2位>/<contentHash>.bin`，
+  按内容 SHA-256 去重（相同内容共享同一物理文件）；不写入 Halo 公开附件库，也不出现在 `/upload/**`。
+  文件权限由宿主进程 umask 决定（隔离实例实测为 `-rw-------`）。
+- **服务端校验**：仅接受有效 PNG/JPEG（按文件内容识别，不信任文件名/客户端 MIME）；单张 ≤5 MiB、
+  每边 ≤4096 像素、总像素 ≤16,000,000；完整解码拒绝截断/损坏；读取时校验文件长度与 SHA-256。
+- **不进入备份**：`BackupService` 仍只导出/恢复原有七个模型，不包含 `YuejianMedia` 记录与私有图片文件；
+  备份恢复后正文里的私有图片引用会保留，但对应图片文件不在备份包内。`SCHEMA_VERSION` 保持 `2` 不变。
+- **首版无删除/GC**：删除笔记或替换正文不会清理已上传图片，可能留下孤儿媒体记录/文件。
+- **导出**：单文件 HTML 导出保留安全外链 `<img>`，但不内嵌私有图片（文件内说明会提示需登录本站查看）。
 
 ## 4. 配置与凭据（`ConfigMap` 白名单）
 

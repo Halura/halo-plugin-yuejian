@@ -12,7 +12,7 @@ import run.halo.app.extension.index.IndexSpecs;
 import run.halo.app.extension.index.SingleValueIndexSpecBuilder;
 
 /**
- * 七个业务模型的 Scheme 注册与索引声明。
+ * 八个业务模型的 Scheme 注册与索引声明。
  *
  * <p>DEVELOPMENT_PLAN.md §4.2：只为确实参与查询的字段建索引。
  * 注册必须在 {@code YuejianPlugin.start()} 中调用、在 {@code stop()} 中注销；
@@ -27,6 +27,7 @@ public class ModelSchemes {
     public static final List<Class<? extends Extension>> MODELS = List.of(
         YuejianEntry.class,
         YuejianPrivateNote.class,
+        YuejianMedia.class,
         YuejianAnnotation.class,
         YuejianReadingStats.class,
         YuejianPublication.class,
@@ -59,6 +60,11 @@ public class ModelSchemes {
                 note -> note.getSpec().getOwnerUsername());
             single(specs, "spec.updatedAt", Instant.class,
                 note -> note.getSpec().getUpdatedAt(), true);
+        });
+
+        schemeManager.register(YuejianMedia.class, specs -> {
+            single(specs, "spec.entryId", String.class,
+                media -> media.getSpec().getEntryId());
         });
 
         schemeManager.register(YuejianAnnotation.class, specs -> {

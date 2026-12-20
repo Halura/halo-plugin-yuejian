@@ -15,7 +15,10 @@ import run.halo.app.extension.GroupVersion;
 import reactor.core.publisher.Mono;
 import xyz.tuchuan.yuejian.YuejianConstants;
 import xyz.tuchuan.yuejian.note.HtmlExport;
+import xyz.tuchuan.yuejian.note.PrivateMediaService;
 import xyz.tuchuan.yuejian.note.PrivateNoteService;
+import org.springframework.core.codec.DecodingException;
+import org.springframework.http.codec.multipart.Part;
 import xyz.tuchuan.yuejian.security.CsrfGuard;
 import xyz.tuchuan.yuejian.security.OwnerGuard;
 import xyz.tuchuan.yuejian.support.ApiResponses;
@@ -32,7 +35,9 @@ import xyz.tuchuan.yuejian.support.YuejianApiException;
  *   <li>GET  O/private-notes/{entryId} —— 读取（未创建返回 exists=false 骨架）</li>
  *   <li>PUT  O/private-notes/{entryId} —— 创建/更新（expectedRevision 乐观锁）</li>
  *   <li>DELETE O/private-notes/{entryId} —— 按版本删除（If-Match）</li>
- *   <li>GET  O/private-notes/{entryId}/export —— 单篇导出（text/markdown 附件，no-store）</li>
+ *   <li>GET  O/private-notes/{entryId}/export —— 单篇导出（HTML 附件，no-store）</li>
+ *   <li>POST O/private-notes/{entryId}/images —— 上传私有图片（multipart，仅 PNG/JPEG）</li>
+ *   <li>GET  O/private-notes/{entryId}/images/{mediaId} —— 读取私有图片字节（仅主人）</li>
  * </ul>
  *
  * <p>写端点先 CSRF 后 owner（与 SyncRunsEndpoint 惯例一致）；读端点仅 owner。
@@ -44,11 +49,14 @@ public class PrivateNoteEndpoint implements CustomEndpoint {
     private final PrivateNoteService notes;
     private final OwnerGuard ownerGuard;
     private final CsrfGuard csrfGuard;
+    private final PrivateMediaService media;
 
-    public PrivateNoteEndpoint(PrivateNoteService notes, OwnerGuard ownerGuard, CsrfGuard csrfGuard) {
+    public PrivateNoteEndpoint(PrivateNoteService notes, OwnerGuard ownerGuard, CsrfGuard csrfGuard,
+        PrivateMediaService media) {
         this.notes = notes;
         this.ownerGuard = ownerGuard;
         this.csrfGuard = csrfGuard;
+        this.media = media;
     }
 
     @Override
@@ -64,6 +72,8 @@ public class PrivateNoteEndpoint implements CustomEndpoint {
             .GET("/private-notes/{entryId}/export", this::export)
             .PUT("/private-notes/{entryId}", this::put)
             .DELETE("/private-notes/{entryId}", this::delete)
+            .POST("/private-notes/{entryId}/images", this::uploadImage)
+            .GET("/private-notes/{entryId}/images/{mediaId}", this::getImage)
             .build();
     }
 
@@ -104,6 +114,49 @@ public class PrivateNoteEndpoint implements CustomEndpoint {
                         .header("X-Content-Type-Options", "nosniff")
                         .cacheControl(CacheControl.noStore())
                         .bodyValue(file.content()))));
+    }
+
+    /** 上传一张私有图片：先 CSRF（multipart）、再主人、再解析文件字段。 */
+    private Mono<ServerResponse> uploadImage(ServerRequest request) {
+        return ApiResponses.wrap(request.exchange(),
+            csrfGuard.verifyMultipart(request.exchange())
+                .then(Mono.defer(() -> ownerGuard.requireOwner(request.exchange())))
+                .flatMap(owner -> {
+                    String entryId = request.pathVariable("entryId");
+                    return request.multipartData()
+                        .onErrorMap(error -> error instanceof DecodingException
+                            || error.getCause() instanceof DecodingException,
+                            error -> YuejianApiException.validationFailed(
+                                "上传请求不是合法的 multipart/form-data"))
+                        .flatMap(parts -> {
+                            if (parts.size() != 1 || parts.getFirst("file") == null
+                                || parts.get("file").size() != 1) {
+                                return Mono.error(YuejianApiException.validationFailed(
+                                    "图片上传只接受一个名为 file 的文件字段"));
+                            }
+                            Part file = parts.getFirst("file");
+                            return media.upload(entryId, owner, file);
+                        });
+                })
+                .flatMap(uploaded -> ApiResponses.okStatus(request.exchange(),
+                    HttpStatus.CREATED, uploaded)));
+    }
+
+    /** 读取私有图片字节：除主人外一律拿不到内容（未登录由 Halo 鉴权拦截，归属不匹配给 404）。 */
+    private Mono<ServerResponse> getImage(ServerRequest request) {
+        return ApiResponses.wrap(request.exchange(),
+            ownerGuard.requireOwner(request.exchange())
+                .flatMap(owner -> media.read(request.pathVariable("entryId"),
+                        request.pathVariable("mediaId"), owner)
+                    .flatMap(file -> ServerResponse.ok()
+                        .contentType(MediaType.parseMediaType(file.mimeType()))
+                        .contentLength(file.bytes().length)
+                        .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                        .header(HttpHeaders.PRAGMA, "no-cache")
+                        .header("X-Content-Type-Options", "nosniff")
+                        .header("Content-Security-Policy", "default-src 'none'; sandbox")
+                        .header("X-Frame-Options", "DENY")
+                        .bodyValue(file.bytes()))));
     }
 
     private Mono<ServerResponse> put(ServerRequest request) {

@@ -355,3 +355,41 @@ grep -n "plugin-yuejian" .local/halo-2.26.1/work/logs/halo.log | tail -20
    - 先在同一浏览器中访问 `http://127.0.0.1:18090/console`；
    - 输入测试管理员账号 `yuejian-admin` 与口令（见 `.local/halo-2.26.1/secrets.env` 中的 `HALO_TEST_ADMIN_PASSWORD`）完成登录；
    - 登录成功后再刷新 `http://127.0.0.1:18090/reading`，前台页面探测到主人会话（`O/session`）后会自动解锁主人视图，呈现完整书架网格并开放私人笔记、划线和发布等交互。
+
+## 9. 私人笔记图片（G-MEDIA）运维与验收（2026-12-20 实测）
+
+### 9.1 私有媒体存储与权限
+
+- 物理文件：`<隔离实例 work>/plugins/data/plugin-yuejian/media/<contentHash 前2位>/<contentHash>.bin`（按内容 SHA-256 去重，相同内容共享同一文件）。
+- 记录：Halo 扩展模型 `YuejianMedia`（`metadata.name = med_<32位小写十六进制>`，只建 `spec.entryId` 索引）。
+- **不写入** Halo 公开附件库（`work/attachments` 或 `/upload/**`）；宿主编辑器 `image/figure/upload` 扩展保持禁用，前端通过 `ExtensionsKit.customExtensions` 注入自建受限节点 `yuejianImage`。
+- 隔离实例实测文件权限为 `-rw-------`（目录 `drwxr-xr-x`）；权限随宿主进程 umask，部署时请确认运行 Halo 的系统账号与备份账号权限。
+- 首版无删除/GC：删除笔记或替换正文不会清理已上传图片，可能留下孤儿媒体；相同内容共享物理文件，清理时需按引用计数另行设计。
+
+### 9.2 限制与边界
+
+- 仅接受有效 PNG / JPEG（按文件内容识别并完整解码）；单张 ≤5 MiB、每边 ≤4096 像素、总像素 ≤16,000,000；超 5 MiB 返回 413 `CONTENT_TOO_LARGE`，格式/损坏/尺寸问题返回 400 `VALIDATION_FAILED`。
+- 外链只接受 `http`/`https` 引用并原样保存，服务端不抓取/不代理；打开笔记时浏览器直接向第三方请求。
+- 单文件 HTML 导出保留安全外链，但**不内嵌私有图片**（导出文件内已加说明）；旧 Markdown 路径仍不显示图片。
+- 备份仍只含原有七个模型，**不含 `YuejianMedia` 记录与私有图片文件**；`SCHEMA_VERSION` 保持 `2`。若需完整灾备，应另行备份 `plugins/data/plugin-yuejian/media/` 目录与 Halo 数据库。
+- 读取仅主人：未登录访问 `/apis/**` 由 Halo 返回 302 登录页；已登录但无权限/非主人返回 403，均不返回图片字节；不存在/不属于该条目/文件缺失统一 404「图片不存在」。
+
+### 9.3 验收命令（隔离实例 18090）
+
+```bash
+# 1) 上传（需主人会话 cookie、X-Yuejian-CSRF、Origin 与 multipart 的 file 字段）
+curl -s -b .local/halo-2.26.1/session.cookies \
+  -H "X-Yuejian-CSRF: <从 GET O/session 读取>" -H "Origin: http://127.0.0.1:18090" \
+  -F "file=@sample.png;type=image/png" -w '\nHTTP %{http_code}\n' \
+  http://127.0.0.1:18090/apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/private-notes/<entryId>/images
+# 期望 201，data.relativeUrl = /apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/private-notes/<entryId>/images/med_<32hex>
+
+# 2) 主人读取（期望 200 image/png，字节一致，带 private, no-store / nosniff / CSP sandbox / X-Frame-Options: DENY）
+curl -s -b .local/halo-2.26.1/session.cookies -D - -o out.png "<relativeUrl>"
+# 3) 匿名读取（期望 302 到 /login?authentication_required，0 字节）
+curl -s -D - -o /dev/null "<relativeUrl>"
+# 4) 非主人已登录（期望 403，无图片字节）
+curl -s -b <非主人 cookie> -D - -o /dev/null "<relativeUrl>"
+```
+
+2026-12-20 隔离实例实测结果：PNG/JPEG 上传 201 且读取字节一致；匿名 302、非主人 403；缺 CSRF/错 Origin 403、非 multipart 400；GIF/伪造 PNG/截断 PNG 400、>5 MiB 413；缺字段/多文件/重复 file 400；不存在或跨条目 mediaId 404；恶意 `<img>`（javascript:/data:/公开附件/协议相对/带凭据/onerror/style/超大 width）保存后被净化，安全外链保留；重启 Halo 后图片字节与笔记仍可读；Console 真机完成外链插入、本地 PNG 上传、粘贴 JPEG 上传、保存、刷新重读与只读阅读页显示；导出 HTML 含安全外链与私有图片引用但不内嵌 base64，并带说明与 `img-src http: https:` CSP。

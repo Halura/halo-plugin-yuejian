@@ -392,3 +392,19 @@
 - **决策**：采用全前台移除方案（B 方案），移除 Reading 前台全部笔记组件（`NoteEditor`）的 HTML 导出入口及 `notes-page.ts` 中的导出相关提示文案，**覆盖 DEC-030 Q4 的展示约束**；后端 `GET O/private-notes/{entryId}/export` 端点、数据能力、`docs/openapi.yaml` 契约与 `ui/src/shared/api.ts` 客户端导出能力均保留不动。
 - **原因**：Reading 前台定位为只读展示面，导出动作与编辑工作流同属 Console 管理职责；移除前台导出按钮可保持 Reading 界面简洁一致，同时保留后端与共享能力。
 - **影响范围**：`ui/src/reading/features/note-editor.ts`、`ui/src/reading/features/notes-page.ts` 及对应前台测试；不动后端 Java、`docs/openapi.yaml` 与 `ui/src/shared/api.ts`。
+
+---
+
+### DEC-032：私人笔记图片（G-MEDIA）落地口径（2026-12-20）
+
+- **状态**：已实现并完成单元测试与隔离实例真机验收（用户已授权在私人笔记编辑中加入图片外链与本地上传）。
+- **决策**：
+  1. **本地图片只进私有媒体空间**：新增 `YuejianMedia` 模型与 `PrivateMediaService`，二进制存 `<plugins>/data/plugin-yuejian/media/<hash前2>/<hash>.bin`，按内容 SHA-256 去重；**绝不写入 Halo 公开附件库或 `/upload/**`**，也不启用宿主 `image/figure/upload` 扩展（避免暴露「上传到附件库／从附件库选择」入口）。
+  2. **仅 PNG / JPEG**：按文件内容识别并完整解码校验；单张 ≤5 MiB、每边 ≤4096 像素、总像素 ≤16,000,000；不新增依赖（JDK ImageIO 不支持 WebP，首版不支持 WebP/GIF/SVG）。
+  3. **外链只接受 http/https**：原样保存引用，服务端不抓取、不代理、不转存；打开笔记时由浏览器直接向第三方请求。拒绝 `data:`、`javascript:`、`blob:`、`file:`、协议相对地址、带凭据 URL 与公开附件路径。
+  4. **前端自建受限图片节点 `yuejianImage`**：通过 `ExtensionsKit.customExtensions` 注入，只保留 `src/alt/title/width/height`，不输出 style/事件属性；支持工具栏插入外链、选择本地 PNG/JPEG、粘贴/拖入图片文件异步上传；上传中禁止保存/覆盖，切换条目/重载/卸载取消在途上传，迟到结果不写入其他笔记。
+  5. **读取仅主人**：`GET O/private-notes/{entryId}/images/{mediaId}` 经 Halo RBAC + `OwnerGuard`，校验条目归属、所有者、记录完整性与文件哈希；响应带 `private, no-store`、`nosniff`、`CSP default-src 'none'; sandbox`、`X-Frame-Options: DENY`。
+  6. **导出与备份边界**：单文件 HTML 导出保留安全外链，但不内嵌私有图片（导出说明已写明）；备份仍只含原有七个模型，不含 `YuejianMedia` 记录与图片文件；`SCHEMA_VERSION` 保持 `2`。
+  7. **首版不做删除/GC/预览/压缩/格式转换**：删除笔记可能留下孤儿媒体；旧 Markdown 路径仍不显示图片。
+- **原因**：在满足「私人图片只有主人可见」与零新增依赖前提下，用最小改动补齐图片能力；把删除/GC、备份媒体与格式转换留作后续独立批次。
+- **影响**：`docs/openapi.yaml` 新增 2 条 O 组路由（共 37 条真实路由）；`docs/data-model.md` 增补 `YuejianMedia`；`docs/runbook.md` 增补私有媒体运维与验收说明。

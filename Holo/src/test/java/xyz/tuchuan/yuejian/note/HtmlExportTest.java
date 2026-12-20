@@ -70,14 +70,20 @@ class HtmlExportTest {
     }
 
     @Test
-    @DisplayName("导出前再净化：库里的危险节点（脚本/事件/图片）不会进文件")
+    @DisplayName("导出前再净化：脚本/javascript 被剥，安全外链保留；私有媒体引用不内嵌")
     void sanitizesAgain() {
+        String privateUrl = "/apis/uc.api.yuejian.tuchuan.xyz/v1alpha1/private-notes/e-"
+            + "a".repeat(64) + "/images/med_" + "b".repeat(32);
         var file = HtmlExport.format(note("标题",
-            "<p>正文</p><script>alert(1)</script><img src=\"https://evil.example/x.png\">"
+            "<p>正文</p><script>alert(1)</script><img src=\"https://cdn.example/x.png\">"
+                + "<img src=\"" + privateUrl + "\">"
+                + "<img src=\"javascript:alert(3)\" onerror=\"alert(4)\">"
                 + "<a href=\"javascript:alert(2)\">坏</a>", null, Instant.now()), entry("书", "人"));
 
-        assertThat(file.content()).contains("<p>正文</p>").doesNotContain("<script", "<img",
-            "javascript:");
+        assertThat(file.content()).contains("<p>正文</p>",
+            "<img src=\"https://cdn.example/x.png\">", "<img src=\"" + privateUrl + "\">",
+            "不会内嵌到这个文件")
+            .doesNotContain("<script", "javascript:", "onerror", "data:image", "base64,");
     }
 
     @Test
@@ -144,7 +150,8 @@ class HtmlExportTest {
         var file = HtmlExport.format(note("t", "<p>x</p>", null, Instant.now()), entry("b", "a"));
 
         assertThat(file.content()).contains("Content-Security-Policy")
-            .contains("default-src 'none'");
+            .contains("default-src 'none'", "img-src http: https:")
+            .doesNotContain("script-src", "default-src *");
     }
 
     @Test

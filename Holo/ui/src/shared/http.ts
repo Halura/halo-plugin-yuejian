@@ -333,6 +333,91 @@ async function readJson<T>(response: Response): Promise<ApiEnvelope<T>> {
 }
 
 /** 发起请求并返回统一成功信封 `{data, meta}`。失败一律抛 `YuejianApiError`。 */
+/**
+ * 上传类请求（multipart/form-data，例如私人笔记私有图片）：body 为 FormData，
+ * 浏览器自动带 boundary，绝不手动设 Content-Type，也不 JSON.stringify；
+ * 其余（同源 Cookie、manual redirect、CSRF 头、超时/取消、错误规范化）与 JSON 通道一致。
+ */
+export interface MultipartRequestSpec {
+  group: ApiGroup;
+  path: string;
+  method: "POST";
+  form: FormData;
+  headers?: Record<string, string>;
+  token?: RequestToken;
+}
+
+export async function requestMultipart<T>(spec: MultipartRequestSpec): Promise<ApiEnvelope<T>> {
+  const headers = new Headers({ Accept: "application/json" });
+  Object.entries(spec.headers ?? {}).forEach(([name, value]) => headers.set(name, value));
+
+  const external = spec.token?.signal;
+  if (external?.aborted) {
+    throw new RequestAbortedError();
+  }
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort();
+  external?.addEventListener("abort", forwardAbort);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+
+  let response: Response;
+  try {
+    response = await fetch(buildUrl({ group: spec.group, path: spec.path }), {
+      method: spec.method,
+      headers,
+      body: spec.form,
+      credentials: "same-origin",
+      redirect: "manual",
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (external?.aborted) {
+      throw new RequestAbortedError();
+    }
+    if (timedOut) {
+      throw new YuejianApiError({
+        code: "CLIENT_TIMEOUT",
+        status: 0,
+        retryable: true,
+        requestId: null,
+        message: `请求超过 ${REQUEST_TIMEOUT_MS / 1000} 秒没有响应，已取消；请稍后重试`,
+      });
+    }
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new RequestAbortedError();
+    }
+    throw new YuejianApiError({
+      code: "CLIENT_NETWORK",
+      status: 0,
+      retryable: true,
+      requestId: null,
+      message: "网络请求失败，请检查网络后重试",
+    });
+  } finally {
+    clearTimeout(timer);
+    external?.removeEventListener("abort", forwardAbort);
+  }
+
+  if (isLoginRedirect(response)) {
+    throw new YuejianApiError({
+      code: "LOGIN_REQUIRED",
+      status: 302,
+      retryable: false,
+      requestId: null,
+      message: "未登录或会话已过期",
+    });
+  }
+  if (!response.ok) {
+    throw await normalizeFailure(response);
+  }
+  return readJson<T>(response);
+}
+
+/** 发起请求并返回统一成功信封 `{data, meta}`。失败一律抛 `YuejianApiError`。 */
 export async function request<T>(spec: RequestSpec): Promise<ApiEnvelope<T>> {
   const response = await send(spec);
   if (!response.ok) {

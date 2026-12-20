@@ -14,6 +14,7 @@
 | **KL-002** | BACKLOG P2-4 / 任务 BL-09 | 375px 窄视口下 Console 私人笔记富文本编辑器存在约 471px 最小宽度限制（横向滚动） | **已归档（KNOWN LIMITATION，宿主行为本批不修）** | 2026-11-04 |
 | **KL-003** | 任务 BL-08-public / BL-08-public-a | 超过 24 小时未成功同步则公开页变空（新鲜度门禁符合设计，后续产品评估项） | **已归档（KNOWN LIMITATION / 评估项，本轮不修）** | 2026-11-04 |
 | **TD-001 (F-2)** | 任务 BL-10 复核发现 F-2 | canonicalizeJar 规范化打包对未来重名 zip 条目为 last-wins、缺 fail-fast 护栏 | **已登记（TECHNICAL DEBT，当前 0 重复无影响）** | 2026-11-04 |
+| **KL-004** | G-MEDIA 私人笔记图片首版 | 仅支持 PNG/JPEG；无删除/GC（可能留下孤儿媒体）；备份不含私有图片；导出不内嵌私有图片；外链打开时向第三方请求 | **已登记（首版范围限制）** | 2026-12-20 |
 
 ---
 
@@ -247,3 +248,15 @@
 在未来需要改造时，推荐在 `canonicalizeJar` 任务遍历条目时维护一个已处理条目路径的 `Set<String> seenPaths`：
 - 若检测到 `seenPaths.contains(entryName)` 且该条目并非已知安全的豁免项，则立即调用 `throw new GradleException("Duplicate zip entry detected: " + entryName)` 实现 fail-fast 严格构建中断；
 - 或在 Gradle 原生打包任务中配置 `duplicatesStrategy = DuplicatesStrategy.FAIL`。
+
+---
+
+## KL-004：私人笔记图片首版范围限制（G-MEDIA，2026-12-20）
+
+- **当前状态**：已实现并验收的首版能力边界，非缺陷。
+- **格式与大小**：仅接受有效 PNG / JPEG（按文件内容识别并完整解码）；单张 ≤5 MiB、每边 ≤4096 像素、总像素 ≤16,000,000。JDK ImageIO 无 WebP 解码能力且本批不新增依赖，故不支持 WebP/GIF/SVG/BMP 等。
+- **外链隐私**：只接受 `http`/`https` 引用并原样保存；服务端不抓取、不代理、不转存。打开笔记时浏览器直接向第三方请求图片，第三方会看到访问者 IP 等信息；带账号密码的 URL 被拒绝。
+- **导出**：单文件 HTML 导出保留安全外链 `<img>`，但**不内嵌**本站私有图片；导出文件内的说明会提示需登录本站回到私人笔记查看。旧 Markdown 路径仍不显示图片。
+- **备份**：备份仍只包含原有七个模型，不含 `YuejianMedia` 记录与私有图片文件；恢复备份后正文引用仍在，但图片文件不在备份包内。
+- **无删除/GC**：首版不提供图片删除、回收站或孤儿清理；删除笔记或替换正文可能留下孤儿媒体记录/文件。相同内容按 SHA-256 共享同一物理文件。
+- **存储权限**：私有媒体目录位于 `<plugins>/data/plugin-yuejian/media/`，不写入公开附件库；文件权限依赖宿主进程 umask（隔离实例实测文件为 `-rw-------`）。
