@@ -58,7 +58,7 @@
 
 - Halo >= 2.26.1
 - Java 21（构建后端）
-- Node.js >= 22.12 与 pnpm（构建前端）
+- Node.js >= 22.12 与 pnpm 11.21.0（构建前端；`packageManager` 固定版本）
 
 ## 构建与安装
 
@@ -76,7 +76,8 @@ pnpm --dir ui run build:reading    # 公开阅读页资源
 
 ## 文档
 
-入口：[Holo/docs/README.md](Holo/docs/README.md) —— 架构、数据模型、API 契约、运行手册、已知限制与设计决策。
+- 文档总入口：[Holo/docs/README.md](Holo/docs/README.md) —— 架构、数据模型、API 契约、运行手册、已知限制与设计决策。
+- 开发者/AI 接手默认入口：[AGENTS.md](AGENTS.md)；当前状态见 [Holo/docs/project/STATUS.md](Holo/docs/project/STATUS.md)，完整交接见 [PROJECT_HANDOFF.md](Holo/docs/project/handoffs/PROJECT_HANDOFF.md)。详细文档按任务渐进阅读，不必一次全读。
 
 ## 仓库结构
 

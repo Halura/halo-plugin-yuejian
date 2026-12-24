@@ -3,7 +3,7 @@
 本文是 `xyz.tuchuan.yuejian.weread` 包的接口契约与证据说明，也是 T04/T06 消费本层输出时的取值口径来源。
 **每一行都以「资料快照 + 本仓库真实代码/测试」为依据；没有依据的一律标 UNKNOWN，不猜字段、不猜单位。**
 
-- 资料快照：`references/weread/SOURCE.md`（记录时间 2026-11-18，来自官方 weread-skills 1.0.6；上一版为 1.0.5，见 SOURCE.md 的变更要点）
+- 资料快照：官方 weread-skills **1.0.6**（记录时间 2026-11-18；上一版 1.0.5）。原 `references/weread/` 资料包因开源化移出公开仓库，历史副本仅在本机忽略归档 `.local/open-source-archive/references/weread/`（本文件不依赖它运行/测试；后续升级请从官方发布重新获取并更新此处/夹具/测试）。当时快照哈希：
   - `SKILL.md` `fad2f2c836a2823a5b3b3cd1d718d259830d0a5ad358bf52e7dbbe59fd7bbd52`
   - `shelf.md` `5d5658396dae1d36cec8f2509a82582978e9ecfe9cfe87d8d02ebf3a013ec514`
   - `book.md` `5578ef66944f71e654934f534c388f70ac55d0f2b429dd32c1f8415121e12fe6`
@@ -179,7 +179,7 @@ multicast/specialIpv4/uniqueLocalIpv6。实测：用它会**连不上本机假�
 
 | 项 | 状态 | 处理 |
 | --- | --- | --- |
-| 真实账号连通性、鉴权、每个端点的真实回包 | **UNKNOWN（BLOCKED：无 Key）** | 模拟层已覆盖；真实集成列为阻塞 |
+| 真实账号连通性、鉴权、每个端点的真实回包 | **已做历史真机验证，非全量承诺；本轮（2026-12-24）未重跑** | 2026-11-18 Skill 1.0.6 真实同步四组件全 SUCCEEDED；O/search、O/recommendations、O/similar、章节目录真实数据 200；2026-11-19 真实进度回查等见 `DECISIONS.md`/`STATUS.md`。个别边界/长期全部回包形态仍以实际为准，不把一次成功扩大成全量验证 |
 | 真实回包是否恒为「根层平铺」 | UNKNOWN | 本包按快照实现，**只认根层平铺**（不猜 `data` 包裹层）。若实测出现 `data` 包裹，映射读不到字段：`ShelfSnapshot.hasRecognizedStructure()` 返回 false，调用方必须按协议错误处理，不得当成空书架 |
 | `errcode` 的完整取值表与中文含义 | UNKNOWN | 非 0 一律 `UPSTREAM_REJECTED`，保留原始码与清洗后的文本 |
 | 各接口每页数量上限、是否有服务端硬上限 | UNKNOWN | 用资料默认/本仓库固定值；不假设上限 |
@@ -195,15 +195,15 @@ multicast/specialIpv4/uniqueLocalIpv6。实测：用它会**连不上本机假�
 
 | 能力 | 模拟层（假服务器 + 单测） | 真实账号只读 |
 | --- | --- | --- |
-| 请求形状（URL/method/headers/平铺/`api_name`/`skill_version`） | **PASS**（20 用例断言 method/header/body，认证值为固定假串） | NOT_RUN（无 Key） |
-| 11 个端点的参数名与类型 | **PASS**（逐接口断言，含 `bookid` 小写、`/book/similar` 显式 `count`+`maxIdx`） | NOT_RUN |
-| 401/403、429+`Retry-After`、5xx、超时、非 JSON、空体、超大、`errcode≠0` | **PASS** | NOT_RUN |
-| `upgrade_info` 停止后续请求 | **PASS** | NOT_RUN |
-| 单位与口径（progress=1、3600 秒、`newRating` 百分制、`price` 分） | **PASS** | NOT_RUN |
-| `scope=17` 不被丢弃 | **PASS** | NOT_RUN |
-| 重复游标终止 | **PASS** | NOT_RUN |
-| 真实多页响应、真实逗号边界、空记录书籍、已知进度/划线核对（§7.3） | FAIL（无法在模拟层充当证据） | **BLOCKED** |
-| 发布链路 | 不适用（T03 不产出可发布内容） | **BLOCKED（按计划）** |
+| 请求形状（URL/method/headers/平铺/`api_name`/`skill_version`） | **PASS**（20 用例断言 method/header/body，认证值为固定假串） | 真机成功流程已跑（2026-11-18/19）；本轮未重跑；协议细节以官方 1.0.6 为准 |
+| 11 个端点的参数名与类型 | **PASS**（逐接口断言，含 `bookid` 小写、`/book/similar` 显式 `count`+`maxIdx`） | 真机已验证主要查询/同步端点；11 个并非每个都在历史真机单列覆盖，剩余标未逐一核对 |
+| 401/403、429+`Retry-After`、5xx、超时、非 JSON、空体、超大、`errcode≠0` | **PASS**（假服务器/单测） | 真机异常边界未逐一验证/本轮未重跑，不据模拟代替真机 |
+| `upgrade_info` 停止后续请求 | **PASS**（No data/errcode≠0 闩锁；有数据仅告警为 2026-11-19 变更） | 2026-11-18 真实升级 1.0.5→1.0.6 曾触发闩锁并升级；2026-11-19 拍板分级软告警；后续真实回包验证以实际为准 |
+| 单位与口径（progress=1、3600 秒、`newRating` 百分制、`price` 分） | **PASS** | 历史真实回查/页面显示已抽验；本轮未重跑 |
+| `scope=17` 不被丢弃 | **PASS** | 发现流程真机曾返回 200；不把模拟覆盖等同每个字段真机全覆盖 |
+| 重复游标终止 | **PASS** | 本地协议保护；真实翻页边界未全量验证 |
+| 真实多页响应、真实逗号边界、空记录书籍、已知进度/划线核对（§7.3） | 模拟层不能替代真机证据 | **PARTIAL**：历史真实同步/查询/进度回查已跑（2026-11-18/19）；长周期全边界/空记录等未全量核对；本轮未重跑 |
+| 发布链路 | 不适用（T03 不产出可发布内容） | 已由 T07/公开发布功能单独实现并在 2026-11-04 历史真机五态验证；不是 T03 范围；本轮未重跑 |
 
 ## 9. 交给 T04 的契约
 
@@ -232,4 +232,4 @@ multicast/specialIpv4/uniqueLocalIpv6。实测：用它会**连不上本机假�
 | 升级响应停止后续请求 | `WereadGatewayClientTest`（闩锁后第二次调用 0 出站）+ `WereadApiTest` |
 | 假服务器断言 method/header/body（认证用固定假串） | `WereadGatewayClientTest` 20 用例 + `FakeGateway` |
 | 模拟 401/429/500/超时/非 JSON | `WereadGatewayClientTest` |
-| 只读账号核对 | **BLOCKED（无 Key）**，见 §8 |
+| 真实账号核对 | **已做历史真机验证（2026-11-18/19，Skill 1.0.6）；本轮 2026-12-24 未重跑**，见 §7/§8；不把历史结果套用到当前未核验的每个边界 |

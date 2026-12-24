@@ -60,7 +60,7 @@
 > 本节实测对象是**本地预览夹具** `ui/.local/reading-preview/index.html`（DOM 契约与 `templates/yuejian.html` 一致、模拟 Jyf 变量），用于验证插件页面壳与作用域样式本身；站内 Halo + Jyf 实测见 §6.1。
 > 原始数据：`.local/screenshots/measurement-report.json`（位于仓库根 `.local/`，不入库）。
 
-在 127.0.0.1 本地服务与真实 ego-browser 自动化实测下：
+在 127.0.0.1 本地服务与真实 Chromium 浏览器自动化实测下（当时使用本地浏览器工具驱动）：
 1. **375px 手机视口**：`scrollWidth` = 375px，`innerWidth` = 375px，水平溢出 = **false**；
 2. **768px 平板视口**：`scrollWidth` = 768px，`innerWidth` = 768px，水平溢出 = **false**；
 3. **1440px 桌面视口**：`scrollWidth` = 1440px，`innerWidth` = 1440px，水平溢出 = **false**（主区 664px，右栏 320px，总宽 1000px 流体对齐）；

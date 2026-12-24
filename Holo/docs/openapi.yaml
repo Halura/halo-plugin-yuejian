@@ -1,18 +1,18 @@
 openapi: 3.1.0
 info:
-  title: 阅间 插件 API（契约主干 · 7 类 / 37 条真实路由）
+  title: 阅间 插件 API（契约主干 · 37 条真实 API 路由 + 1 页面路由）
   version: 1.0.0-alpha.1
   description: |
-    本文件是阅间插件的**唯一契约主干**，覆盖 7 类端点共 **37 条真实路由**（另含 1 条计划中未实现占位），
-    与 `src/main/java/xyz/tuchuan/yuejian/endpoint/*.java` 的 `endpoint()` 声明一一对应
-    （另有 1 个页面路由 `GET /reading` 渲染 HTML 模板，不带 `/apis/**` 前缀，不进本规范）。
+    本文件是阅间插件的**唯一契约主干**，覆盖 8 个 API 端点类共 **37 条真实 API 路由**（另含 1 条计划中未实现占位），
+    与 `src/main/java/xyz/tuchuan/yuejian/endpoint/*.java` 中 `CustomEndpoint` 的 `endpoint()` 声明一一对应
+    （第 9 个端点类 `ReadingPageEndpoint` 提供页面路由 `GET /reading` 渲染 HTML 模板，不带 `/apis/**` 前缀，不进本规范）。
     本主干已在 B10 阶段由 M2 契约切片（`branch-03.yaml` 6 条路径、`branch-07.yaml` 3 条路径）
     与 B08 凭据管理路由（`credential-secret`）统一合并并完成闭环。
 
-    实现与验收状态分四态记录（四态证据详见 `docs/progress.md` 与各 Branch handoff）：
+    现行实现与验收状态见 `docs/project/STATUS.md`（历史进度台账已归档到本地忽略目录，不再作为公开依据）：
     T02（O/C `session` + C `status`/`settings`，4 条）、T04（同步作业 2 条）、T06（主人查询 10 条）、
-    T05（私人笔记 5 条）、T07（主人发布 5 条 + 公开组 5 条）、T10（控制台备份与状态 3 条）、
-    T16（控制台凭据代建 1 条）均已完成代码落盘与相应分支验证。
+    T05（私人笔记 5 条）+ G-MEDIA（私有图片 2 条）、T07（主人发布 5 条 + 公开组 5 条）、
+    T10（控制台备份与状态 3 条）、T16（控制台凭据代建 1 条）均已完成代码落盘与相应分支验证。
 
     三组前缀（`DEVELOPMENT_PLAN.md` §5.1，常量见 `YuejianConstants.java`）：
 

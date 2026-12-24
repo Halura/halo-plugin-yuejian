@@ -13,7 +13,7 @@
 | 本机运行包 | `.local/halo-2.26.1/downloads/halo-2.26.1.jar` | 本地文件 |
 | 模板引擎 | Thymeleaf 3.1.3 + thymeleaf-spring6 | Halo `HaloTemplateEngine` |
 | Jyf 主题包 | 历史离线核对：`theme-jyf-main.zip`（版本 `2.0.10`，要求 Halo `>=2.22.8`，历史记录 SHA-256 `02f5dc7ad251f81ac360e55b901e30255bb146b69180b12254eff1afbd376038`；本机现已无原始 zip，2026-11-16 由解压目录重打包为 `Holo/.local/evidence/ui-r1/theme-jyf-2.0.10-ui-r1.zip`，见「本地实例实装记录」不可比说明） | 解包核对；`theme.yaml` 版本行 |
-| 浏览器实测环境 | ego-browser（Chromium 内核）驱动真实视口测量与截屏 | `.local/screenshots/measurement-report.json`；2026-11-16 18090 站内实测见 `Holo/.local/evidence/ui-r1/` |
+| 浏览器实测环境 | Chromium 浏览器自动化驱动真实视口测量与截屏（工具无关） | `.local/screenshots/measurement-report.json`；2026-11-16 18090 站内实测见 `Holo/.local/evidence/ui-r1/` |
 | 前端产物（修复后） | `static/reading/yuejian-reading.js` **96.48 kB** / `.css` 7.89 kB | `ui/build/dist-reading/`；本次实测中修复了浏览器加载缺陷（见 §4 末条） |
 
 ## 2. Halo 2.26.1 布局契约核对
@@ -43,7 +43,7 @@
 
 **实测对象与其边界（务必按此理解）**：打开的是**本地预览夹具** `ui/.local/reading-preview/index.html`——它与 `src/main/resources/templates/yuejian.html` 渲染出的 DOM 契约一致（`.yuejian-root` 容器 + `[data-yuejian-root]` 挂载点），并模拟 Jyf 的主题变量与既有页面段落；**它不是在 Halo 实例内、也不是经 `patches/layout.html` 渲染出的 Jyf 页面**。因此本节证据支撑的是「插件页面壳与作用域样式在真实浏览器中不溢出、不外泄、随深浅色切换」，**不**等于「Jyf 主题内渲染已验收」（真实 Halo + Jyf 站内实测见下文「本地实例实装记录（2026-11-16）」）。
 
-测量方式：本地 `python3 -m http.server` 提供夹具，`ego-browser`（Chromium）设置视口后读取 `innerWidth`/`scrollWidth` 与根容器盒模型并截屏；原始数据见 `.local/screenshots/measurement-report.json`。
+测量方式：本地 `python3 -m http.server` 提供夹具，Chromium 浏览器自动化设置视口后读取 `innerWidth`/`scrollWidth` 与根容器盒模型并截屏；原始数据见 `.local/screenshots/measurement-report.json`。
 
 | 视口 | innerWidth | 文档 scrollWidth | 横向溢出 | `.yuejian-root` 盒模型 | 布局特征 | 截屏 |
 | --- | --- | --- | --- | --- | --- | --- |

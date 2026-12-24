@@ -1,252 +1,153 @@
-# 阅间 数据模型（T02 已实现）
+# 数据模型与持久化 — 阅间（Yuejian）
 
-本文件记录 **已经落盘并通过单元测试与隔离实例真实验收** 的数据模型，对应
-`DEVELOPMENT_PLAN.md` §4。凡是 T02 未实现或未验证的部分，都在文末「未实现 / 待验证」里显式列出，
-不写成已完成。
+> 最后核实：2026-12-24，代码基线 `79ae16e`。本文描述**当前实际代码**中的模型/字段与配置/备份语义；历史说明见 `project/archive/data-model_legacy_2026-12-20.md`。字段源码在 `src/main/java/xyz/tuchuan/yuejian/model/`；读写路径在各 `repository/*Repository.java` 与业务服务。
 
-工程根：`Holo/`（插件工程本体）。模型源码：`src/main/java/xyz/tuchuan/yuejian/model/`。
+## 1. 持久化总览
 
-## 1. 命名、ID 与 revision 规则
+- **8 个 Halo 自定义模型（CR）**，group/version `yuejian.tuchuan.xyz/v1alpha1`。由 `YuejianConstants.API_GROUP`/`API_VERSION` 定义。
+- 运行时由 `YuejianPlugin.start()` → `ModelSchemes.registerAll()` 经 Halo `SchemeManager` 注册；`stop()` 注销。**注销不等于删除数据**。
+- 原始 group 的 CRUD 不向 `anonymous`/`authenticated` 授权（`extensions/role-templates.yaml` 没有指向它的规则）；正常业务读写经插件 O/C 端点与仓库服务。
+- **不引入外部数据库**（DEC-006）；本地隔离实例用 H2 文件库，生产由 Halo 自身数据存储承载。索引只建在查询用到的字段（`ModelSchemes`）。
 
-| 规则 | 实现 | 说明 |
-| --- | --- | --- |
-| group / version | `yuejian.tuchuan.xyz` / `v1alpha1` | 由 `YuejianConstants.API_GROUP`、`API_VERSION` 定义 |
-| 条目 ID | `e-` + sha256(`sourceType + ":" + sourceId`) 的 **完整 64 位小写十六进制** | `StableIds.entryId`，总长 66 |
-| 微信读书书架条目 | `sourceType=WEREAD`、`sourceId=collection`（`StableIds.MP_COLLECTION_SOURCE_ID`） | 书架整体作为一个条目 |
-| 划线/想法 ID | `a-` + sha256(`sourceKind + ":" + entryId + ":" + sourceId`) | `StableIds.annotationId`，`sourceKind ∈ {HIGHLIGHT, THOUGHT}` |
-| 阅读统计 ID | `s-` + sha256(`periodKey`) | `StableIds.statsId`；`overall` 模式固定 `periodKey=overall-current` |
-| 发布记录 ID | `p-` + sha256(`kind + ":" + sourceRef`) | `StableIds.publicationId` |
-| 私人笔记 name | 直接等于所属条目的 `entryId`（一条目最多一条笔记） | `YuejianPrivateNote`，见 §3.3 |
-| 单例 | `YuejianState` 固定 `metadata.name=main` | `YuejianConstants.STATE_NAME` |
-| revision 字符串 | `metadata.version`（Long）转十进制字符串，`null` 视为 `"0"` | `Revisions.of`；DTO 一律用字符串，避免 JS 精度问题 |
+| 模型 | kind / plural | 索引（`ModelSchemes`） | 主要职责 |
+|---|---|---|---|
+| 条目 | `YuejianEntry` / `yuejianentries` | `spec.sourceType`、`inShelf?`、`readingState?`、`readUpdatedAt?`、`titleNormalized?` | 书目/专辑档案、进度、隐私三字段、计数、缓存快照 |
+| 私人笔记 | `YuejianPrivateNote` / `yuejianprivatenotes` | `ownerUsername`、`updatedAt?` | 每书一条私人笔记（HTML 唯一真身） |
+| 私有媒体 | `YuejianMedia` / `yuejianmedias` | `spec.entryId` | 笔记内图片元数据（实际文件在私有目录） |
+| 划线/想法 | `YuejianAnnotation` / `yuejianannotations` | `entryId`、`sourceKind`、`createdAt?` | 微信读书划线/想法本地缓存 |
+| 阅读统计 | `YuejianReadingStats` / `yuejianreadingstats` | `mode`、`periodKey` | 周/月/年/累计周期统计 |
+| 发布记录 | `YuejianPublication` / `yuejianpublications` | `kind`、`status`、`entryId?`、`publishedAt?` | 公开副本、白名单快照、发布状态 |
+| 同步记录 | `YuejianSyncRun` / `yuejiansyncruns` | `startedAt?`、`state` | 同步作业/组件结果/错误消息 |
+| 插件状态 | `YuejianState` / `yuejianstates` | 无（单例） | schema/迁移/网关/绑定/最近完整书架结果 |
 
-`StableIds.isValidName` 与 `Validations.requireName` 使用 Halo 的 name 规则
-`[a-z0-9]([-a-z0-9]*[a-z0-9])?` 且长度 ≤ 253；66 字符的 ID 满足该规则（**已在隔离实例真实创建并重启后读取**）。
+`?` 表示 nullable 索引（`ModelSchemes` 中显式 `.nullable(true)`）。除了 State 单例 `main`，`metadata.name` 是稳定业务 ID（见 §2）。`metadata.version` 是 Halo 乐观锁 revision；备份不导出它。
 
-## 2. 八个模型总览
+## 2. ID、名称与 revision 规则
 
-| 模型 | kind | plural | 索引（`ModelSchemes` 注册） |
-| --- | --- | --- | --- |
-| 条目 | `YuejianEntry` | `yuejianentries` | `spec.sourceType`、`spec.inShelf`(nullable)、`spec.readingState`(nullable)、`spec.readUpdatedAt`(nullable)、`spec.titleNormalized`(nullable) |
-| 私人笔记 | `YuejianPrivateNote` | `yuejianprivatenotes` | `spec.ownerUsername`、`spec.updatedAt`(nullable) |
-| 划线/想法 | `YuejianAnnotation` | `yuejianannotations` | `spec.entryId`、`spec.sourceKind`、`spec.createdAt`(nullable) |
-| 阅读统计 | `YuejianReadingStats` | `yuejianreadingstats` | `spec.mode`、`spec.periodKey` |
-| 发布记录 | `YuejianPublication` | `yuejianpublications` | `spec.kind`、`spec.status`、`spec.entryId`(nullable)、`spec.publishedAt`(nullable) |
-| 同步记录 | `YuejianSyncRun` | `yuejiansyncruns` | `spec.startedAt`(nullable)、`spec.state` |
-| 插件状态 | `YuejianState` | `yuejianstates` | 无（单例，不做查询） |
-| 私有媒体 | `YuejianMedia` | `yuejianmedias` | `spec.entryId` |
+| 对象 | 规则（`support/StableIds`、`YuejianConstants`） |
+|---|---|
+| 条目 `YuejianEntry` | `e-` + sha256(`sourceType + ":" + sourceId`) 的 64 位小写 hex，总长 66；书架集合条目约定 `sourceType=WEREAD`、`sourceId=collection`（常量 `MP_COLLECTION_SOURCE_ID`）；书籍为 `sourceType=BOOK` |
+| 划线/想法 `YuejianAnnotation` | `a-` + sha256(`sourceKind + ":" + entryId + ":" + sourceId`)，`sourceKind ∈ {HIGHLIGHT, THOUGHT}` |
+| 阅读统计 `YuejianReadingStats` | `s-` + sha256(`periodKey`)；overall 模式固定 `periodKey=overall-current` |
+| 发布 `YuejianPublication` | `p-` + sha256(`kind + ":" + sourceRef`)，`kind ∈ {BOOK, ANNOTATION, STATS}` |
+| 私人笔记 `YuejianPrivateNote` | `metadata.name = entryId`，一条目最多一条 |
+| 私有媒体 `YuejianMedia` | `metadata.name = med_<32 位小写 hex>`（随机 16 字节，`PrivateMediaService.newMediaId`） |
+| 唯一状态 `YuejianState` | 固定 `metadata.name = main` |
+| revision | `metadata.version`（Long）→ 十进制字符串（`Revisions.of`，null 视为 `"0"`）；DTO/`If-Match`/`expectedRevision` 一律字符串；不要用 JS number 直接处理 |
 
-索引只建在参与查询的字段上；`nullable(true)` 用于允许缺省的可选字段（Halo 索引默认要求非空）。
+`StableIds.isValidName` 与 `Validations.requireName` 使用 Halo 名称规则；66 字符/带下划线媒体名均已在隔离实例 Halo 2.26.1 验证创建/读取（媒体名实测通过）。**变更 ID 算法或名称规则会导致重复/断链，属破坏性变更，必须先有迁移与回滚方案。**
 
-Scheme 的注册/注销由插件生命周期负责：`YuejianPlugin.start()` 调
-`ModelSchemes.registerAll()`，`stop()` 调 `ModelSchemes.unregisterAll()`。
-**注销不等于删除数据**，重启后既有记录仍可读（隔离实例实测：重启后 `YuejianState` 版本不变、
-条目与同步记录仍可读）。
+## 3. 各模型字段与语义
 
-## 3. 各模型字段
+字段与 Halo spec JSON 一一对应（Java 手写 getter/setter，无 Lombok）。此处列业务语义与关键限制；每个字段的类型/必填细节以 Java 模型 + `openapi.yaml` 为准。
 
-字段名与 Halo 里的 JSON 字段一一对应（模型类手写 getter/setter，未使用 Lombok）。
+### 3.1 `YuejianEntry`
 
-### 3.1 `YuejianEntry`（条目）
+- 标识/基本信息：`sourceType`、`sourceId`、`title`（≤512 字符）、`author`（≤512）、`coverUrl`、`category`、`publisher`、`isbn`、`intro`（≤32 KiB UTF-8）、`rating`（0—100，可空）、`titleNormalized`。
+- 状态/进度：`inShelf`、`sourceSecret`、`privacyCheckedAt`（三隐私字段）、`readingState ∈ FINISHED/READING/NOT_STARTED/UNKNOWN`、`progressPercent`（可空或 0—100）、`readUpdatedAt`、`finishTime`、`sourceFinishFlag`。
+- 统计/同步：`highlightCount`、`thoughtCount`、`bookmarkCount`（均可空）、`fetchedAt`、`lastSeenRun`。
+- **隐私三字段唯一写入口**：只有完整书架同步的 `EntryRepository.upsertFromShelfSync` / `mergeFromShelfSync` 可写；非书架 `mergeFromSource` 遇到这三个字段整单 `VALIDATION_FAILED`（DEC-010）。其它更新按字段白名单合并，不能用 null 覆盖已有隐私值。
+- 书架同步可将移出书目标 `inShelf=false`，不删除关联笔记/缓存；`titleNormalized` 用于标题搜索。
+- `readingState` 由 `sync/ReadingState` 决定（读完/进度、已开始、未开始、未知）；`fetchedAt` 由真实抓取组件更新，用于 `ProgressRefreshService` 的 24 小时新鲜度判断。
 
-`sourceType`、`sourceId`、`title`(≤512)、`author`(≤512)、`coverUrl`、`category`、
-`inShelf`(Boolean)、`sourceSecret`(Boolean)、`privacyCheckedAt`(Instant)、`readUpdatedAt`(Instant)、
-`progressPercent`(Integer，`null` 或 0..100)、`readingState`、`finishTime`(Instant)、
-`sourceFinishFlag`(Boolean)、`intro`(≤32 KiB UTF-8)、`publisher`、`isbn`、`rating`(Integer, 0..100)、
-`highlightCount`、`thoughtCount`、`bookmarkCount`(均 nullable)、`fetchedAt`(Instant)、
-`lastSeenRun`、`titleNormalized`。
+### 3.2 `YuejianAnnotation`
 
-- `readingState` 取值（计划 §3.10 优先级）：`FINISHED` / `READING` / `NOT_STARTED` / `UNKNOWN`。
-  T02 只落字段，**判定逻辑在 T03 接入上游数据后实现**。
-- **字段写入职责**：只有「完整书架同步」可以更新 `inShelf` / `sourceSecret` / `privacyCheckedAt`；
-  `book/info` 与「发现」流程只写自己拿到的字段，禁止用 `null` 覆盖已有隐私字段
-  （`FieldMerge.mergeNonNull` + 字段白名单，仓库层按字段合并，不整份盲写）。
-- 源移除只改成员状态（`inShelf=false`），不删除笔记关联。
+- `entryId`、`sourceKind`（HIGHLIGHT/THOUGHT）、`sourceId`、`text`（≤64 KiB UTF-8）、`abstractText`（上游 `abstract`；Java 关键字改名，JSON 也是 `abstractText`）、`chapterUid`、`chapterTitle`、`range`、`createdAt`、`sourceHash`、`lastSeenRun`、`sourcePresent`。
+- **同步只 upsert，不推断删除**（DEC-009）。上游未证明列表是完整快照，缺页/合并失败不能把旧记录标删除/清掉。`sourcePresent`/`lastSeenRun`/`sourceHash` 保留的历史用途不等于已启用删除检测；当前生产调用点不推断删除。
 
-### 3.2 `YuejianAnnotation`（划线 / 想法）
+### 3.3 `YuejianPrivateNote`（始终私密）
 
-`entryId`、`sourceKind`(`HIGHLIGHT`|`THOUGHT`)、`sourceId`、`text`(≤64 KiB)、
-**`abstractText`**、`chapterUid`、`chapterTitle`、`range`、`createdAt`(Instant)、`sourceHash`、
-`lastSeenRun`、`sourcePresent`(Boolean)。
+- `entryId`、`ownerUsername`、`title`（≤120 字符）、`bodyHtml`（≤512 KiB UTF-8，`NOTE_HTML_MAX_BYTES` = 4 × 128 KiB）、`bodyFormat`（恒为 `HTML`）、`legacyMarkdown`（迁移冻结，**只用于回滚/备份**，读取/导出接口不返回）、`legacyMarkdownMigratedAt`、`updatedAt`。
+- 旧 `markdown` 字段已从 Java 模型删除；旧 HTTP 客户端提交 `markdown` 会 400；旧记录/旧备份/迁移由原始 JSON 兼容路径读取 `markdown`，转 `bodyHtml` 并保留 `legacyMarkdown`。读取/导出永远不会把 `legacyMarkdown` 当当前正文返回。
+- 始终私密：不进入任何公开 DTO，不变成 Halo 公开 Post。草稿不写 localStorage/sessionStorage/IndexedDB（用户红线）。
+- **写入语义**：`expectedRevision` 为空 = 要求创建（已存在 409）；不存在却带 revision 409；版本不符 409；删除也走版本检查。冲突交用户，不自动重试覆盖（DEC-012）。
+- **安全**：`bodyHtml` 保存前必须过 `HtmlSafety.sanitize`；导出只输出分隔的 HTML（`text/html;charset=utf-8`，`nosniff`，文件名安全化）；旧 Markdown 迁移/预览共用成熟 commonmark + 白名单，迁移时 `<img>` 移除；新的 HTML 图片仅允许安全外链或本站私有媒体精确 URL。
+- **墓碑**：删除中的笔记读不到；写路径遇墓碑等待/409 文案由 `support/NoteMessages` 统一；不要绕过写保护。
 
-- **映射说明**：上游字段名是 `abstract`，而 `abstract` 是 Java 关键字，无法作为字段名，
-  故模型字段为 `abstractText`。JSON 里同样使用 `abstractText`，**不是** `abstract`；
-  T03 接上游时需要显式做一次改名映射，写进转换层的测试。
-- `sourceHash` + `lastSeenRun` + `sourcePresent` 用于增量同步与「上游已删除」判定。
+### 3.4 `YuejianMedia`（G-MEDIA，2026-12-20）
 
-### 3.3 `YuejianPrivateNote`（私人笔记）
+- 字段：`mediaId`、`entryId`、`ownerUsername`、`mimeType`（`image/png` | `image/jpeg`）、`byteSize`、`width`、`height`、`contentHash`（SHA-256）、`storageKey`、`createdAt`、`updatedAt`。
+- 名称 `med_<32 hex>`；仅索引 `spec.entryId`。Halo 2.26.1 实测可创建/读取下划线名称。
+- **文件存储**：`<pluginsRoot>/data/plugin-yuejian/media/<contentHash 前2位>/<contentHash>.bin`，按内容 SHA-256 去重；与公开附件库完全分开。文件权限随宿主 umask（隔离实例实测 `-rw-------`）。
+- **上传**：multipart 仅单个 `file` 字段；按文件头 + ImageIO 完整解码确认 PNG/JPEG（不信文件名/MIME）；≤5 MiB、每边 ≤4096、总像素 ≤16M；超限 413，格式/损坏/尺寸非法 400。上传/读路由 `POST/GET O/private-notes/{entryId}/images[/{mediaId}]`，仅主人。
+- **读取**：校验 `entryId` 归属、owner、记录完整性、文件大小和 SHA-256；不存在/跨条目/缺失统一 404；成功响应带 `Cache-Control: private, no-store`、`nosniff`、`Content-Security-Policy: default-src 'none'; sandbox`、`X-Frame-Options: DENY`。
+- **边界**：不进入备份；HTML 导出不内嵌私有图（保留外链）；首版无删除/GC/预览/压缩/转换，可能留孤儿媒体（DEC-032、KL-004）。外链只保存 http/https，不抓取/代理；页面展示时浏览器直连第三方。
 
-`metadata.name = entryId`；字段：`entryId`、`ownerUsername`、`title`(≤120 字符)、
-`markdown`(≤128 KiB UTF-8)、`updatedAt`(Instant)。
+### 3.5 `YuejianReadingStats`
 
-- 一条目最多一条笔记（name 即 entryId，天然唯一）。
-- **始终私密**：`ownerUsername` 与 `markdown` 不进入任何公开 DTO；T02 不含公开端点，
-  但模型层已不提供任何把它们映射到公开视图的工具方法。
-- 写入语义（`NoteRepository`）：`expectedRevision` 为空表示「要求创建」，对象已存在时返回 409；
-  对象不存在却带了 revision 也返回 409；版本不符返回 409；
-  **冲突一律交用户处理，禁止自动重试覆盖**（`Retries` 明确排除笔记与发布正文）。
+- `mode`（weekly/monthly/annually/overall）、`requestBaseTime`（上游请求基准，可空）、`periodKey`、`periodStart`、`periodEnd`、`totalReadSeconds`、`readDays`、`dayAverageReadSeconds`、`buckets`、`readSummary`、`categories`、`fetchedAt`。
+- 嵌套：`StatBucket{key, readSeconds, readCount}`、`ReadSummary{entryId, title, author, coverUrl, readSeconds, progressPercent}`、`CategoryShare{category, readSeconds, readCount}`。
+- 周期键：weekly `%d-W%02d`、monthly `%04d-%02d`、annually `%04d`、overall `overall-current`（`StatsPeriod`）；按插件 `timeZone` 切分（读写同源）。每种模式保留最近 **24** 份（`READING_STATS_KEEP_PER_MODE`）。
+- 可空字段（如 `readCount`、部分 `progressPercent`、`buckets`/`readSummary`）不可虚构 0/默认值；`GET O/stats` 返回平铺 `StatsView`（不是 `metadata/spec` 嵌套）；`from/to` 不论空/重复一律 400（CCP-BL07-01）。
 
-### 3.4 `YuejianReadingStats`（阅读统计）
+### 3.6 `YuejianPublication`
 
-`mode`(`weekly`|`monthly`|`annually`|`overall`)、`periodKey`、`periodStart`(Instant)、
-`periodEnd`(Instant)、`totalReadSeconds`(Long)、`readDays`(Integer)、
-`dayAverageReadSeconds`(Long)、`buckets`(List<`StatBucket`>)、`readSummary`(List<`ReadSummary`>)、
-`categories`(List<`CategoryShare`>)、`fetchedAt`(Instant)。
+- `kind ∈ BOOK/ANNOTATION/STATS`、`sourceRef`、`entryId`（书/摘录关联，可空）、`parentBookPublicationId`（摘录父发布）、`status ∈ PUBLISHED/WITHDRAWN/SUSPENDED`、`snapshot`（白名单快照）、`sourceHash`、`publishedAt`、`updatedAt`、`suspendReason`。
+- **无 `WAIT_*` 状态**（DEC-019 已落地为 T07 状态机）。撤回改为 `WITHDRAWN`，不是删除记录；`SUSPENDED` 是源私密/移出/父项不可见等暂停，不可自动因陈旧新鲜度而永久暂停（陈旧是临时隐藏，见 `PublicationService.bookVisible`）。
+- `PublicationSnapshot` 仅存白名单字段：书（`entryId/title/author/coverUrl/category/progressPercent/readingState/readUpdatedAt/intro/publisher/isbn/rating/sourceFetchedAt`）、划线/想法（`sourceKind/text/abstractText/chapterTitle/sourceCreatedAt/highlightCount/thoughtCount`）、统计（`mode/periodKey/periodStart/periodEnd/totalReadSeconds/readDays/dayAverageReadSeconds/sourceFetchedAt`）。公开输出再由 `PublicProjection` 逐字段构造，不直接序列化 snapshot 全量。
+- 书籍 `includeProgress=true` 才带 `readingState/progressPercent` 进入快照/公开输出；默认关。发布/更新需带 `expectedSourceHash`，首次创建 `expectedRevision=null`；预览→确认由 UI 两步完成；撤回用 `If-Match`；访客只读。
+- 发布阻断（409 `PUBLICATION_BLOCKED`）：完整书架同步/门禁不新鲜、来源私密/移出/隐私核查过期或未来、摘录非完整/父书未发布或不可见、统计字段不完整、来源不存在（404 等由服务按契约）等。父书公开依赖父发布状态、当前 publicEnabled 和 24h 新鲜度；撤回立即不可见。
 
-嵌套值对象（静态嵌套类，可序列化）：
-- `StatBucket{key, readSeconds, readCount}`
-- `ReadSummary{entryId, title, author, coverUrl, readSeconds, progressPercent}`
-- `CategoryShare{category, readSeconds, readCount}`
+### 3.7 `YuejianSyncRun`
 
-- 唯一性：同一 `mode` + `periodKey` 只保留最新一份，每个模式保留最近 **24** 份
-  （`YuejianConstants.READING_STATS_KEEP_PER_MODE`）；`overall` 固定 `periodKey=overall-current`。
-- 周/月/年的 `periodKey` 由 `mode + periodStart` 组成（T03 落具体格式）。
+- `kind ∈ LIBRARY/BOOK`、`entryId`（BOOK）、`state ∈ QUEUED/RUNNING/SUCCEEDED/PARTIAL/FAILED/INTERRUPTED`、`trigger ∈ MANUAL/SCHEDULED/SYSTEM`、`startedAt`、`finishedAt`、`components`（`Component{name, state, itemCount, message}`）、`message`。
+- 保留最近 **30** 次（`SYNC_RUN_KEEP`）；插件启动时把仍是 QUEUED/RUNNING 的记录标 `INTERRUPTED`（消息「插件重启，本次同步被中断」）。
+- `POST O/sync-runs`：`kind=LIBRARY` 忽略 `entryId/components` 并发 WARN；`kind=BOOK` 必须有 `entryId` 与非空 `components` 子集 `{DETAIL, PROGRESS, ANNOTATIONS}`；同请求复用运行中 runId，不同请求 409 `SYNC_BUSY`；安全模式直接 503 不建记录。
+- 组件名：`SHELF/PROGRESS/NOTEBOOKS/STATS`（LIBRARY）、`DETAIL/PROGRESS/ANNOTATIONS`（BOOK）；致命失败后续组件 `SKIPPED`，不伪装成功。
 
-### 3.5 `YuejianPublication`（发布记录）
+### 3.8 `YuejianState`（单例 `main`）
 
-`kind`(`BOOK`|`ANNOTATION`|`STATS`)、`sourceRef`、`entryId`、`parentBookPublicationId`、
-`status`(`PUBLISHED`|`WITHDRAWN`|`SUSPENDED`)、`snapshot`(`PublicationSnapshot`)、
-`sourceHash`、`publishedAt`(Instant)、`updatedAt`(Instant)、`suspendReason`。
+- `schemaVersion`（当前目标 **2**，`YuejianConstants.SCHEMA_VERSION`）、`migrationState ∈ NONE/REQUIRED/COMPLETED/FAILED`、`gatewayState ∈ UNCONFIGURED/READY/AUTH_REQUIRED/UPGRADE_REQUIRED`、`boundOwnerUsername`、`accountLabel`、`boundAt`、`lastSuccessfulShelfAt`、`lastCompleteShelfCounts{total,inShelf,secret,unknownPrivacy}`（嵌套还含 `book/album/mp` 计数字段）、`sourceVisibilityReady`。
+- 绑定：`boundOwnerUsername` 首次写入后不可换；已绑定时再 bind 403；不存 Key，凭据只在 Secret（DEC-011）。
+- 初始化/迁移：`ensureExists` 只补不存在；`YuejianMigrator` 幂等（已达版本且 COMPLETED → 零写入），逐版本提交；数据迁移 `NoteHtmlMigration` 不干净不推 v2；检测降级（库中版本 > 当前支持）标 FAILED 阻塞；失败不推进版本/不改业务数据。
+- 只有完整书架同步成功才写 `lastSuccessfulShelfAt`/计数/`sourceVisibilityReady=true`/`gatewayState=READY`；Public 投影与发布要求门禁 + 最近成功书架时间 24 小时内且不晚于当前（KL-003）。
 
-`PublicationSnapshot` 是**白名单快照**（仅这些字段会被写进公开内容）：
+## 4. 配置（ConfigMap）与 Secret
 
-- 书籍：`entryId`、`title`、`author`、`coverUrl`、`category`、`progressPercent`、`readingState`、
-  `readUpdatedAt`、`intro`、`publisher`、`isbn`、`rating`
-- 划线/想法：`sourceKind`、`text`、`abstractText`、`chapterTitle`、`sourceCreatedAt`、
-  `highlightCount`、`thoughtCount`
-- 统计：`mode`、`periodKey`、`periodStart`、`periodEnd`、`totalReadSeconds`、`readDays`、
-  `dayAverageReadSeconds`
+ConfigMap 名 `plugin-yuejian-config`（`plugin.yaml#spec.configMapName`），配置放 `basic` 键的 JSON 字符串，只允许六键：
 
-- 公开字段白名单（计划 §3.19）：`publicationId, sourceType, title, author, coverUrl, category,
-  intro, publisher, publishedAt, sourceFetchedAt`；主人勾选后才增加 `readingState, progressPercent`。
-  **不返回** `sourceSecret`、私人笔记数量、最后阅读时间、`sourceRef`、内部作业状态或未发布总量。
-- 发布状态机（`PUBLISHED`/`SUSPENDED`/`WITHDRAWN` 与 `PUBLICATION_BLOCKED`）已在 T07（Branch B03）完整实现并验收（DEC-019 明确无 `WAIT_*` 状态）。
+| 键 | 默认 | 校验/语义 |
+|---|---|---|
+| `publicOrigin` | 空 | 合法 http/https Origin（`OriginPolicy.normalize`）；写操作 Origin 基准；空则回退 Halo external-url，两者都无则安全模式拒绝写 |
+| `timeZone` | `Asia/Shanghai` | `ZoneId.of` 可解析；统计切分/笔记导出时间展示用；数据以 UTC 存 |
+| `secretName` | 空 | 必须以 `yuejian-` 开头且合法 Halo name；只存 Secret 名，不存 Key |
+| `syncEnabled` | `false` | 自动同步开关；还需手动完整成功过一次才会定时运行 |
+| `syncIntervalHours` | `6` | 1—168 小时整数 |
+| `publicEnabled` | `false` | 公开门户总开关；关闭时公开 API 返回空/404（按接口） |
 
-### 3.6 `YuejianSyncRun`（同步记录）
+- 写校验严格（非法 400）；读路径容错（坏值忽略/默认 + WARN），防单个坏配置把状态接口打 500。
+- 未提交的键保留旧值，显式传 `null` 清空该键；写 `PUT C/settings` 要 `expectedRevision`（即 `settingsRevision` = ConfigMap metadata.version），空配置允许 `null` 初始化一次，之后再传 `null` 409；ConfigMap 写入通常一次进 2 个版本，测试/脚本应轮询重取而非假定 +1。
+- **Secret/凭据**：Key 仅存在 Halo Secret 的 `apiKey` 字段，插件代建/轮换固定 `yuejian-weread`（`POST C/credential-secret`）；响应/状态/日志只回布尔或 Secret 名；备份包完全不读 Secret（仅含 `secretName` 引用）。
 
-`kind`(`LIBRARY`|`BOOK`)、`entryId`、`state`、`trigger`(`MANUAL`|`SCHEDULED`|`SYSTEM`)、
-`startedAt`(Instant)、`finishedAt`(Instant)、`components`(List<`Component`>)、`message`。
-`Component{name, state, itemCount, message}`。
+## 5. 备份包格式（实际代码）
 
-- `state ∈ {QUEUED, RUNNING, SUCCEEDED, PARTIAL, FAILED, INTERRUPTED}`。
-- 只保留最近 **30** 次（`YuejianConstants.SYNC_RUN_KEEP`）。
-- **重启语义**：插件启动时把仍然是 `QUEUED`/`RUNNING` 的记录标为 `INTERRUPTED`
-  （`SyncRunRepository.markUnfinishedInterrupted`，消息「插件重启，本次同步被中断」）。
-  隔离实例实测：重启前把记录置为 `RUNNING`，停用再启用后读到 `INTERRUPTED`。
+> **重要冲突记录**：`DEC-030 Q8` 历史记录写「`BackupPackage.SCHEMA_VERSION` 1→2」，但 2026-12-24 实测代码 `Holo/src/main/java/xyz/tuchuan/yuejian/backup/BackupPackage.java` 为 **`SCHEMA_VERSION = 1`**，`BackupServiceTest` 也以 `BackupPackage.SCHEMA_VERSION` 断言通过，并专门覆盖「旧 v1 包（只有 markdown）导入」。库结构版本 `YuejianConstants.SCHEMA_VERSION=2` 是另一字段（备份中的 `dataSchemaVersion`）。详见 `project/KNOWN_ISSUES.md`；在决定升级前不要擅自改。
 
-### 3.7 `YuejianState`（插件状态，单例 `main`）
+```json
+{
+  "format": "yuejian-backup",
+  "schemaVersion": 1,
+  "exportedAt": "2026-...Z",
+  "pluginVersion": "1.0.0-alpha.1",
+  "dataSchemaVersion": 2,
+  "counts": { "entry": 0, "privateNote": 0, "...": 0 },
+  "checksum": "<sha256(data)>",
+  "data": {
+    "config": { "publicOrigin": "...", "timeZone": "...", "secretName": "...",
+                "syncEnabled": false, "syncIntervalHours": 6, "publicEnabled": false },
+    "entry": [], "privateNote": [], "annotation": [], "readingStats": [],
+    "publication": [], "syncRun": [], "state": []
+  }
+}
+```
 
-`schemaVersion`(Integer)、`boundOwnerUsername`、`accountLabel`、`boundAt`(Instant)、
-`lastSuccessfulShelfAt`(Instant)、`lastCompleteShelfCounts`(`ShelfCounts`)、
-`sourceVisibilityReady`(Boolean)、`gatewayState`、`migrationState`。
-`ShelfCounts{total, inShelf, secret, unknownPrivacy}`。
+- 导出模型：Entry、PrivateNote、Annotation、ReadingStats、Publication、SyncRun、State **共 7 个模型（6 类业务数据 + State 单例）** + config；**不含** YuejianMedia、Secret/Key/Cookie/授权头、`metadata.version` 等实例本地字段、墓碑对象。按 name 排序，记录只存 `name`+`spec`。
+- 校验和：对 `data` 由同一映射器重算（不依赖 JSON 键序）；`parse` 先做 format/schemaVersion/data/checksum/逐条结构，全部通过才写库（不做半套写）。
+- 恢复：**只补缺，不覆盖**已有记录；私人笔记另报 `KEEP_LOCAL` 与 `LOCAL_NEWER_OR_SAME`/`BACKUP_NEWER` 原因，但动作恒保留本地；`state` 强制覆盖/初始化并重置私密姿态（`migrationState=NONE`、`gatewayState=UNCONFIGURED`、`syncEnabled=false`、`publicEnabled=false`、门禁关闭），然后交给迁移器（丢弃包内 schemaVersion 并重新盖章）。导入的 HTML/旧 Markdown 同样走 `HtmlSafety`。
+- 与 Halo 内置备份关系：本包是可移植的阅间记录导出，不是整站快照/数据库备份；完整灾备需 Halo 自身备份，G-MEDIA 还需另行备份 `plugins/data/plugin-yuejian/media/` 与数据库（因为当前包不含媒体）。
 
-- `gatewayState ∈ {UNCONFIGURED, READY, AUTH_REQUIRED, UPGRADE_REQUIRED}`（初值 `UNCONFIGURED`）。
-- `migrationState ∈ {NONE, REQUIRED, COMPLETED, FAILED}`（初值 `NONE`）。
-- `schemaVersion` 当前为 `1`（`YuejianConstants.SCHEMA_VERSION`）。
-- **单账号单主人**：`boundOwnerUsername` 首次写入后不允许更换；已绑定时再调用 bind 会被拒绝
-  （`StateRepository.bindOwner`，返回 403 `OWNER_REQUIRED`）。
-- 该对象**绝不允许存 Key**：凭据只放 Halo `Secret`（T04）。
-- 幂等初始化与迁移（`YuejianInitializer` / `YuejianMigrator`）：不存在才创建、未完成才标记、`schemaVersion` 已是当前值时不写库。
-  隔离实例实测：首次安装经 `REQUIRED → COMPLETED` 迁移后稳态 `metadata.version` 为 4，重启后保持不变（4），主人绑定与条目数据保持。
+## 6. 验证状态（不要把历史当本次）
 
-### 3.8 `YuejianMedia`（私人笔记私有图片，G-MEDIA）
-
-`metadata.name = med_<32位小写十六进制>`（`PrivateMediaService.newMediaId()`，随机 16 字节）。
-字段：`entryId`、`ownerUsername`、`storageKey`、`contentHash`、`byteSize`(Long)、`width`(Integer)、
-`height`(Integer)、`mimeType`(`image/png`|`image/jpeg`)、`relativeUrl`、`createdAt`(Instant)、`updatedAt`(Instant)。
-
-- **只建 `spec.entryId` 索引**；读取时按 `mediaId` 取记录，再校验 `entryId`、`ownerUsername` 与记录完整性。
-- **私有二进制存储**：`<pluginsRoot>/data/plugin-yuejian/media/<contentHash 前2位>/<contentHash>.bin`，
-  按内容 SHA-256 去重（相同内容共享同一物理文件）；不写入 Halo 公开附件库，也不出现在 `/upload/**`。
-  文件权限由宿主进程 umask 决定（隔离实例实测为 `-rw-------`）。
-- **服务端校验**：仅接受有效 PNG/JPEG（按文件内容识别，不信任文件名/客户端 MIME）；单张 ≤5 MiB、
-  每边 ≤4096 像素、总像素 ≤16,000,000；完整解码拒绝截断/损坏；读取时校验文件长度与 SHA-256。
-- **不进入备份**：`BackupService` 仍只导出/恢复原有七个模型，不包含 `YuejianMedia` 记录与私有图片文件；
-  备份恢复后正文里的私有图片引用会保留，但对应图片文件不在备份包内。`SCHEMA_VERSION` 保持 `2` 不变。
-- **首版无删除/GC**：删除笔记或替换正文不会清理已上传图片，可能留下孤儿媒体记录/文件。
-- **导出**：单文件 HTML 导出保留安全外链 `<img>`，但不内嵌私有图片（文件内说明会提示需登录本站查看）。
-
-## 4. 配置与凭据（`ConfigMap` 白名单）
-
-配置存在 Halo `ConfigMap`（`metadata.name = plugin-yuejian-config`，由 `plugin.yaml#spec.configMapName` 声明）
-的 `basic` 键下（JSON 字符串），**只允许六个键**：
-
-`publicOrigin`、`timeZone`、`secretName`、`syncEnabled`、`syncIntervalHours`、`publicEnabled`。
-
-- 默认值：`timeZone=Asia/Shanghai`、`syncEnabled=false`、`syncIntervalHours=6`、`publicEnabled=false`；
-  `publicOrigin`/`secretName` 为空。
-- 校验：`publicOrigin` 必须是合法 http/https Origin（`OriginPolicy.normalize`）；
-  `timeZone` 必须能被 `ZoneId.of` 解析；`secretName` 必须以 `yuejian-` 开头且合法；
-  `syncIntervalHours ∈ [1, 168]`。
-- **未提交的键**与**显式提交 null** 是两种语义：前者保留旧值，后者清空该键
-  （`YuejianConfigService.update(patch, explicitKeys, expectedRevision)`）。
-- 读路径容错：ConfigMap 可被运维手工编辑，类型不符或非法 JSON 只忽略该项/回退默认并 WARN，
-  不让 `status`/`session` 整体 500；写路径由端点做严格类型校验。
-- 写入需要 `expectedRevision`：携带版本 → 比对；配置已存在但未带版本 → 409；
-  配置内容为空（Halo 预建的空 ConfigMap）→ 允许用 `null` 完成首次初始化；
-  已初始化后再传 `null` → 409（初始化重跑不覆盖）。
-  **隔离实例实测**：清空 ConfigMap 内容后 `expectedRevision=null` 初始化成功并返回新 revision，
-  紧接着再传 `null` 得到 409。
-- 凭据本身（微信读书 Key）不在 ConfigMap，只引用 Halo `Secret` 名（名称限 `yuejian-` 前缀）。
-  引用解析与存在性校验见 §5 的【T19】；在控制台里**写入** Secret 仍属 T04。
-
-## 5. 隔离实例实测证据（T02）
-
-`scripts/halo-test-t02-acceptance.sh` 在 127.0.0.1:18090 的独立 Halo 2.26.1 实例上
-**95 项断言全部通过（exit 0）**（同一条命令加 `--skip-jar` 为 94 项），与本文件相关的主要项：
-
-- 66 字符 ID（`e-d8e71342b1b662a05d55a12e67267e4cbd3317a4ad537f0e06485c0b20dd24cd`）
-  创建 → 按名读取 → **停用/启用重启后仍可读**；
-- `YuejianState/main` 读取到 `boundOwnerUsername=yuejian-admin`、`schemaVersion=1`；
-- 重启后 `YuejianState` 的 `metadata.version` 未变（2）→ 幂等初始化；
-- 重启把 `RUNNING` 的 `YuejianSyncRun` 标记为 `INTERRUPTED`；
-- 匿名 302、已登录非主人 403、原始 group 不向普通用户开放；
-- 日志无 `NoSuchMethodError` / `ClassNotFoundException` / `NoClassDefFoundError`，本插件无 ERROR。
-
-**T19 追加（同一脚本第 8 节，30 项）——凭据真实性与隐私字段写入边界：**
-
-- `secretConfigured` 由「配置字符串非空」改为**真实校验**（前缀合法 + `Secret` 存在 + 固定字段 `apiKey` 非空），
-  隔离实例上用**纯合成 Secret** 实测四态：无引用 → `false`、`yuejian-t19-missing`（不存在）→ `false`、
-  `yuejian-t19-empty`（存在但 `apiKey` 空）→ `false`、`yuejian-t19-synth`（`apiKey` 非空）→ `true`；
-  `C/session` 与 `C/status` 两处同步一致；
-- 只返回布尔：两个响应体、插件日志与 Halo 日志都不含合成 Key 的内容；
-- 原始模型写保护补测：匿名 `POST`/`PUT`/`DELETE` 均 302 且 `Location` 指向登录页、响应体为空；
-  已登录非主人 302→403（Halo RBAC）；带 Cookie 但无 `Origin`、以及跨子域 `Origin` 均 403；
-  正确 `Origin`+CSRF 为 200 对照；
-- 隐私字段（`inShelf`/`sourceSecret`/`privacyCheckedAt`）现在只有**完整书架同步**入口能写：
-  仓库层用 `upsertFromShelfSync`/`mergeFromShelfSync` 与 `mergeFromSource` 区分，非书架路径命中即整单拒绝
-  （`VALIDATION_FAILED`，不部分落库）。该结论由 `EntryRepositoryTest`（7 例）与代码审查支持——
-  **当前没有 HTTP 路径会调用非书架写入**（T04 才是首个调用方），因此这一项在隔离实例上 NOT_RUN。
-
-## 6. 未实现 / 待验证（不要当成已完成）
-
-> **本节由 Branch B10（2026-10-15，集中集成阶段）根据 B03—B09 实际落地验收情况回填更新**：只改「状态标注」，
-> **字段名、字段语义、ID 规则与 revision 口径一字未改**。标注含义：✅ 已落地（注明所属任务与证据等级）、
-> 🟡 部分落地、⬜ 仍未实现/未验证。
-
-- ✅ **写入路径已落地（T04，本地模拟层）**：`sync/` 包已实现书架同步（`LibrarySyncService`/`ShelfMergeService`）、
-  书籍与进度刷新（`BookSyncService`/`ProgressRefreshService`）、笔记本与划线/想法同步
-  （`NotebooksSyncService`/`AnnotationSyncService`）、阅读统计同步（`StatsSyncService`），以及定时调度
-  （`ScheduledSyncRunner`）、互斥（`SyncMutex`）与隐私先行门禁（`SourceVisibilityGate`）。
-  原先写的「除验收脚本直接写原始 API 外，没有真实业务写入（书架同步、划线抓取、统计聚合都未实现）」**已过时**。
-  ⚠️ 真实账号落库事实与环境边界：本地隔离测试实例（127.0.0.1:18090）已在 B09 经用户明确授权接入真实微信读书账号实跑验证，成功落库书架条目（实测 69 条 SHELF，终态 SUCCEEDED）；但生产环境部署、公网域名解析及外部博客真实可见性因缺少公网映射环境仍保持为 **NOT_RUN / BLOCKED**。
-- ✅ **`readingState` 判定已实现（T04）**：`sync/ReadingState.java`（优先级：`finishReading==1` 或有效 `progress==100` → `FINISHED`；
-  有效 1—99 或明确已开始阅读 → `READING`；有效 0 且无已开始信号 → `NOT_STARTED`；其余（缺失/无效）→ `UNKNOWN`）。
-- ✅ **`periodKey` 具体格式已实现（T04）**：`sync/StatsPeriod.java#of` 产出 `%d-W%02d`（weekly）、`%04d-%02d`（monthly）、
-  `%04d`（annually），`overall` 仍固定 `overall-current`（§3.4 原文不变）。
-- ✅ **章节缓存已实现（T04）**：`sync/ChapterCache.java` + `sync/BoundedTtlCache.java`（TTL 24h、单书上限 10 000 章、
-  总上限 16 MiB、LRU 淘汰）。
-- ✅ **发布状态机已落地并验收（T07，Branch B03）**：`publication/PublicationService.java`（`create`/`update`/`withdraw`
-  与 `PUBLICATION_BLOCKED`）、`publication/PublicProjection.java`、`endpoint/PublicationOwnerEndpoint.java`、
-  `endpoint/PublicationPublicEndpoint.java` 均已完成并在隔离实例上通过 `scripts/halo-test-t07-acceptance.sh`
-  与独立安全审查（DEC-019 明确无 `WAIT_*` 状态）。**断言数无法核实**（原写「36 项断言全绿」与 `PROJECT_STATE.md` 的 37 口径不一致，且仓库内只保留了一次未通过的中间轮日志 PASS=26/FAIL=5；断言数随运行数据循环变化，2026-10-24 T9 记录）。
-- ✅ **迁移状态机与备份已落地（T10，Branch B07）**：`migration/YuejianMigrator.java` 实现 `migrationState`
-  （`REQUIRED → COMPLETED`）流转与幂等升级；`backup/BackupService.java` 实现备份数据包导出、七模型安全补缺恢复
-  与状态查询（`ConsoleEndpoint` 3 条备份端点），通过单测与隔离实例验证。
-- ✅ **控制台代建/轮换凭据已落地（T16，Branch B08）**：`endpoint/CredentialEndpoint.java` 实现
-  `POST /apis/console.api.yuejian.tuchuan.xyz/v1alpha1/credential-secret`，插件代建/轮换固定名 `yuejian-weread` 的
-  Halo Secret 并自动关联配置（保住 `yuejian-` 前缀规则且不泄露 Key），经真实浏览器与实例端到端验证。
-- 🟡 **真实账号与生产/公网环境边界区分**：隔离实例（127.0.0.1:18090）已获授权执行真实微信读书账号同步验证（成功同步并落库 69 条真实书架数据）；但**生产环境、公网域名解析及外部博客真实可见性**因缺少公网映射与生产环境，仍保持为 **NOT_RUN / BLOCKED**，不得误宣称生产完成。
-- 🟡 **索引行为**：仍只验证了「Schema 注册成功 + 启动日志建索引」；`query/`（T06）的排序与分页是**内存排序 + 切片**
-  （`ShelfQueryService` 用 `Comparator` + `safeSlice`），**未验证**索引驱动的真实查询性能与 `SortableRequest` 排序分页。
+- 2026-12-24 本轮审计：后端 `./gradlew --no-daemon --max-workers=1 cleanTest test` 通过 **69 个测试类 / 556 用例 / 0 失败 0 错误 0 跳过**（当前 HEAD `79ae16e`）；前端 `typecheck/lint/test:unit` 结果与已知 4 个失败见 `project/STATUS.md`/`KNOWN_ISSUES.md`。
+- 历史真机（Halo 2.26.1 隔离实例 18090，均有本地证据但未重跑本轮）：凭据/隐私/CSRF/RBAC 验收、真实微信读书同步（Skill 1.0.6 四组件 SUCCEEDED）、公开五态闭环（发布前 0→发布后 1 条 11 字段→撤回 204→旧链接 404）、G-MEDIA 上传/读取/安全/重启持久/Console 真机（2026-12-20）。证据在 `Holo/.local/evidence/`，不随仓库发布，且下次引用前要核对实例/制品版本。
+- 未验证/边界：生产 Halo/公网/生产备份恢复演练、Halo 2.26.2+、多实例/集群、大数据量索引查询性能、非超管主人、Safari/Firefox、图片 WebP/GIF/SVG、正文导出以外图片内嵌、媒体 GC；详见 `KNOWN_ISSUES.md` / `KNOWN_LIMITATIONS.md` / `ROADMAP.md`。

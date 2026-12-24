@@ -1,8 +1,9 @@
 # 阅间（Yuejian）已知限制账本（Known Limitations）
 
-> 状态：**现行**；最后更新：2026-11-04。
+> 状态：**现行**；最后更新：2026-12-24（KL-004 于 2026-12-20 新增；正文保留当时调查记录，现行状态以本页与本页索引为准）。
 > 本文件记录经用户明确裁定、以**已知限制（KNOWN LIMITATION）**收口且不再投入修改的技术事项。
-> 维护原则：依据 `BACKLOG_EXECUTION_PLAN.md` §5 及技术决策 `DECISIONS.md` D3 原则。完整原始调查日志、自动化脚本与高分辨率截图存放于本地证据目录 `.local/evidence/backlog-closeout/`（该目录已配置 `.gitignore` 排除，不随版本库推送）；因此必须在仓库现役文档区完整归档可追溯的结论事实与技术凭证。
+> 维护原则（历史归档口径）：依据当时的 `BACKLOG_EXECUTION_PLAN.md` §5 及技术决策 D3 原则。完整原始调查日志、自动化脚本与高分辨率截图存放于本地证据目录 `.local/evidence/backlog-closeout/`（该目录已配置 `.gitignore` 排除，不随版本库推送）；因此必须在仓库现役文档区完整归档可追溯的结论事实与技术凭证。
+> **交接注（2026-12-24）**：文中提到的 `BACKLOG_EXECUTION_PLAN.md`、`DEVELOPMENT_PLAN.md` 等旧内部规划/证据是开源化前的本地材料，现仅存本机忽略归档 `.local/open-source-archive/`（不随仓库分发）；本页的结论已自包含，不需要读取那些文件或本机 `.local` 才能继续维护。
 
 ---
 
@@ -234,7 +235,7 @@
 
 #### ① 当前包内实测事实
 - **重复条目数为 0**：在 BL-01b 消除 `module-info.class` 冲突后，当前候选制品 `plugin-yuejian-1.0.0-alpha.1.jar` 全部 838 个 zip 条目（含 741 个 `.class` 文件及 97 个资源/配置条目）经遍历检测，**不存在任何重名条目**；
-- **构建结果具备确定性**：reviewer1 独立全量干净重构与官方候选包经 `cmp` 逐字节比对完全一致（SHA-256 为 `74920b93e89f64fcca46f4d79de8b454eda5f302f37fb61526cdc403d7255a3e`），无丢条目或覆盖问题。
+- **构建结果具备确定性**：独立全量干净重构与官方候选包经 `cmp` 逐字节比对完全一致（SHA-256 为 `74920b93e89f64fcca46f4d79de8b454eda5f302f37fb61526cdc403d7255a3e`），无丢条目或覆盖问题。
 
 #### ② 潜在技术风险
 - 若未来工程在 `build.gradle` 中引入新的第三方依赖库，且新依赖中夹带与已有依赖同名但内容不同的资源文件（如同名的服务发现配置文件 `META-INF/services/...` 或重名 class），`canonicalizeJar` 中的 `zipTree` / `ZipOutputStream` 写入流程可能在未发出告警的情况下发生覆写，导致打包进入 JAR 的最终文件取决于扫描顺序。
